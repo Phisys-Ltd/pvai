@@ -847,6 +847,7 @@ void ClaudeSession::onHook(const json &event)
         dialog_.clear();
     if (name == "UserPromptSubmit" || name == "Stop" || name == "SessionStart")
         held_ = false; // Claude Code works again: a queue held back after refused Returns may go on
+    bool typingNow = false; // a Stop while our prompt is still being typed by the wrapper
     std::optional<Prompt> confirmed; // the prompt this hook confirms, when the daemon typed it
     const bool refused = blocked_; // a check said no to a typed prompt, and the retry is pending
     if (name == "UserPromptSubmit" || name == "Stop" || name == "SessionStart") {
@@ -855,7 +856,11 @@ void ClaudeSession::onHook(const json &event)
         blockReason_.clear();
         quietRetry_ = false;
         retryAt_.reset();
-        typedDeadline_.reset();
+        // A Stop of an earlier turn while the wrapper is still typing our
+        // prompt says nothing about it: the wrapper's answer decides.
+        typingNow = name == "Stop" && inFlight_ && typedDeadline_;
+        if (!typingNow)
+            typedDeadline_.reset();
         if (name == "UserPromptSubmit") {
             // Claude Code took a slash command where our text was typed (an
             // offer in its prompt took the Return): ours is not delivered.
@@ -869,6 +874,8 @@ void ClaudeSession::onHook(const json &event)
             if (!confirmed)
                 typedText_.clear(); // a prompt the owner typed started this turn
             delivered();
+        } else if (typingNow) {
+            // kept in flight: pushed back and typed again it would run twice
         } else if (inFlight_ && (queuedInClaude_ || returnWent_) && name == "Stop") {
             // The wrapper pressed Return (`submitted`) while a turn was still
             // running: this Stop is that turn's, not proof that ours failed.
@@ -913,6 +920,8 @@ void ClaudeSession::onHook(const json &event)
         forceIdle_ = false;
         endSlash();
         say(str(event, "last_assistant_message"));
+        if (typingNow)
+            state_ = "busy"; // the wrapper still holds our prompt: nothing else may go in
     } else if (name == "PermissionRequest") {
         // Claude Code shows a permission dialog for this tool call; its
         // Notification may come before or after.
