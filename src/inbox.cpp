@@ -92,7 +92,7 @@ void removeInbox(const std::string &session)
     fs::remove_all(dir, ec);
 }
 
-void cleanInbox(std::chrono::seconds maxAge)
+void cleanInbox(std::chrono::seconds maxAge, std::chrono::seconds emptyDirAge)
 {
     std::error_code ec;
     const auto now = fs::file_time_type::clock::now();
@@ -108,7 +108,10 @@ void cleanInbox(std::chrono::seconds maxAge)
             ec.clear();
         }
         ec.clear();
-        if (fs::is_empty(dir, ec) && !ec)
+        if (!fs::is_empty(dir, ec) || ec)
+            continue;
+        const auto touched = fs::last_write_time(dir, ec);
+        if (!ec && now - touched >= emptyDirAge)
             fs::remove(dir, ec);
     }
 }
@@ -162,6 +165,30 @@ std::string fileSha256(const std::string &path)
     unsigned int length = 0;
     EVP_DigestFinal_ex(md, digest, &length);
     EVP_MD_CTX_free(md);
+    return hexEncode(digest, length);
+}
+
+Sha256::Sha256()
+    : md_(EVP_MD_CTX_new())
+{
+    EVP_DigestInit_ex(md_, EVP_sha256(), nullptr);
+}
+
+Sha256::~Sha256()
+{
+    EVP_MD_CTX_free(md_);
+}
+
+void Sha256::update(const char *data, std::size_t size)
+{
+    EVP_DigestUpdate(md_, data, size);
+}
+
+std::string Sha256::finish()
+{
+    unsigned char digest[EVP_MAX_MD_SIZE];
+    unsigned int length = 0;
+    EVP_DigestFinal_ex(md_, digest, &length);
     return hexEncode(digest, length);
 }
 
@@ -305,13 +332,19 @@ void clearOutbox()
         fs::remove_all(entry, ec);
 }
 
-void cleanOutbox(const std::set<std::string> &live)
+void cleanOutbox(const std::set<std::string> &live, std::chrono::seconds minAge)
 {
     std::error_code ec;
+    const auto now = fs::file_time_type::clock::now();
     std::vector<fs::path> entries;
-    for (fs::directory_iterator it(outboxRoot(), ec), end; !ec && it != end; it.increment(ec))
-        if (!live.count(it->path().filename().string()))
+    for (fs::directory_iterator it(outboxRoot(), ec), end; !ec && it != end; it.increment(ec)) {
+        if (live.count(it->path().filename().string()))
+            continue;
+        const auto written = fs::last_write_time(it->path(), ec);
+        if (ec || now - written >= minAge)
             entries.push_back(it->path());
+        ec.clear();
+    }
     for (const auto &entry : entries)
         fs::remove_all(entry, ec);
 }

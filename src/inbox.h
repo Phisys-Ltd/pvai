@@ -32,15 +32,31 @@ std::string fileSha256(const std::string &path);
 // The SHA-256 of bytes in memory as lowercase hex.
 std::string bytesSha256(const std::string &data);
 
+// An incremental SHA-256: feed bytes in slices, then take the hex digest.
+class Sha256 {
+public:
+    Sha256();
+    ~Sha256();
+    Sha256(const Sha256 &) = delete;
+    Sha256 &operator=(const Sha256 &) = delete;
+    void update(const char *data, std::size_t size);
+    std::string finish(); // lowercase hex; the object is done after it
+
+private:
+    EVP_MD_CTX *md_;
+};
+
 // `path` as a file of the session's inbox: the real path of a regular file
 // inside the session's inbox directory; empty for anything else.
 std::string inboxFile(const std::string &session, const std::string &path);
 
 // Removes the session's inbox directory.
 void removeInbox(const std::string &session);
-// Files older than `maxAge` and empty session directories go (so the
+// Files older than `maxAge` and empty session directories (not touched for
+// `emptyDirAge`: a helper process running beside the daemon leaves one an upload
+// may be about to fill) go (so the
 // directory of a session that is gone leaves once its files are old).
-void cleanInbox(std::chrono::seconds maxAge);
+void cleanInbox(std::chrono::seconds maxAge, std::chrono::seconds emptyDirAge = {});
 
 // One upload: bytes go to NAME.part as they come, the size and the SHA-256
 // are checked at the end and the file takes its name by one rename. Whatever
@@ -82,7 +98,9 @@ std::string outboxRoot(); // ~/.cache/pvai/outbox, created, canonical
 std::string outboxDir(const std::string &proposal); // empty for an id that is no path component
 void removeOutbox(const std::string &proposal);
 void clearOutbox();                                    // every proposal directory
-void cleanOutbox(const std::set<std::string> &live);  // the directories of proposals that are not in `live`
+// The directories of proposals that are not in `live` and have not been written to for `minAge`
+// (a helper process runs this beside the daemon, which may start a proposal meanwhile).
+void cleanOutbox(const std::set<std::string> &live, std::chrono::seconds minAge = {});
 
 // One copied file.
 struct OutboxFile {

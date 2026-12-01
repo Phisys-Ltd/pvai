@@ -32,6 +32,10 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
+#include <dirent.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 #include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -76,9 +80,13 @@ struct UploadState {
 // does not cut the transfer.
 struct DownloadState {
     int fd = -1;
-    std::string memory;      // a `fetch`: the whole file, read before the header; fd is -1 then
-    std::size_t offset = 0;  // how much of `memory` went out
     unsigned long long remaining = 0;
+    // A `fetch` first hashes the file, a slice per loop turn, because the
+    // header carries the SHA-256; `hash` is set until then and nothing is sent.
+    std::unique_ptr<Sha256> hash;
+    unsigned long long toHash = 0;
+    json header;                     // the `fetch` header, without sha256 until the hash is done
+    struct stat before {};           // the file as it was when the hashing began
     std::chrono::steady_clock::time_point progress = std::chrono::steady_clock::now(); // the last time bytes left
     DownloadState() = default;
     DownloadState(const DownloadState &) = delete;
@@ -219,6 +227,10 @@ struct Peer {
     bool detached() const { return upload || download; }
 };
 
+// The file transfers (downloads and fetches) one device may have at once.
+constexpr int kMaxTransfersPerDevice = 4;
+// Bytes of a fetched file hashed per loop turn and transfer.
+constexpr std::size_t kHashSlice = 1024 * 1024;
 // Consecutive lines without a type after which the connection is closed.
 constexpr int kMaxBadMessages = 32;
 constexpr int kDirectPort = 7471;
@@ -560,6 +572,7 @@ public:
                 guarded(backend->name() + " tick", [&] { backend->tick(Clock::now()); });
             directTick();
             mdns_.tick(Clock::now());
+            hashTick();
             expireProposals();
             expireKept();
             sweepSessions();
@@ -675,6 +688,61 @@ public:
             done(127, "cannot start");
             return;
         }
+        setNonBlocking(out[0]);
+        setCloseOnExec(out[0]);
+        jobs_.push_back({pid, out[0], {}, Clock::now() + timeout, std::move(done)});
+    }
+
+    // `work` in a forked copy of the daemon: for what takes long and only touches
+    // files (copying and hashing big files, removing directories), so the loop
+    // does not stand still. The child runs `work`, writes its result to a pipe
+    // and exits; the job machinery of runProcess() delivers `done(status, result)`.
+    // The child shares no descriptor with the daemon's peers and dies with it.
+    void forkJob(std::function<std::string()> work, std::chrono::seconds timeout,
+                 std::function<void(int status, const std::string &output)> done)
+    {
+        int out[2];
+        if (::pipe(out) != 0) {
+            done(127, "cannot start");
+            return;
+        }
+        std::fflush(nullptr);
+        const pid_t pid = ::fork();
+        if (pid < 0) {
+            ::close(out[0]);
+            ::close(out[1]);
+            done(127, "cannot start");
+            return;
+        }
+        if (pid == 0) {
+            ::setpgid(0, 0);
+#ifdef __linux__
+            ::prctl(PR_SET_PDEATHSIG, SIGKILL);
+#endif
+            // Only the pipe stays open: a peer's socket held here would not see EOF when the daemon closes it.
+            std::vector<int> open;
+            if (DIR *dir = ::opendir("/dev/fd")) {
+                while (const dirent *entry = ::readdir(dir))
+                    if (entry->d_name[0] != '.')
+                        open.push_back(std::atoi(entry->d_name));
+                ::closedir(dir);
+            }
+            for (const int fd : open)
+                if (fd > 2 && fd != out[1])
+                    ::close(fd);
+            std::string result;
+            try {
+                result = work();
+            } catch (...) {
+                ::_exit(1);
+            }
+            if (result.size() > kMaxJobOutput)
+                result.resize(kMaxJobOutput);
+            writeAll(out[1], result);
+            ::_exit(0);
+        }
+        ::setpgid(pid, pid);
+        ::close(out[1]);
         setNonBlocking(out[0]);
         setCloseOnExec(out[0]);
         jobs_.push_back({pid, out[0], {}, Clock::now() + timeout, std::move(done)});
@@ -913,17 +981,12 @@ private:
     void pumpDownload(Peer *peer)
     {
         DownloadState &down = *peer->download;
+        if (down.hash)
+            return; // a fetch still hashing: hashTick() starts it
         constexpr std::size_t kChunk = 65536;
         for (;;) {
             while (down.remaining > 0 && peer->conn->pending() < kChunk) {
                 char buffer[kChunk];
-                if (down.fd < 0) { // an in-memory file (`fetch`)
-                    const std::size_t take = std::min<std::size_t>(kChunk, static_cast<std::size_t>(down.remaining));
-                    peer->conn->sendRaw(down.memory.substr(down.offset, take));
-                    down.offset += take;
-                    down.remaining -= take;
-                    continue;
-                }
                 const ssize_t n = ::read(down.fd, buffer, static_cast<std::size_t>(std::min<unsigned long long>(sizeof buffer, down.remaining)));
                 if (n < 0 && errno == EINTR)
                     continue;
@@ -966,6 +1029,8 @@ private:
             rejectWith(peer, ref, reason, {{"proposal", proposalId}, {"file", fileId}});
             peer->conn->closeAfterFlush();
         };
+        if (tooManyTransfers(peer))
+            return fail("busy");
         if (!goodRequest)
             return fail("bad-request");
         const auto proposal = std::find_if(proposals_.begin(), proposals_.end(),
@@ -1019,6 +1084,8 @@ private:
             rejectWith(peer, ref, reason, {{"session", sessionField}});
             peer->conn->closeAfterFlush();
         };
+        if (tooManyTransfers(peer))
+            return fail("busy");
         Session *target = sessionField.is_string() ? session(sessionField.get<std::string>()) : nullptr;
         if (sessionField.is_string() && !target)
             return fail("unknown-session");
@@ -1044,36 +1111,78 @@ private:
             return fail("not-allowed");
         if (static_cast<unsigned long long>(st.st_size) > kMaxUploadFile)
             return fail("too-large");
-        const int fd = ::open(real.c_str(), O_RDONLY | O_CLOEXEC);
-        std::string bytes;
-        bool ok = fd >= 0;
-        if (ok) {
+        // The file is opened now and hashed in slices by hashTick(); the header
+        // follows with the digest, then the bytes stream from the same descriptor.
+        down.fd = ::open(real.c_str(), O_RDONLY | O_CLOEXEC);
+        if (down.fd < 0 || ::fstat(down.fd, &down.before) != 0 || !S_ISREG(down.before.st_mode)
+            || static_cast<unsigned long long>(down.before.st_size) > kMaxUploadFile)
+            return fail("read-failed");
+        down.toHash = static_cast<unsigned long long>(down.before.st_size);
+        down.hash = std::make_unique<Sha256>();
+        down.progress = Clock::now();
+        down.header = {{"type", "fetch"}, {"ref", ref}, {"session", target->id()}, {"path", real},
+                       {"name", fs::path(real).filename().string()}, {"size", down.toHash},
+                       {"mtime", static_cast<long long>(down.before.st_mtime)}};
+        logLine("fetch of " + target->id() + " " + real + ": " + std::to_string(down.toHash) + " bytes");
+    }
+
+    // One slice of every fetch that is still hashing. At the end the header goes
+    // out and the file streams from the start; a file that changed meanwhile is read-failed.
+    void hashTick()
+    {
+        for (auto &peer : peers_) {
+            if (!peer->download || !peer->download->hash || peer->conn->closing())
+                continue;
+            DownloadState &down = *peer->download;
+            bool failed = false;
             char chunk[65536];
-            for (;;) {
-                const ssize_t n = ::read(fd, chunk, sizeof chunk);
+            for (std::size_t slice = 0; down.toHash > 0 && slice < kHashSlice && !failed;) {
+                const ssize_t n = ::read(down.fd, chunk, static_cast<std::size_t>(std::min<unsigned long long>(sizeof chunk, down.toHash)));
                 if (n < 0 && errno == EINTR)
                     continue;
-                if (n < 0)
-                    ok = false;
-                if (n <= 0)
-                    break;
-                bytes.append(chunk, static_cast<std::size_t>(n));
-                if (bytes.size() > kMaxUploadFile) {
-                    ok = false;
+                if (n <= 0) {
+                    failed = true; // shorter than it was
                     break;
                 }
+                down.hash->update(chunk, static_cast<std::size_t>(n));
+                down.toHash -= static_cast<unsigned long long>(n);
+                slice += static_cast<std::size_t>(n);
             }
-            ::close(fd);
+            down.progress = Clock::now();
+            if (!failed && down.toHash == 0) {
+                struct stat after;
+                failed = ::fstat(down.fd, &after) != 0 || after.st_size != down.before.st_size
+                    || after.st_mtime != down.before.st_mtime || ::lseek(down.fd, 0, SEEK_SET) != 0;
+            }
+            if (failed) {
+                logLine("fetch of " + str(down.header, "session") + " " + str(down.header, "path") + " rejected: read-failed");
+                rejectWith(peer.get(), down.header["ref"], "read-failed", {{"session", down.header["session"]}});
+                peer->conn->closeAfterFlush();
+                down.hash.reset();
+            } else if (down.toHash == 0) {
+                down.header["sha256"] = down.hash->finish();
+                down.hash.reset();
+                down.remaining = down.header["size"].get<unsigned long long>();
+                peer->conn->send(down.header);
+                pumpDownload(peer.get());
+            }
+            if (!peer->conn->flush() || (peer->conn->closing() && !peer->conn->wantsWrite()))
+                dead_.push_back(peer.get());
         }
-        if (!ok)
-            return fail("read-failed");
-        down.memory = std::move(bytes);
-        down.remaining = down.memory.size();
-        down.progress = Clock::now();
-        logLine("fetch of " + target->id() + " " + real + ": " + std::to_string(down.memory.size()) + " bytes");
-        peer->conn->send({{"type", "fetch"}, {"ref", ref}, {"session", target->id()}, {"path", real},
-                          {"name", fs::path(real).filename().string()}, {"size", down.memory.size()},
-                          {"sha256", bytesSha256(down.memory)}, {"mtime", static_cast<long long>(st.st_mtime)}});
+    }
+
+    bool hashing() const
+    {
+        return std::any_of(peers_.begin(), peers_.end(), [](const auto &p) { return p->download && p->download->hash; });
+    }
+
+    // Whether this device (or the local side) already runs the most transfers it may.
+    bool tooManyTransfers(const Peer *peer) const
+    {
+        const auto others = std::count_if(peers_.begin(), peers_.end(), [&](const auto &p) {
+            return p.get() != peer && p->download && p->device == peer->device && p->address == peer->address;
+        });
+        return others >= kMaxTransfersPerDevice;
     }
 
     void onUpload(Peer *peer, const json &message)
@@ -1110,11 +1219,57 @@ private:
         if (Clock::now() < nextSweep_)
             return;
         nextSweep_ = Clock::now() + inboxSweepEvery();
-        cleanInbox(kInboxLife);
-        std::set<std::string> open;
+        if (sweeping_)
+            return; // the last pass is still running
+        std::set<std::string> open = copying_;
         for (const auto &p : proposals_)
             open.insert(p.id);
-        cleanOutbox(open);
+        // In a helper process: the pass walks and removes directories. It leaves
+        // directories of the last minute alone, which a proposal may have started since.
+        sweeping_ = true;
+        forkJob(
+            [open] {
+                cleanInbox(kInboxLife, std::chrono::seconds(2));
+                cleanOutbox(open, std::chrono::seconds(60));
+                return std::string();
+            },
+            std::chrono::minutes(10), [this](int, const std::string &) { sweeping_ = false; });
+    }
+
+    // A directory that goes: renamed away at once (it is no inbox or proposal
+    // any more), removed by a helper process, one at a time.
+    void discardDir(const std::string &dir)
+    {
+        if (dir.empty())
+            return;
+        const std::string trash = fs::path(dir).parent_path().string() + "/.trash-" + randomHex(4);
+        std::error_code ec;
+        fs::rename(dir, trash, ec);
+        if (ec)
+            return; // not there
+        doomed_.push_back(trash);
+        startJanitor();
+    }
+
+    void startJanitor()
+    {
+        if (janitor_ || doomed_.empty())
+            return;
+        janitor_ = true;
+        std::vector<std::string> batch;
+        batch.swap(doomed_);
+        forkJob(
+            [batch] {
+                std::error_code ec;
+                for (const auto &path : batch)
+                    fs::remove_all(path, ec);
+                return std::string();
+            },
+            std::chrono::minutes(10),
+            [this](int, const std::string &) {
+                janitor_ = false;
+                startJanitor();
+            });
     }
 
     void reap()
@@ -1161,7 +1316,7 @@ private:
     // daemon entries and the shares bound to it.
     void releaseSession(const std::string &id)
     {
-        removeInbox(id);
+        discardDir(inboxDir(id));
         daemonEntries_.erase(id);
         sessionEndedForShares(id);
     }
@@ -2252,7 +2407,7 @@ private:
         const auto now = Clock::now();
         auto &recent = proposalTimes_[from];
         std::erase_if(recent, [&](const Clock::time_point &t) { return now - t >= std::chrono::minutes(1); });
-        if (proposals_.size() >= kMaxProposals || recent.size() >= kProposalsPerMinute)
+        if (proposals_.size() + copying_.size() >= kMaxProposals || recent.size() >= kProposalsPerMinute)
             return reject("too-many");
         const ProposalLimits &limits = proposalLimits();
         unsigned long long total = 0;
@@ -2270,42 +2425,80 @@ private:
         for (const auto &other : proposals_)
             for (const auto &f : other.files)
                 held += f.size;
-        if (held + total > limits.outbox)
+        if (held + copyingBytes_ + total > limits.outbox)
             return reject("quota");
         recent.push_back(now);
         Proposal proposal{"p" + randomHex(4), from, {}, to, text, replyTo, static_cast<long long>(std::time(nullptr)),
                           now + kProposalLife, {}};
-        // The copies: a failure takes the whole proposal directory with it.
-        unsigned long long copied = 0;
-        for (std::size_t i = 0; i < sources.size(); ++i) {
-            OutboxFile copy;
-            std::string reason = copyToOutbox(proposal.id, i + 1, sources[i], limits.file, copy);
-            if (reason.empty() && (copied += copy.size) > limits.proposal)
-                reason = "too-large";
-            if (!reason.empty()) {
-                removeOutbox(proposal.id);
-                recent.pop_back();
-                return reject(reason == "too-large" ? "too-large" : "bad-file");
+        if (sources.empty())
+            return proposalReady(peer->serial, ref, std::move(proposal));
+        // The copies (up to 100 MiB read, written and hashed) run in a helper process; the
+        // answer comes when it is done. Until then the files count against the limits.
+        // A failure takes the whole proposal directory with it.
+        copying_.insert(proposal.id);
+        copyingBytes_ += total;
+        const unsigned long long maxFile = limits.file, maxProposal = limits.proposal;
+        auto work = [id = proposal.id, sources, maxFile, maxProposal] {
+            json files = json::array();
+            unsigned long long copied = 0;
+            for (std::size_t i = 0; i < sources.size(); ++i) {
+                OutboxFile copy;
+                std::string reason = copyToOutbox(id, i + 1, sources[i], maxFile, copy);
+                if (reason.empty() && (copied += copy.size) > maxProposal)
+                    reason = "too-large";
+                if (!reason.empty())
+                    return json({{"error", reason == "too-large" ? "too-large" : "bad-file"}}).dump();
+                files.push_back({{"name", copy.name}, {"size", copy.size}, {"sha256", copy.sha256}, {"path", copy.path}});
             }
-            proposal.files.push_back({"f" + std::to_string(i + 1), copy.name, copy.size, copy.sha256, sources[i], copy.path});
-        }
+            return json({{"files", files}}).dump();
+        };
+        forkJob(work, std::chrono::minutes(5),
+                [this, serial = peer->serial, ref, now, sources, total, proposal = std::move(proposal)](int status, const std::string &output) mutable {
+                    copying_.erase(proposal.id);
+                    copyingBytes_ -= total;
+                    const json result = status == 0 ? json::parse(output, nullptr, false) : json();
+                    const json files = member(result, "files");
+                    if (!files.is_array() || files.size() != sources.size()) {
+                        const std::string reason = result.is_object() && result.contains("error") && result["error"].is_string()
+                            ? result["error"].get<std::string>() : "bad-file";
+                        discardDir(outboxDir(proposal.id));
+                        auto &recent = proposalTimes_[proposal.from];
+                        if (const auto at = std::find(recent.begin(), recent.end(), now); at != recent.end())
+                            recent.erase(at);
+                        if (Peer *sender = peerBySerial(serial))
+                            rejectWith(sender, ref, reason);
+                        return;
+                    }
+                    for (std::size_t i = 0; i < sources.size(); ++i)
+                        proposal.files.push_back({"f" + std::to_string(i + 1), str(files[i], "name"), static_cast<unsigned long long>(integer(files[i], "size")),
+                                                  str(files[i], "sha256"), sources[i], str(files[i], "path")});
+                    proposalReady(serial, ref, std::move(proposal));
+                });
+    }
+
+    // The proposal is complete (its files copied): it opens for the owner and the sender is answered.
+    void proposalReady(unsigned long long serial, const json &ref, Proposal proposal)
+    {
+        const std::string to = proposal.to, replyTo = proposal.replyTo, from = proposal.from;
         if (const Session *sender = session(from))
             proposal.fromLabel = sender->label();
-        proposals_.push_back(proposal);
+        const std::string id = proposal.id;
+        proposals_.push_back(std::move(proposal));
         int apps = 0;
         for (const auto &other : peers_)
             if (other->kind == Kind::App && !other->detached() && other->client != "pvai")
                 ++apps;
         long long seenAt = 0;
         const std::string warning = targetWarning(to, seenAt);
-        logLine("proposal " + proposal.id + " from " + (from.empty() ? "?" : from) + " to " + to
+        logLine("proposal " + id + " from " + (from.empty() ? "?" : from) + " to " + to
                 + (replyTo.empty() ? "" : ", answering " + replyTo) + (warning.empty() ? "" : " (warning: " + warning + ")"));
-        json proposed = {{"type", "proposed"}, {"ref", ref}, {"id", proposal.id}, {"to", to}, {"apps", apps}};
+        json proposed = {{"type", "proposed"}, {"ref", ref}, {"id", id}, {"to", to}, {"apps", apps}};
         if (!warning.empty())
             proposed["warning"] = warning;
         if (warning == "host-offline" && seenAt > 0)
             proposed["seenAt"] = seenAt;
-        peer->conn->send(proposed);
+        if (Peer *sender = peerBySerial(serial))
+            sender->conn->send(proposed);
         broadcast(proposalsMessage());
     }
 
@@ -2388,7 +2581,7 @@ private:
     {
         const std::string id = message.value("proposal", "");
         if (std::erase_if(proposals_, [&](const Proposal &p) { return p.id == id; })) {
-            removeOutbox(id); // a download already streaming goes on from its open descriptor
+            discardDir(outboxDir(id)); // a download already streaming goes on from its open descriptor
             broadcast(proposalsMessage());
         }
         peer->conn->send({{"type", "dismissed"}, {"ref", member(message, "ref")}, {"proposal", id}});
@@ -2397,11 +2590,11 @@ private:
     void expireProposals()
     {
         const auto now = Clock::now();
-        const std::vector<Proposal> before = proposals_;
-        if (std::erase_if(proposals_, [&](const Proposal &p) { return now >= p.expires; })) {
-            for (const auto &p : before)
+        if (std::any_of(proposals_.begin(), proposals_.end(), [&](const Proposal &p) { return now >= p.expires; })) {
+            for (const auto &p : proposals_)
                 if (now >= p.expires)
-                    removeOutbox(p.id);
+                    discardDir(outboxDir(p.id));
+            std::erase_if(proposals_, [&](const Proposal &p) { return now >= p.expires; });
             broadcast(proposalsMessage());
         }
         std::erase_if(proposalTimes_, [&](const auto &entry) {
@@ -2440,6 +2633,8 @@ private:
         for (const auto &job : jobs_)
             take(job.ended ? Clock::now() + std::chrono::milliseconds(20) : job.deadline);
         take(setup_->deadline());
+        if (hashing())
+            take(Clock::now());
         take(directDeadline());
         take(mdns_.deadline());
         take(shareDeadline());
@@ -3508,6 +3703,11 @@ private:
     ClaudeBackend *claude_ = nullptr; // its sessions come from wrappers
     Clock::time_point versionsRead_;
     std::vector<Job> jobs_;
+    bool sweeping_ = false;                // the helper of the hourly inbox pass runs
+    bool janitor_ = false;                 // the helper that removes directories runs
+    std::vector<std::string> doomed_;      // directories renamed away, waiting for it
+    std::set<std::string> copying_;        // proposals whose files a helper is still copying
+    unsigned long long copyingBytes_ = 0;  // what those files will hold
 
     // Direct access
     std::string listenSpec_;
