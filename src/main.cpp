@@ -6,6 +6,7 @@
 #include "service.h"
 #include "share.h"
 #include "skill.h"
+#include "text.h"
 #include "tls.h"
 
 #include <qrcodegen.hpp>
@@ -112,19 +113,69 @@ std::string unquote(const std::string &quoted)
     return out;
 }
 
+// The program of a hook or status line command that is `<exe> WORD ...`: the
+// path in front of " WORD", quoted (the form written now) or bare (the form
+// older versions wrote). Empty when the command does not look like that.
+std::string commandProgram(const std::string &command, const std::string &word, std::size_t *tail = nullptr)
+{
+    const std::string marker = " " + word;
+    for (auto at = command.find(marker); at != std::string::npos; at = command.find(marker, at + 1)) {
+        const std::size_t after = at + marker.size();
+        if (after != command.size() && command[after] != ' ')
+            continue;
+        const std::string head = command.substr(0, at);
+        const std::string path = head.size() >= 2 && head.front() == '\'' && head.back() == '\'' ? unquote(head) : head;
+        if (path.empty())
+            continue;
+        if (tail)
+            *tail = after;
+        return path;
+    }
+    return {};
+}
+
+// Our binary: this file, the path hooks name for it, or a file called pvai
+// (an older install, a path before a Homebrew upgrade).
+bool isOurProgram(const std::string &path)
+{
+    if (path.empty())
+        return false;
+    if (path == selfExe() || path == stableExe())
+        return true;
+    const auto slash = path.rfind('/');
+    return path.substr(slash == std::string::npos ? 0 : slash + 1) == "pvai";
+}
+
 bool isPvaiHook(const json &hook)
 {
-    const std::string command = hook.is_object() ? hook.value("command", "") : "";
-    const std::string suffix = "pvai hook";
-    return command.size() >= suffix.size()
-        && command.compare(command.size() - suffix.size(), suffix.size(), suffix) == 0;
+    const std::string command = hook.is_object() ? pvai::str(hook, "command") : "";
+    if (command.size() < 5 || command.compare(command.size() - 5, 5, " hook") != 0)
+        return false;
+    return isOurProgram(commandProgram(command, "hook"));
+}
+
+// A status line command of ours: where its `--chain` argument starts (npos:
+// none). Nothing when the command is somebody else's.
+std::optional<std::size_t> ownStatusLine(const std::string &command)
+{
+    std::size_t tail = 0;
+    if (!isOurProgram(commandProgram(command, "statusline", &tail)))
+        return std::nullopt;
+    if (tail == command.size())
+        return std::string::npos;
+    const std::string chain = " --chain ";
+    if (command.compare(tail, chain.size(), chain) != 0)
+        return std::nullopt;
+    return tail + chain.size();
 }
 
 // `settings` with `<this binary> hook` on every event pvai needs and its
 // status line, older pvai entries replaced, everything else left as it is.
 json withHooks(json settings)
 {
-    const std::string command = selfExe() + " hook";
+    // The stable path (a Homebrew upgrade moves the file selfExe() resolves
+    // to), quoted for the shell: a path may hold a blank.
+    const std::string command = shellQuote(stableExe()) + " hook";
     json &hooks = settings["hooks"];
     if (!hooks.is_object())
         hooks = json::object();
@@ -142,13 +193,11 @@ json withHooks(json settings)
     }
     // The status line carries context and rate limits; an own one keeps
     // printing through --chain.
-    const std::string statusCommand = selfExe() + " statusline";
+    const std::string statusCommand = shellQuote(stableExe()) + " statusline";
     json &statusLine = settings["statusLine"];
-    std::string own = statusLine.is_object() ? statusLine.value("command", "") : "";
-    if (own.find("pvai statusline") != std::string::npos) {
-        const auto chain = own.find(" --chain ");
-        own = chain == std::string::npos ? "" : unquote(own.substr(chain + 9));
-    }
+    std::string own = statusLine.is_object() ? pvai::str(statusLine, "command") : "";
+    if (const auto chain = ownStatusLine(own))
+        own = *chain == std::string::npos ? "" : unquote(own.substr(*chain));
     statusLine = {{"type", "command"}, {"command", own.empty() ? statusCommand : statusCommand + " --chain " + shellQuote(own)}};
     return settings;
 }
@@ -180,16 +229,84 @@ json withoutHooks(json settings)
             settings.erase("hooks");
     }
     if (settings.contains("statusLine") && settings["statusLine"].is_object()) {
-        const std::string own = settings["statusLine"].value("command", "");
-        if (own.find("pvai statusline") != std::string::npos) {
-            const auto chain = own.find(" --chain ");
-            if (chain == std::string::npos)
+        const std::string own = pvai::str(settings["statusLine"], "command");
+        if (const auto chain = ownStatusLine(own)) {
+            if (*chain == std::string::npos)
                 settings.erase("statusLine");
             else
-                settings["statusLine"] = {{"type", "command"}, {"command", unquote(own.substr(chain + 9))}};
+                settings["statusLine"] = {{"type", "command"}, {"command", unquote(own.substr(*chain))}};
         }
     }
     return settings;
+}
+
+// The same file at the same place with the same content stamp.
+bool sameStamp(const struct stat &a, const struct stat &b)
+{
+#ifdef __APPLE__
+    const auto &ta = a.st_mtimespec, &tb = b.st_mtimespec;
+#else
+    const auto &ta = a.st_mtim, &tb = b.st_mtim;
+#endif
+    return a.st_ino == b.st_ino && a.st_size == b.st_size && ta.tv_sec == tb.tv_sec && ta.tv_nsec == tb.tv_nsec;
+}
+
+enum class Rewrite { Unchanged, Written, NotObject, WriteFailed, RenameFailed, Raced };
+
+// The read-modify-write of a JSON object file (a settings file somebody else
+// edits too): `path` is followed through symlinks and the target written;
+// `change` gets the object; when the file changed between the read and the
+// rename, everything is done again (three times at most). `backup`: the
+// original bytes go to <file>.pvai-bak, once, when there is none yet.
+Rewrite rewriteJsonFile(std::string &path, bool create, const std::function<json(json)> &change,
+                        bool backup, const char *suffix)
+{
+    char resolved[PATH_MAX];
+    if (::realpath(path.c_str(), resolved))
+        path = resolved;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        json settings = json::object();
+        std::string raw;
+        struct stat st;
+        const bool exists = ::stat(path.c_str(), &st) == 0;
+        if (exists) {
+            std::ifstream in(path, std::ios::binary);
+            raw.assign(std::istreambuf_iterator<char>(in), {});
+            settings = json::parse(raw, nullptr, false);
+            if (settings.is_discarded() || !settings.is_object())
+                return Rewrite::NotObject;
+        }
+        const json wanted = change(settings);
+        if ((exists || !create) && wanted == settings)
+            return Rewrite::Unchanged;
+        std::error_code ec;
+        std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
+        if (exists && backup) {
+            const int fd = ::open((path + ".pvai-bak").c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+            if (fd >= 0) {
+                writeAll(fd, raw);
+                ::close(fd);
+            }
+        }
+        AtomicOptions options;
+        options.mode = 0666; // as an ofstream creates it
+        options.suffix = suffix;
+        options.sync = false;
+        if (exists)
+            options.chmod = st.st_mode & 07777;
+        options.beforeRename = [&] {
+            struct stat now;
+            const bool there = ::stat(path.c_str(), &now) == 0;
+            return there == exists && (!there || sameStamp(st, now));
+        };
+        switch (writeAtomically(path, wanted.dump(2) + "\n", options)) {
+        case Written::Ok: return Rewrite::Written;
+        case Written::WriteFailed: return Rewrite::WriteFailed;
+        case Written::RenameFailed: return Rewrite::RenameFailed;
+        case Written::Aborted: break; // changed meanwhile: read it again
+        }
+    }
+    return Rewrite::Raced;
 }
 
 // Rewrites ~/.claude/settings.json with `change` applied; a file the change
@@ -199,48 +316,28 @@ json withoutHooks(json settings)
 int changeSettings(const std::function<json(json)> &change, bool create, bool quiet,
                    const char *unchanged, const char *written)
 {
-    const std::string dir = homeDir() + "/.claude";
-    const std::string path = dir + "/settings.json";
-    json settings = json::object();
-    struct stat st;
-    const bool exists = ::stat(path.c_str(), &st) == 0;
-    if (exists) {
-        std::ifstream in(path);
-        settings = json::parse(in, nullptr, false);
-        if (settings.is_discarded() || !settings.is_object()) {
-            std::fprintf(stderr, "pvai: %s is not a JSON object, not touching it\n", path.c_str());
-            return 1;
-        }
-    }
-    const json wanted = change(settings);
-    if ((exists || !create) && wanted == settings) {
+    std::string path = homeDir() + "/.claude/settings.json";
+    switch (rewriteJsonFile(path, create, change, true, ".pvai-new")) {
+    case Rewrite::NotObject:
+        std::fprintf(stderr, "pvai: %s is not a JSON object, not touching it\n", path.c_str());
+        return 1;
+    case Rewrite::Unchanged:
         if (!quiet)
             std::printf("%s %s\n", unchanged, path.c_str());
         return 0;
-    }
-    // Written beside it and renamed, so that Claude Code never reads half a
-    // file; the old one stays as .pvai-bak.
-    std::error_code ec;
-    std::filesystem::create_directories(dir, ec);
-    if (exists)
-        std::ofstream(path + ".pvai-bak") << settings.dump(2) << "\n";
-    AtomicOptions options;
-    options.mode = 0666; // as an ofstream creates it
-    options.suffix = ".pvai-new";
-    options.sync = false;
-    if (exists)
-        options.chmod = st.st_mode & 07777;
-    switch (writeAtomically(path, wanted.dump(2) + "\n", options)) {
-    case Written::WriteFailed:
-        std::fprintf(stderr, "pvai: cannot write %s\n", (path + options.suffix).c_str());
+    case Rewrite::WriteFailed:
+        std::fprintf(stderr, "pvai: cannot write %s\n", (path + ".pvai-new").c_str());
         return 1;
-    case Written::RenameFailed:
+    case Rewrite::RenameFailed:
         std::fprintf(stderr, "pvai: cannot replace %s: %s\n", path.c_str(), std::strerror(errno));
         return 1;
-    case Written::Ok:
+    case Rewrite::Raced:
+        std::fprintf(stderr, "pvai: %s keeps changing, left alone\n", path.c_str());
+        return 1;
+    case Rewrite::Written:
         break;
     }
-    std::fprintf(quiet ? stderr : stdout, "pvai: %s %s (the old file is %s.pvai-bak)\n", written, path.c_str(), path.c_str());
+    std::fprintf(quiet ? stderr : stdout, "pvai: %s %s (the first original is %s.pvai-bak)\n", written, path.c_str(), path.c_str());
     return 0;
 }
 
@@ -248,8 +345,8 @@ int changeSettings(const std::function<json(json)> &change, bool create, bool qu
 // are missing or name another pvai binary.
 int installHooks(bool quiet)
 {
-    const std::string unchanged = "hooks and status line for " + selfExe() + " are in place in";
-    const std::string written = "hooks and status line for " + selfExe() + " written to";
+    const std::string unchanged = "hooks and status line for " + stableExe() + " are in place in";
+    const std::string written = "hooks and status line for " + stableExe() + " written to";
     return changeSettings(withHooks, true, quiet, unchanged.c_str(), written.c_str());
 }
 
@@ -259,33 +356,27 @@ int installHooks(bool quiet)
 // exist stay as they are.
 void markOnboardingDone()
 {
-    const std::string path = homeDir() + "/.claude.json";
-    json config = json::object();
-    struct stat st;
-    const bool exists = ::stat(path.c_str(), &st) == 0;
-    if (exists) {
-        std::ifstream in(path);
-        config = json::parse(in, nullptr, false);
-        if (config.is_discarded() || !config.is_object()) {
-            std::fprintf(stderr, "pvai: %s is not a JSON object, not touching it\n", path.c_str());
-            return;
-        }
-    }
-    bool changed = false;
-    for (const auto &[key, value] : {std::pair<const char *, json>{"hasCompletedOnboarding", true}, {"theme", "dark"}})
-        if (!config.contains(key)) {
-            config[key] = value;
-            changed = true;
-        }
-    if (!changed)
-        return;
-    AtomicOptions options;
-    options.suffix = ".tmp";
-    options.sync = false;
-    if (exists)
-        options.chmod = st.st_mode & 07777;
-    if (writeAtomically(path, config.dump(2) + "\n", options) != Written::Ok)
+    std::string path = homeDir() + "/.claude.json";
+    const auto add = [](json config) {
+        for (const auto &[key, value] : {std::pair<const char *, json>{"hasCompletedOnboarding", true}, {"theme", "dark"}})
+            if (!config.contains(key))
+                config[key] = value;
+        return config;
+    };
+    switch (rewriteJsonFile(path, true, add, false, ".tmp")) {
+    case Rewrite::NotObject:
+        std::fprintf(stderr, "pvai: %s is not a JSON object, not touching it\n", path.c_str());
+        break;
+    case Rewrite::WriteFailed:
+    case Rewrite::RenameFailed:
         std::fprintf(stderr, "pvai: cannot write %s: %s\n", path.c_str(), std::strerror(errno));
+        break;
+    case Rewrite::Raced:
+        std::fprintf(stderr, "pvai: %s keeps changing, left alone\n", path.c_str());
+        break;
+    default:
+        break;
+    }
 }
 
 int uninstallHooks()
@@ -510,12 +601,19 @@ int runDaemonControl(bool restart, bool force)
         if (refused)
             return 1;
         // Gone once its socket stops answering.
-        for (int i = 0; i < 50; ++i) {
+        bool gone = false;
+        for (int i = 0; i < 50 && !gone; ++i) {
             const int probe = connectUnix(daemonSocket());
-            if (probe < 0)
+            if (probe < 0) {
+                gone = true;
                 break;
+            }
             ::close(probe);
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        if (!gone) {
+            std::fprintf(stderr, "pvai: the daemon is still running 5 s after the stop was accepted\n");
+            return 1;
         }
         std::printf("daemon stopped\n");
     }
@@ -607,19 +705,19 @@ int runPeers()
             return false;
         const std::string self = message.value("self", "");
         std::printf("this host (%s):\n", self.c_str());
-        if (message["local"].empty())
+        if (member(message, "local").empty())
             std::printf("  no sessions\n");
-        for (const auto &s : message["local"])
+        for (const auto &s : member(message, "local"))
             line(self, s);
-        if (message["at"].is_null()) {
+        if (!member(message, "at").is_number()) {
             std::printf("other hosts: not known here (no app has sent them since the daemon started)\n");
             return true;
         }
-        const long long age = static_cast<long long>(std::time(nullptr)) - message["at"].get<long long>();
+        const long long age = static_cast<long long>(std::time(nullptr)) - (member(message, "at").is_number() ? member(message, "at").get<long long>() : 0);
         std::printf("other hosts (from the app, %lld min ago):\n", age / 60);
-        if (message["peers"].empty())
+        if (member(message, "peers").empty())
             std::printf("  none\n");
-        for (const auto &s : message["peers"])
+        for (const auto &s : member(message, "peers"))
             line(s.value("host", ""), s);
         std::printf("write to one with: pvai propose HOST/SESSION \"TEXT\" (a label works instead of the id when only one session has it)\n");
         return true;
@@ -836,7 +934,7 @@ int runShare(const std::vector<std::string> &args)
             } else {
                 std::printf("Invitation %s for %s session %s (%s), %s%s.\n\n", answer.value("id", "").c_str(),
                             answer.value("assistant", "").c_str(), answer.value("session", "").c_str(), answer.value("label", "").c_str(),
-                            expiryText(answer["expires"]).c_str(), answer.value("dialogs", false) ? ", dialogs on" : "");
+                            expiryText(member(answer, "expires")).c_str(), answer.value("dialogs", false) ? ", dialogs on" : "");
                 std::printf("Open this on the guest's device, or scan the code:\n\n%s\n\n", link.c_str());
                 printQr(link);
                 std::printf("\nWarning: %s\n", answer.value("warning", "").c_str());
@@ -846,19 +944,19 @@ int runShare(const std::vector<std::string> &args)
                 std::fprintf(stderr, "pvai: warning: %s\n", answer.value("warning", "").c_str());
             result = 0;
         } else if (type == "shares") {
-            if (answer["shares"].empty() && answer["invites"].empty())
+            if (member(answer, "shares").empty() && member(answer, "invites").empty())
                 std::printf("no shares\n");
-            for (const auto &g : answer["shares"])
+            for (const auto &g : member(answer, "shares"))
                 std::printf("%-24s  %s session %s (%s)  %s  %s%s  last seen %s\n  %s\n", g.value("name", "").c_str(),
                             g.value("assistant", "").c_str(), g.value("session", "").c_str(),
-                            g["label"].is_string() ? g["label"].get<std::string>().c_str() : "not running", g.value("state", "").c_str(),
-                            expiryText(g["expires"]).c_str(), g.value("dialogs", false) ? ", dialogs on" : "",
+                            member(g, "label").is_string() ? member(g, "label").get<std::string>().c_str() : "not running", g.value("state", "").c_str(),
+                            expiryText(member(g, "expires")).c_str(), g.value("dialogs", false) ? ", dialogs on" : "",
                             when(g.value("lastSeen", 0LL)).c_str(), g.value("fingerprint", "").c_str());
-            for (const auto &i : answer["invites"])
+            for (const auto &i : member(answer, "invites"))
                 std::printf("invitation %-8s  %s session %s (%s)  %s%s  not used yet\n", i.value("id", "").c_str(),
                             i.value("assistant", "").c_str(), i.value("session", "").c_str(),
-                            i["label"].is_string() ? i["label"].get<std::string>().c_str() : "not running",
-                            expiryText(i["expires"]).c_str(), i.value("dialogs", false) ? ", dialogs on" : "");
+                            member(i, "label").is_string() ? member(i, "label").get<std::string>().c_str() : "not running",
+                            expiryText(member(i, "expires")).c_str(), i.value("dialogs", false) ? ", dialogs on" : "");
             result = 0;
         } else if (type == "share-revoked") {
             for (const auto &name : answer.value("shares", json::array()))
@@ -991,11 +1089,16 @@ int runUpload(const std::string &session, const std::string &file)
     }
     const std::string sum = fileSha256(file);
     const int in = ::open(file.c_str(), O_RDONLY | O_CLOEXEC);
-    const int fd = openDaemon(false);
-    if (sum.empty() || in < 0)
+    if (sum.empty() || in < 0) {
+        if (in >= 0)
+            ::close(in);
         return std::fprintf(stderr, "pvai: cannot read %s\n", file.c_str()), 1;
-    if (fd < 0)
+    }
+    const int fd = openDaemon(false);
+    if (fd < 0) {
+        ::close(in);
         return noDaemon();
+    }
     const std::string name = std::filesystem::path(file).filename().string();
     const json hello = {{"type", "hello"}, {"client", "pvai-upload"}, {"version", kVersion}};
     const json line = {{"type", "upload"}, {"ref", "cli"}, {"session", session}, {"name", name},
@@ -1263,6 +1366,10 @@ int main(int argc, char **argv)
             }
             if (options.command.empty())
                 options.command = {"claude"};
+            // An installed service that names a moved binary (a Homebrew
+            // upgrade) is pointed at the stable path again.
+            if (!options.detached)
+                refreshServiceBinary();
             const auto program = std::filesystem::path(options.command[0]).filename();
             // A bare "claude" is looked up the way the daemon looks it up, so
             // a program the app installed under ~/.local/bin runs from a

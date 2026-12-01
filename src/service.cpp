@@ -7,10 +7,14 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <cstdio>
+#include <csignal>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -18,22 +22,38 @@ namespace pvai {
 
 constexpr const char *kLaunchLabel = "com.phisys.pvai";
 
+namespace {
+
+std::string xmlEscape(const std::string &text)
+{
+    std::string out;
+    for (char c : text) {
+        switch (c) {
+        case '&': out += "&amp;"; break;
+        case '<': out += "&lt;"; break;
+        case '>': out += "&gt;"; break;
+        case '"': out += "&quot;"; break;
+        case '\'': out += "&apos;"; break;
+        default: out += c;
+        }
+    }
+    return out;
+}
+
+std::string xmlUnescape(std::string text)
+{
+    for (const auto &[entity, plain] : {std::pair<const char *, const char *>{"&lt;", "<"}, {"&gt;", ">"}, {"&quot;", "\""}, {"&apos;", "'"}, {"&amp;", "&"}}) {
+        for (std::size_t at = 0; (at = text.find(entity, at)) != std::string::npos; at += std::strlen(plain))
+            text.replace(at, std::strlen(entity), plain);
+    }
+    return text;
+}
+
+} // namespace
+
 std::string launchAgentPlist(const std::string &exe, const std::string &home, const std::string &log)
 {
-    auto esc = [](const std::string &text) {
-        std::string out;
-        for (char c : text) {
-            switch (c) {
-            case '&': out += "&amp;"; break;
-            case '<': out += "&lt;"; break;
-            case '>': out += "&gt;"; break;
-            case '"': out += "&quot;"; break;
-            case '\'': out += "&apos;"; break;
-            default: out += c;
-            }
-        }
-        return out;
-    };
+    auto esc = [](const std::string &text) { return xmlEscape(text); };
     // Sessions the daemon starts need claude and codex on the PATH; a
     // LaunchAgent gets only the system default.
     const std::string path = home + "/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin";
@@ -88,7 +108,7 @@ std::string unitPath()
 }
 
 // Runs a command and returns its exit status (-1 when it did not run).
-int runQuiet(const std::vector<std::string> &argv, bool quiet)
+int runQuiet(const std::vector<std::string> &argv, bool quiet, int timeoutMs = 0)
 {
     ChildOptions options;
     options.argv = argv;
@@ -100,8 +120,27 @@ int runQuiet(const std::vector<std::string> &argv, bool quiet)
     if (pid < 0)
         return -1;
     int status = 0;
-    if (::waitpid(pid, &status, 0) < 0)
+    if (timeoutMs > 0) {
+        // A helper that hangs (no user bus, a stuck manager) is killed.
+        int waited = 0;
+        for (;;) {
+            const pid_t r = ::waitpid(pid, &status, WNOHANG);
+            if (r == pid)
+                break;
+            if (r < 0 && errno != EINTR)
+                return -1;
+            if (r == 0 && waited >= timeoutMs) {
+                ::kill(pid, SIGKILL);
+                while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+                }
+                return -1;
+            }
+            ::usleep(20 * 1000);
+            waited += 20;
+        }
+    } else if (::waitpid(pid, &status, 0) < 0) {
         return -1;
+    }
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
@@ -128,7 +167,7 @@ std::string unitText()
         "Description=pvai: Claude Code and Codex sessions reachable by voice\n"
         "\n"
         "[Service]\n"
-        "ExecStart=\"" + unitValue(selfExe()) + "\" daemon\n";
+        "ExecStart=\"" + unitValue(stableExe()) + "\" daemon\n";
     // The user manager's environment is bare; sessions the daemon starts
     // need the PATH and locale the owner works with.
     for (const char *name : {"PATH", "LANG", "LC_ALL"})
@@ -174,12 +213,12 @@ std::string agentTarget()
 // The GUI domain exists only while the owner is logged in at the Mac.
 bool haveGuiDomain()
 {
-    return !findBinary("launchctl").empty() && runQuiet({"launchctl", "print", guiDomain()}, true) == 0;
+    return !findBinary("launchctl").empty() && runQuiet({"launchctl", "print", guiDomain()}, true, 5000) == 0;
 }
 
 bool agentLoaded()
 {
-    return runQuiet({"launchctl", "print", agentTarget()}, true) == 0;
+    return runQuiet({"launchctl", "print", agentTarget()}, true, 5000) == 0;
 }
 
 int installLaunchAgent()
@@ -197,7 +236,7 @@ int installLaunchAgent()
     std::filesystem::create_directories(std::filesystem::path(path).parent_path(), error);
     {
         std::ofstream out(path, std::ios::trunc);
-        if (!(out << launchAgentPlist(selfExe(), homeDir(), runtimeDir() + "/daemon.log"))) {
+        if (!(out << launchAgentPlist(stableExe(), homeDir(), runtimeDir() + "/daemon.log"))) {
             std::fprintf(stderr, "pvai install-service: cannot write %s\n", path.c_str());
             return 1;
         }
@@ -255,9 +294,9 @@ bool startLaunchAgent()
     if (::access(agentPath().c_str(), F_OK) != 0 || !haveGuiDomain())
         return false;
     if (agentLoaded())
-        return runQuiet({"launchctl", "kickstart", "-k", agentTarget()}, true) == 0;
+        return runQuiet({"launchctl", "kickstart", "-k", agentTarget()}, true, 5000) == 0;
     // Installed but unloaded (a daemon ran outside it, or the agent was booted out).
-    return runQuiet({"launchctl", "bootstrap", guiDomain(), agentPath()}, true) == 0;
+    return runQuiet({"launchctl", "bootstrap", guiDomain(), agentPath()}, true, 5000) == 0;
 }
 #endif
 
@@ -326,6 +365,96 @@ int uninstallService()
     return 0;
 }
 
+std::optional<std::string> retargetService(const std::string &text, bool plist, const std::string &exe, std::string *old)
+{
+    std::string head, tail, current, wanted;
+    std::size_t at;
+    if (plist) {
+        const auto key = text.find("<key>ProgramArguments</key>");
+        if (key == std::string::npos)
+            return std::nullopt;
+        head = "<string>";
+        tail = "</string>";
+        at = text.find(head, key);
+        if (at == std::string::npos)
+            return std::nullopt;
+        at += head.size();
+        const auto end = text.find(tail, at);
+        if (end == std::string::npos)
+            return std::nullopt;
+        current = xmlUnescape(text.substr(at, end - at));
+        wanted = xmlEscape(exe);
+        if (old)
+            *old = current;
+        if (current == exe)
+            return std::nullopt;
+        return text.substr(0, at) + wanted + text.substr(end);
+    }
+    head = "\nExecStart=\"";
+    at = text.find(head);
+    if (at == std::string::npos)
+        return std::nullopt;
+    at += head.size();
+    std::size_t end = at;
+    while (end < text.size() && text[end] != '"' && text[end] != '\n') {
+        if (text[end] == '\\' && end + 1 < text.size())
+            ++end;
+        ++end;
+    }
+    if (end >= text.size() || text[end] != '"')
+        return std::nullopt;
+    const std::string raw = text.substr(at, end - at);
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+        if (raw[i] == '\\' && i + 1 < raw.size())
+            ++i;
+        else if (raw[i] == '%' && i + 1 < raw.size() && raw[i + 1] == '%')
+            ++i;
+        current += raw[i];
+    }
+    if (old)
+        *old = current;
+    if (current == exe)
+        return std::nullopt;
+    return text.substr(0, at) + unitValue(exe) + text.substr(end);
+}
+
+void refreshServiceBinary()
+{
+#ifdef __APPLE__
+    const std::string path = agentPath();
+    const bool plist = true;
+#else
+    const std::string path = unitPath();
+    const bool plist = false;
+#endif
+    std::string text;
+    {
+        std::ifstream in(path, std::ios::binary);
+        if (!in)
+            return;
+        text.assign(std::istreambuf_iterator<char>(in), {});
+    }
+    const std::string self = selfExe();
+    const std::string stable = stableExe(self);
+    std::string old;
+    const auto fresh = retargetService(text, plist, stable, &old);
+    if (!fresh)
+        return;
+    // A build run from somewhere else (a work tree) must not take the service
+    // over: only a program that is installed (it has a stable link), or a
+    // service whose binary is gone, or is this very file, is followed.
+    struct stat oldStat, selfStat;
+    const bool oldThere = ::stat(old.c_str(), &oldStat) == 0;
+    const bool same = oldThere && ::stat(self.c_str(), &selfStat) == 0 && oldStat.st_dev == selfStat.st_dev && oldStat.st_ino == selfStat.st_ino;
+    if (stable == self && oldThere && !same)
+        return;
+    AtomicOptions options;
+    options.mode = 0644;
+    if (writeAtomically(path, *fresh, options) != Written::Ok)
+        return;
+    std::fprintf(stderr, "pvai: %s now starts %s (was %s); it takes effect at the next daemon restart\n", path.c_str(), stable.c_str(), old.c_str());
+}
+
 bool startServiceDaemon()
 {
 #ifdef __APPLE__
@@ -333,7 +462,7 @@ bool startServiceDaemon()
 #endif
     if (!haveSystemd() || ::access(unitPath().c_str(), F_OK) != 0)
         return false;
-    return runQuiet({"systemctl", "--user", "start", kUnit}, true) == 0;
+    return runQuiet({"systemctl", "--user", "start", kUnit}, true, 5000) == 0;
 }
 
 } // namespace pvai

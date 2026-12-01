@@ -6,6 +6,7 @@
 
 #include <sys/types.h>
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -39,6 +40,15 @@ std::string appSocket(); // runtimeDir()/app.sock: the apps' socket, token like 
 std::string configDir();  // ~/.config/pvai, created when missing
 std::string token();      // created on first use, mode 0600
 std::string selfExe();
+// The path to put in hooks, a systemd unit or a plist: a link to this very
+// file (same device and inode) in /opt/homebrew/bin, /usr/local/bin,
+// ~/.local/bin or PATH when there is one, since selfExe() is the resolved
+// file, which a Homebrew upgrade moves. Else `exe` itself.
+std::string stableExe(const std::string &exe);
+std::string stableExe(); // of selfExe()
+// SIGPIPE, SIGINT, SIGQUIT and SIGTSTP back to their defaults, for a child
+// before exec (an ignored signal would survive into the program).
+void resetChildSignals();
 std::string hostName();   // short, without the domain
 std::string userName();   // the user the process runs as
 std::string randomHex(std::size_t bytes);
@@ -149,15 +159,18 @@ void sendLine(int fd, const json &message); // blocking, errors ignored
 // A log above 8 MB moves to <path>.old before it is opened for appending
 // (the runtime directory is RAM on Linux).
 void rotateLog(const std::string &path);
-enum class Written { Ok, WriteFailed, RenameFailed };
+enum class Written { Ok, WriteFailed, RenameFailed, Aborted };
 struct AtomicOptions {
     mode_t mode = 0600;           // of a new temp file (before the umask)
     std::string suffix = ".new";  // the temp file is path + suffix
     bool sync = true;             // fsync before the rename
     std::optional<mode_t> chmod;  // set on the temp file before the rename
+    // Asked right before the rename; false drops the temp file (Written::Aborted).
+    std::function<bool()> beforeRename;
 };
 // `data` to path + suffix, then renamed over `path`, so that nobody reads half
-// a file. errno is the rename's after RenameFailed.
+// a file; the temp file is a fresh one (mkstemp) in the same directory, so
+// writers do not share it. errno is the rename's after RenameFailed.
 Written writeAtomically(const std::string &path, const std::string &data, const AtomicOptions &options = {});
 // Cuts every string of a hook event's tool_input and its last_assistant_message
 // to kHookStringMax (with a marker), so the event stays far below the line limit.

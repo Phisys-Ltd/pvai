@@ -45,11 +45,16 @@ constexpr std::size_t kTokenMin = 40;
 const char *const kInstall = R"SH(set -eu
 step() { echo "pvai-step: $1"; }
 a="$1"
+tmp=""
+trap '[ -z "$tmp" ] || rm -rf "$tmp"' EXIT
 mkdir -p "$HOME/.local/bin"
 case "$a" in
 claude)
   step download
-  curl -fsSL https://claude.ai/install.sh | bash
+  # To a file first, then run: a failed curl in a pipe would hand bash half a script (sh has no pipefail).
+  tmp=$(mktemp -d)
+  curl -fsSL https://claude.ai/install.sh -o "$tmp/install.sh"
+  bash "$tmp/install.sh"
   ;;
 codex|kimi)
   if [ "$a" = kimi ]; then need=22.19.0; pkg=@moonshot-ai/kimi-code; else need=20.0.0; pkg=@openai/codex; fi

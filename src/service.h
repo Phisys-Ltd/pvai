@@ -3,6 +3,7 @@
 // or login instead of only on demand.
 #pragma once
 
+#include <optional>
 #include <string>
 
 namespace pvai {
@@ -18,5 +19,12 @@ std::string launchAgentPlist(const std::string &exe, const std::string &home, co
 // the daemon itself). On macOS the agent is kickstarted, or bootstrapped
 // into the GUI domain when it is installed but not loaded.
 bool startServiceDaemon();
+// The unit or plist `text` with the program path replaced by `exe`, nullopt
+// when it holds that path already (or is not recognised). *old: the path in it.
+std::optional<std::string> retargetService(const std::string &text, bool plist, const std::string &exe, std::string *old = nullptr);
+// When an installed service file names another binary than stableExe() (a
+// Homebrew upgrade moved it), rewrites that one path and prints one line.
+// Nothing is reloaded or restarted: it takes effect at the next daemon restart.
+void refreshServiceBinary();
 
 } // namespace pvai

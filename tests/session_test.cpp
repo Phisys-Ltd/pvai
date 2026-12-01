@@ -3511,7 +3511,7 @@ esac
           "pvai run writes missing hooks, then runs claude: " + out);
     const json written = json::parse(readFile(settings), nullptr, false);
     check(written.is_object() && written.value("model", "") == "opus" && sub(written, "hooks").size() == 5
-              && sub(written, "statusLine").value("command", "") == g_pvai + " statusline --chain 'my-line'",
+              && sub(written, "statusLine").value("command", "") == "'" + g_pvai + "' statusline --chain 'my-line'",
           "the rest of the file stays, the own status line is chained: " + written.dump());
     out = shell(g_pvai + " run -- claude --version");
     check(out.find("hooks and status line") == std::string::npos, "a second run leaves the file alone: " + out);
