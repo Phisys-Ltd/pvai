@@ -147,21 +147,42 @@ char32_t decode(const std::string &s)
     return cp;
 }
 
+// A box-drawing character that runs horizontally: "─", "━", "┄"-"┋", "╌"-"╏"
+// is excluded below because ╎ ╏ are vertical, "═", and the block rules "▔" "▁".
+bool horizontalRuleChar(char32_t cp)
+{
+    return cp == 0x2500 || cp == 0x2501 || (cp >= 0x2504 && cp <= 0x2505) || (cp >= 0x2508 && cp <= 0x2509)
+        || cp == 0x254c || cp == 0x254d || cp == 0x2550 || cp == 0x2594 || cp == 0x2581;
+}
+
+bool verticalBarChar(char32_t cp)
+{
+    return cp == 0x2502 || cp == 0x2503 || cp == 0x2506 || cp == 0x2507 || cp == 0x250a || cp == 0x250b || cp == 0x254e
+        || cp == 0x254f || cp == 0x2551;
+}
+
 // A row that is only a rule or a box edge: "────", "▔▔▔▔", "╭───╮", "╰───╯".
+// It needs at least one horizontal stroke and no vertical bar: the blank
+// padded rows of a side-bordered dialog ("│      │") are not rules.
 bool isRule(const std::string &row)
 {
     const std::string t = trim(row, " ");
     if (t.empty())
         return false;
+    bool horizontal = false;
     for (std::size_t i = 0; i < t.size();) {
         const unsigned char b = static_cast<unsigned char>(t[i]);
         const std::size_t n = b < 0x80 ? 1 : b < 0xe0 ? 2 : b < 0xf0 ? 3 : 4;
         const char32_t cp = decode(t.substr(i, n));
-        if (!(cp >= 0x2500 && cp <= 0x259f) && cp != ' ' && cp != '-' && cp != '=')
+        if (verticalBarChar(cp))
+            return false;
+        if (horizontalRuleChar(cp))
+            horizontal = true;
+        else if (!(cp >= 0x2500 && cp <= 0x259f) && cp != ' ' && cp != '-' && cp != '=')
             return false;
         i += n;
     }
-    return true;
+    return horizontal;
 }
 
 // Leading and trailing box edges ("│ text │") off a row; its indent stays.

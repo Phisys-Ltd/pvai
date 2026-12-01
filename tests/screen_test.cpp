@@ -421,5 +421,21 @@ int main()
         feed(s, "\x1b[2J\x1b[H\xE2\x9D\xAF ");
         check(pvai::addDirAction(s, dir) == pvai::AddDirAction::Gone, "dialog gone");
     }
+    {
+        // A side-bordered dialog: its blank padded rows ("│   │") are no rules
+        // and do not cut the title off.
+        pvai::Screen s(12, 50);
+        feed(s, "\x1b[2J\x1b[H\xE2\x95\xAD\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x95\xAE\r\n"
+                  "\xE2\x94\x82 Pick one        \xE2\x94\x82\r\n"
+                  "\xE2\x94\x82                 \xE2\x94\x82\r\n"
+                  "\xE2\x94\x82 \xE2\x9D\xAF 1. Yes      \xE2\x94\x82\r\n"
+                  "\xE2\x94\x82   2. No       \xE2\x94\x82\r\n"
+                  "\xE2\x94\x82                 \xE2\x94\x82\r\n"
+                  "\xE2\x94\x82 Enter to confirm\xE2\x94\x82\r\n"
+                  "\xE2\x95\xB0\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x95\xAF");
+        const std::string d = pvai::screenDialog(s);
+        check(d.find("Pick one") != std::string::npos, "the title survives the padded rows: [" + d + "]");
+        check(d.find("2. No") != std::string::npos, "and the options: [" + d + "]");
+    }
     return pvai::test::finish();
 }
