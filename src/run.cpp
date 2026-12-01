@@ -2,6 +2,7 @@
 // passed through unchanged; the daemon may type a prompt into it, which it
 // only does while Claude's prompt is free (the daemon knows from the hooks).
 #include "common.h"
+#include "draft.h"
 #include "run.h"
 #include "screen.h"
 #include "inbox.h"
@@ -11,6 +12,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -90,8 +92,22 @@ void forwardSignal(int signal)
         ::kill(g_child, signal);
 }
 
+// True while a daemon holds its lock: it runs, or is just starting and has
+// not bound its socket yet. Nobody should be started then.
+bool daemonLockHeld()
+{
+    const int fd = ::open((runtimeDir() + "/daemon.lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0)
+        return false;
+    const bool held = ::flock(fd, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK;
+    ::close(fd); // also gives up a lock we just took
+    return held;
+}
+
 void spawnDaemon()
 {
+    if (daemonLockHeld())
+        return; // starting: the socket comes
     // Installed as a service: the daemon belongs to systemd, not to us.
     if (startServiceDaemon())
         return;
@@ -106,7 +122,8 @@ void spawnDaemon()
     spawnChild(options);
 }
 
-// Connects to the daemon, starting it when nobody listens.
+// Connects to the daemon, starting it when nobody listens. Blocks up to 3 s
+// for the socket: for the first connect of a command only.
 int connectDaemon(bool start)
 {
     int fd = connectUnix(daemonSocket());
@@ -120,78 +137,80 @@ int connectDaemon(bool start)
     return fd;
 }
 
-// A rough idea of whether the owner has unsent text in Claude's prompt, from
-// their keys alone: characters add, Backspace takes one away, Return, Ctrl+C
-// and Ctrl+U empty it. Keys that fill the prompt with text we cannot count
-// (history, Tab completion, a paste) leave it non-empty until it is emptied.
-// Wrong towards "non-empty" only delays a prompt; the app shows why.
-class Draft {
+// The daemon went away under a running wrapper: connects without waiting,
+// and starts one at most once per backoff period (2 s, doubling to 30 s).
+class Reconnect {
 public:
-    void feed(const char *data, std::size_t n)
+    void lost() { backoff_ = std::chrono::seconds(2); spawnAt_ = Clock::now() + backoff_; }
+    int attempt()
     {
-        if (n == 1 && data[0] == '\x1b')
-            return; // a key of its own, not the start of a sequence
-        for (std::size_t i = 0; i < n; ++i)
-            feed(static_cast<unsigned char>(data[i]));
+        const int fd = connectUnix(daemonSocket());
+        if (fd >= 0) {
+            lost();
+            return fd;
+        }
+        if (Clock::now() >= spawnAt_) {
+            spawnDaemon();
+            spawnAt_ = Clock::now() + backoff_;
+            backoff_ = std::min(backoff_ * 2, std::chrono::seconds(30));
+        }
+        return -1;
     }
-    bool dirty() const { return count_ > 0; }
 
 private:
-    static constexpr int kUnknown = 1 << 20;
-
-    void feed(unsigned char c)
-    {
-        if (!sequence_.empty()) {
-            sequence_ += static_cast<char>(c);
-            sequenceStep();
-            return;
-        }
-        if (inPaste_) {
-            if (c == 0x1b)
-                sequence_ = "\x1b";
-            else
-                count_ = kUnknown;
-            return;
-        }
-        switch (c) {
-        case 0x1b: sequence_ = "\x1b"; return;
-        case '\r': case '\n': case 0x03: case 0x15: count_ = 0; return;
-        case 0x7f: case 0x08: count_ = std::max(0, count_ - 1); return;
-        case '\t': count_ = kUnknown; return;
-        default:
-            if (c >= 0x20 && (c & 0xC0) != 0x80)
-                ++count_;
-        }
-    }
-
-    void sequenceStep()
-    {
-        const std::string &q = sequence_;
-        if (q.size() == 2 && q[1] == '\r') { // Meta+Return: a newline in the prompt
-            ++count_;
-        } else if (q.size() == 2 && q[1] != '[' && q[1] != 'O') {
-            // Esc then a key: the key counts on its own
-            const unsigned char key = static_cast<unsigned char>(q[1]);
-            sequence_.clear();
-            feed(key);
-            return;
-        } else if (q.size() < 3 || static_cast<unsigned char>(q.back()) < 0x40 || static_cast<unsigned char>(q.back()) > 0x7e) {
-            if (q.size() < 16)
-                return; // not finished
-        } else if (q == "\x1b[200~") {
-            inPaste_ = true;
-        } else if (q == "\x1b[201~") {
-            inPaste_ = false;
-        } else if (!inPaste_ && (q == "\x1b[A" || q == "\x1b[B" || q == "\x1bOA" || q == "\x1bOB")) {
-            count_ = kUnknown; // history
-        }
-        sequence_.clear();
-    }
-
-    int count_ = 0;
-    bool inPaste_ = false;
-    std::string sequence_;
+    std::chrono::seconds backoff_{2};
+    Clock::time_point spawnAt_ = Clock::now() + std::chrono::seconds(2);
 };
+
+// Writes to a terminal that may be non-blocking (the descriptor is shared
+// with whatever else holds it): waits for room instead of failing, but not
+// longer than a few seconds for a terminal that has stopped reading.
+bool writeTerminal(int fd, const char *data, std::size_t size)
+{
+    std::size_t done = 0;
+    const auto deadline = Clock::now() + std::chrono::seconds(5);
+    while (done < size) {
+        const ssize_t n = ::write(fd, data + done, size - done);
+        if (n > 0) {
+            done += static_cast<std::size_t>(n);
+            continue;
+        }
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            if (Clock::now() >= deadline)
+                return false;
+            pollfd p{fd, POLLOUT, 0};
+            ::poll(&p, 1, 100);
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+bool writeTerminal(int fd, const std::string &data)
+{
+    return writeTerminal(fd, data.data(), data.size());
+}
+
+// The child has ended or is going to: waits for it, and kills it when it is
+// still there at `deadline`. Never waits for ever.
+void reapChild(pid_t pid, int *status, Clock::time_point deadline)
+{
+    for (;;) {
+        const pid_t r = ::waitpid(pid, status, WNOHANG);
+        if (r == pid || (r < 0 && errno != EINTR))
+            return;
+        if (r == 0 && Clock::now() >= deadline) {
+            ::kill(pid, SIGKILL);
+            while (::waitpid(pid, status, 0) < 0 && errno == EINTR) {
+            }
+            return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+}
 
 std::string currentDir()
 {
@@ -262,6 +281,22 @@ public:
         const auto it = modes_.find(mode);
         return it != modes_.end() && it->second == 'h';
     }
+    // What a shell needs after the program has gone: the modes it switched on
+    // (paste, focus, mouse, the alternate screen) off again, the keyboard
+    // protocol entries it pushed popped, colours and the cursor back.
+    std::string resetSequence() const
+    {
+        static const char *const known[] = {"2004", "1004", "1000", "1001", "1002", "1003", "1005", "1006", "1015", "1016",
+                                            "1049", "1047", "47", "2026"};
+        std::string out = "\x1b[0m";
+        for (const char *mode : known)
+            if (on(mode))
+                out += std::string("\x1b[?") + mode + "l";
+        if (kitty_ > 0)
+            out += "\x1b[<" + std::to_string(kitty_) + "u";
+        out += "\x1b[?25h";
+        return out;
+    }
     std::string replay() const
     {
         std::string out;
@@ -274,6 +309,23 @@ private:
     // The sequences that start before `limit` in `text`.
     void scan(std::string_view text, std::size_t limit)
     {
+        // The kitty keyboard protocol: ESC [ > flags u pushes, ESC [ < n u pops.
+        for (std::size_t at = 0; at < limit && (at = text.find("\x1b[", at)) != std::string_view::npos && at < limit; ++at) {
+            if (at + 2 >= text.size() || (text[at + 2] != '>' && text[at + 2] != '<'))
+                continue;
+            std::size_t end = at + 3;
+            while (end < text.size() && std::isdigit(static_cast<unsigned char>(text[end])))
+                ++end;
+            if (end >= text.size() || text[end] != 'u')
+                continue;
+            if (text[at + 2] == '>') {
+                kitty_ = std::min(kitty_ + 1, 64);
+            } else {
+                const std::string digits(text.substr(at + 3, end - at - 3));
+                const int pops = digits.empty() ? 1 : std::atoi(digits.substr(0, 6).c_str());
+                kitty_ = std::max(0, kitty_ - pops);
+            }
+        }
         for (std::size_t at = 0; at < limit && (at = text.find("\x1b[?", at)) != std::string_view::npos && at < limit; ++at) {
             std::size_t end = at + 3;
             while (end < text.size() && (std::isdigit(static_cast<unsigned char>(text[end])) || text[end] == ';'))
@@ -286,6 +338,7 @@ private:
 
     std::string tail_;
     std::map<std::string, char> modes_;
+    int kitty_ = 0; // pushed and not popped
 };
 
 // Spots Claude Code's folder trust question in the raw output: the letters
@@ -440,6 +493,12 @@ int runWrapper(const WrapperOptions &options)
     if (tty) {
         ::tcgetattr(STDIN_FILENO, &g_savedTermios);
         ::ioctl(STDIN_FILENO, TIOCGWINSZ, &size);
+        // A terminal that does not know its size (an ssh without a pty size)
+        // says 0x0.
+        if (size.ws_row == 0 || size.ws_col == 0) {
+            size.ws_row = 40;
+            size.ws_col = 120;
+        }
     }
 
     std::unique_ptr<Conn> daemon;
@@ -450,6 +509,14 @@ int runWrapper(const WrapperOptions &options)
 
     // A detached session is seen through `pvai attach` on this socket.
     const std::string viewerPath = runtimeDir() + "/" + id + ".sock";
+    if (detached) {
+        // listenUnix replaces a socket file: not one a live wrapper answers on.
+        if (const int probe = connectUnix(viewerPath); probe >= 0) {
+            ::close(probe);
+            std::fprintf(stderr, "pvai: session %s is running already\n", id.c_str());
+            return 1;
+        }
+    }
     const int viewerListen = detached ? listenUnix(viewerPath) : -1;
     if (detached && viewerListen < 0)
         return 1;
@@ -465,18 +532,29 @@ int runWrapper(const WrapperOptions &options)
         // start, a restart's too, here and not in the child; the daemon is
         // not asked. Only Claude Code gets it, never another command.
         const auto tokenEnv = isClaudeCommand(command[0]) ? claudeTokenEnv() : std::vector<std::pair<std::string, std::string>>{};
+        // Everything the child needs is made before the fork: between forkpty
+        // and exec it only sets the environment and execs.
+        std::vector<std::pair<std::string, std::string>> childEnv = {{kEnvId, id}, {kEnvSocket, daemonSocket()}};
+        childEnv.insert(childEnv.end(), tokenEnv.begin(), tokenEnv.end());
+        std::vector<char *> childArgv;
+        for (auto &arg : command)
+            childArgv.push_back(arg.data());
+        childArgv.push_back(nullptr);
+        const std::string failure = "pvai: cannot run " + command[0] + ": ";
         g_child = ::forkpty(&master, nullptr, tty ? &g_savedTermios : nullptr, &size);
         if (g_child < 0) {
             std::perror("pvai: forkpty");
             return false;
         }
         if (g_child == 0) {
-            ::setenv(kEnvId, id.c_str(), 1);
-            ::setenv(kEnvSocket, daemonSocket().c_str(), 1);
-            for (const auto &[name, value] : tokenEnv)
+            resetChildSignals();
+            for (const auto &[name, value] : childEnv)
                 ::setenv(name.c_str(), value.c_str(), 1);
-            execChild(command[0], command, true);
-            std::fprintf(stderr, "pvai: cannot run %s: %s\n", command[0].c_str(), std::strerror(errno));
+            ::execvp(childArgv[0], childArgv.data());
+            const char *reason = std::strerror(errno);
+            [[maybe_unused]] const auto w1 = ::write(STDERR_FILENO, failure.data(), failure.size());
+            [[maybe_unused]] const auto w2 = ::write(STDERR_FILENO, reason, std::strlen(reason));
+            [[maybe_unused]] const auto w3 = ::write(STDERR_FILENO, "\n", 1);
             ::_exit(127);
         }
         setNonBlocking(master);
@@ -647,6 +725,7 @@ int runWrapper(const WrapperOptions &options)
     std::optional<Clock::time_point> resizeBackAt; // the second half of a redraw nudge
     Clock::time_point lastInputNote{};
     Clock::time_point nextReconnect = Clock::now() + std::chrono::seconds(2);
+    Reconnect reconnect;
 
     // Keys from the owner, from the terminal or an attached viewer.
     auto userBytes = [&](const char *data, std::size_t n) {
@@ -739,9 +818,9 @@ int runWrapper(const WrapperOptions &options)
 
     // A prompt typed with `verify`, from the daemon or after it was held.
     auto startType = [&](const json &message) {
-        std::string text = message.value("text", "");
+        std::string text = pvai::str(message, "text");
         std::string box;
-        const bool verify = message.value("verify", false);
+        const bool verify = pvai::flag(message, "verify");
         if (verify && (typing || submitCheck || leftover || !paced.empty() || !promptFree(box))) {
             typed(false);
             return;
@@ -818,10 +897,14 @@ int runWrapper(const WrapperOptions &options)
             const ssize_t n = ::read(master, buffer, sizeof buffer);
             if (n > 0) {
                 if (!detached)
-                    writeAll(STDOUT_FILENO, buffer, static_cast<std::size_t>(n));
-                for (auto &viewer : viewers)
-                    if (viewer->out.size() < 8 * 1024 * 1024)
+                    writeTerminal(STDOUT_FILENO, buffer, static_cast<std::size_t>(n));
+                for (auto &viewer : viewers) {
+                    // A viewer that does not read gets no hole in the stream: it is dropped.
+                    if (viewer->conn && viewer->out.size() >= 8 * 1024 * 1024)
+                        viewer->conn.reset();
+                    else if (viewer->conn)
                         appendFrame(viewer->out, 'd', buffer, static_cast<std::size_t>(n));
+                }
                 modes.feed(buffer, static_cast<std::size_t>(n));
                 screen.feed(buffer, static_cast<std::size_t>(n));
                 lastOutputAt = Clock::now();
@@ -840,7 +923,7 @@ int runWrapper(const WrapperOptions &options)
             } else if (n == 0 || (errno != EAGAIN && errno != EINTR)) {
                 if (!restartWith)
                     break; // Claude Code is gone
-                ::waitpid(g_child, nullptr, 0);
+                reapChild(g_child, nullptr, restartKillAt ? *restartKillAt : Clock::now() + std::chrono::seconds(2));
                 if (!relaunch())
                     break;
                 continue;
@@ -851,13 +934,13 @@ int runWrapper(const WrapperOptions &options)
             if (n > 0)
                 toMaster.erase(0, static_cast<std::size_t>(n));
         }
-        if (fds[1].revents & (POLLIN | POLLHUP)) {
+        if (fds[1].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) {
             char buffer[4096];
-            const ssize_t n = ::read(STDIN_FILENO, buffer, sizeof buffer);
+            const ssize_t n = (fds[1].revents & POLLNVAL) ? -1 : ::read(STDIN_FILENO, buffer, sizeof buffer);
             if (n > 0)
                 userBytes(buffer, static_cast<std::size_t>(n));
-            else if (n == 0)
-                stdinOpen = false;
+            else if (n == 0 || (fds[1].revents & POLLNVAL) || (errno != EINTR && errno != EAGAIN))
+                stdinOpen = false; // end, or an error such as EIO after an ssh drop: no busy loop
         }
         if (fds[2].revents & POLLIN) {
             char drain[64];
@@ -871,37 +954,38 @@ int runWrapper(const WrapperOptions &options)
             std::vector<json> messages;
             bool alive = daemon->readMessages(messages) && daemon->flush();
             for (const auto &message : messages) {
-                const std::string type = message.is_object() ? message.value("type", "") : "";
+                const std::string type = pvai::str(message, "type");
                 if (type == "type") {
-                    if (message.value("verify", false) && held) {
+                    if (pvai::flag(message, "verify") && held) {
                         typed(false); // one waits already
                         continue;
                     }
-                    if (message.value("verify", false) && drawing()) {
+                    if (pvai::flag(message, "verify") && drawing()) {
                         held = Held{message, Clock::now() + kHoldMax};
                         continue;
                     }
                     startType(message);
                 } else if (type == "keys") {
-                    toMaster += message.value("data", "");
+                    toMaster += pvai::str(message, "data");
                     // The app's Esc: a prompt Claude Code puts back into the box is not
                     // a Return that did not take, no second Return for it.
-                    if (message.value("data", "") == "\x1b")
+                    if (pvai::str(message, "data") == "\x1b")
                         submitCheck.reset();
                 } else if (type == "paced") {
                     // Keys for a dialog that needs a moment between them (a
                     // choice, then text into the field it opens, then Return).
-                    const json keys = message.value("keys", json::array());
+                    const json keys = pvai::member(message, "keys");
                     if (keys.is_array() && paced.empty()) {
                         for (const auto &k : keys)
                             if (k.is_string())
                                 paced.push_back(k.get<std::string>());
-                        pacedGap = std::chrono::milliseconds(std::clamp(message.value("gapMs", 300), 20, 2000));
+                        pacedGap = std::chrono::milliseconds(std::clamp<long long>(pvai::integer(message, "gapMs", 300), 20, 2000));
                         if (!paced.empty())
                             pacedAt = Clock::now();
                     }
                 } else if (type == "label") {
-                    label = message.value("label", label);
+                    if (const std::string renamed = pvai::str(message, "label"); message.contains("label") && message["label"].is_string())
+                        label = renamed;
                 } else if (type == "clear") {
                     // With `if`: only when the box holds that text and the owner
                     // typed nothing (Claude Code put an interrupted prompt back).
@@ -918,13 +1002,14 @@ int runWrapper(const WrapperOptions &options)
                     restartWith.reset();
                     forwardSignal(SIGHUP);
                 } else if (type == "restart") {
-                    restartWith = message.value("resume", "");
+                    restartWith = pvai::str(message, "resume");
                     forwardSignal(SIGHUP);
                     restartKillAt = Clock::now() + std::chrono::seconds(5);
                 }
             }
             if (!alive) {
                 daemon.reset();
+                reconnect.lost();
                 nextReconnect = Clock::now() + std::chrono::seconds(2);
             }
         }
@@ -938,6 +1023,8 @@ int runWrapper(const WrapperOptions &options)
         }
         for (std::size_t i = 0; i < polled; ++i) {
             Viewer &viewer = *viewers[i];
+            if (!viewer.conn)
+                continue; // dropped above
             const short revents = fds[5 + i].revents;
             bool alive = true;
             if (revents & (POLLIN | POLLHUP | POLLERR)) {
@@ -1144,16 +1231,16 @@ int runWrapper(const WrapperOptions &options)
             returnAt.reset();
         }
         if (!daemon && Clock::now() >= nextReconnect) {
-            if (const int fd = connectDaemon(true); fd >= 0) {
+            if (const int fd = reconnect.attempt(); fd >= 0) {
                 daemon = std::make_unique<Conn>(fd);
                 registerSelf();
             }
-            nextReconnect = Clock::now() + std::chrono::seconds(2);
+            nextReconnect = Clock::now() + std::chrono::seconds(1);
         }
     }
 
     int status = 0;
-    ::waitpid(g_child, &status, 0);
+    reapChild(g_child, &status, restartKillAt ? *restartKillAt : Clock::now() + std::chrono::seconds(5));
     // How it ended, with the last lines it showed ("command not found",
     // "Not logged in"): the daemon tells the app when a session ends early.
     if (daemon) {
@@ -1167,10 +1254,16 @@ int runWrapper(const WrapperOptions &options)
                 break;
         }
     }
+    // Leave the terminal as a shell expects it, whatever the program switched on.
+    const std::string terminalReset = modes.resetSequence();
+    if (tty)
+        writeTerminal(STDOUT_FILENO, terminalReset);
     restoreTerminal();
     for (auto &viewer : viewers) {
+        if (!viewer->conn)
+            continue;
         ::fcntl(viewer->conn->fd(), F_SETFL, 0);
-        writeAll(viewer->conn->fd(), viewer->out + frame('x', ""));
+        writeAll(viewer->conn->fd(), viewer->out + frame('d', terminalReset) + frame('x', ""));
     }
     if (detached)
         ::unlink(viewerPath.c_str());
@@ -1210,14 +1303,17 @@ int runAttach(const std::string &id)
     sendSize();
 
     std::string in;
+    ModeTracker modes;
     bool ended = false;
     for (;;) {
         pollfd fds[3] = {{STDIN_FILENO, POLLIN, 0}, {fd, POLLIN, 0}, {g_winchPipe[0], POLLIN, 0}};
         if (::poll(fds, 3, -1) < 0 && errno != EINTR)
             break;
-        if (fds[0].revents & POLLIN) {
+        if (fds[0].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) {
             char buffer[4096];
-            const ssize_t n = ::read(STDIN_FILENO, buffer, sizeof buffer);
+            const ssize_t n = (fds[0].revents & POLLNVAL) ? -1 : ::read(STDIN_FILENO, buffer, sizeof buffer);
+            if (n < 0 && (errno == EINTR || errno == EAGAIN) && !(fds[0].revents & POLLNVAL))
+                continue;
             if (n <= 0)
                 break;
             std::string keys(buffer, static_cast<std::size_t>(n));
@@ -1240,8 +1336,10 @@ int runAttach(const std::string &id)
             char type;
             std::string data;
             while (nextFrame(in, type, data)) {
-                if (type == 'd')
-                    writeAll(STDOUT_FILENO, data);
+                if (type == 'd') {
+                    modes.feed(data.data(), data.size());
+                    writeTerminal(STDOUT_FILENO, data);
+                }
                 else if (type == 'x')
                     ended = true;
             }
@@ -1257,7 +1355,7 @@ int runAttach(const std::string &id)
     }
     ::close(fd);
     // Leave the screen as a shell expects it.
-    writeAll(STDOUT_FILENO, "\x1b[0m\x1b[?2004l\x1b[?25h\x1b[<u\r\n");
+    writeTerminal(STDOUT_FILENO, modes.resetSequence() + "\x1b[?2004l\r\n");
     restoreTerminal();
     std::fprintf(stderr, ended ? "pvai: the session ended\n" : "pvai: detached from %s, it keeps running\n", id.c_str());
     return 0;
