@@ -802,9 +802,9 @@ void ClaudeSession::onHook(const json &event)
 
     const bool trust = dialog_ == "trust"; // answered in the terminal: the next hook says so
     const bool screenDialog = dialog_ == "screen"; // a dialog before the start (add-dir) read off the screen
-    if (name != "Notification" && name != "PermissionRequest")
+    if (name == "UserPromptSubmit" || name == "Stop" || name == "SessionStart") // only these end a dialog
         dialog_.clear();
-    if (name == "UserPromptSubmit" || name == "Stop" || name == "SessionStart" || name == "PreToolUse" || name == "PostToolUse")
+    if (name == "UserPromptSubmit" || name == "Stop" || name == "SessionStart")
         held_ = false; // Claude Code works again: a queue held back after refused Returns may go on
     std::optional<Prompt> confirmed; // the prompt this hook confirms, when the daemon typed it
     if (name == "UserPromptSubmit" || name == "Stop" || name == "SessionStart") {
