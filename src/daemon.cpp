@@ -213,11 +213,14 @@ struct Peer {
     std::set<std::string> subscriptions; // apps: sessions whose transcript they follow
     std::unique_ptr<UploadState> upload; // set once the connection sent `upload`: not an app any more
     std::unique_ptr<DownloadState> download; // the same for `download`
+    int badMessages = 0; // bad-message answers in a row
 
     // A connection that left the app protocol: no broadcasts, no keepalive.
     bool detached() const { return upload || download; }
 };
 
+// Consecutive lines without a type after which the connection is closed.
+constexpr int kMaxBadMessages = 32;
 constexpr int kDirectPort = 7471;
 constexpr int kPairWindowSeconds = 600;
 constexpr auto kPreAuthDefault = std::chrono::milliseconds(10000);
@@ -1515,8 +1518,15 @@ private:
         const std::string type = message.is_object() ? message.value("type", "") : "";
         if (type.empty()) {
             peer->conn->send({{"type", "error"}, {"code", "bad-message"}, {"text", "not a JSON object with a type"}});
+            // A peer that only sends garbage costs an answer per line: it is cut off.
+            if (++peer->badMessages >= kMaxBadMessages) {
+                logLine((peer->address.empty() ? std::string("a local peer") : peer->address) + ": dropped, " + std::to_string(peer->badMessages)
+                        + " bad messages in a row");
+                peer->conn->closeAfterFlush();
+            }
             return;
         }
+        peer->badMessages = 0;
         if (peer->kind == Kind::Unknown) {
             if (!peer->tcp && type == "endpoint") {
                 // Where apps can reach this daemon; null: not at all.

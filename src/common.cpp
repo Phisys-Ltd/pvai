@@ -800,6 +800,7 @@ void Conn::sendRaw(const std::string &line)
 
 bool Conn::fill()
 {
+    compact();
     char buffer[16384];
     for (;;) {
         const long n = stream_->read(buffer, sizeof buffer);
@@ -808,24 +809,29 @@ bool Conn::fill()
         if (n <= 0)
             return false; // the lines before the end still count
         in_.append(buffer, static_cast<std::size_t>(n));
-        if (in_.size() > maxLine_ + sizeof buffer)
+        if (in_.size() - inStart_ > maxLine_ + sizeof buffer)
             return true; // too much at once; overlong() ends it
     }
 }
 
+// Lines are taken by moving a read offset; the consumed part is cut off once,
+// when no whole line is left, not once per line.
 bool Conn::next(json &message, bool &tooLong)
 {
     for (;;) {
-        const std::size_t end = in_.find('\n');
-        if (end == std::string::npos)
-            return false;
-        if (end > maxLine_) {
-            tooLong = true;
+        const std::size_t end = in_.find('\n', inStart_);
+        if (end == std::string::npos) {
+            compact();
             return false;
         }
-        const std::string line = in_.substr(0, end);
-        in_.erase(0, end + 1);
-        if (line.find_first_not_of(" \t\r") == std::string::npos)
+        if (end - inStart_ > maxLine_) {
+            tooLong = true;
+            compact();
+            return false;
+        }
+        const std::string_view line(in_.data() + inStart_, end - inStart_);
+        inStart_ = end + 1;
+        if (line.find_first_not_of(" \t\r") == std::string_view::npos)
             continue;
         message = json::parse(line, nullptr, false);
         if (message.is_discarded())
@@ -834,8 +840,17 @@ bool Conn::next(json &message, bool &tooLong)
     }
 }
 
+void Conn::compact()
+{
+    if (inStart_ == 0)
+        return;
+    in_.erase(0, inStart_);
+    inStart_ = 0;
+}
+
 std::string Conn::takeBuffered()
 {
+    compact();
     std::string out = std::move(in_);
     in_.clear();
     return out;

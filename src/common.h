@@ -229,7 +229,7 @@ public:
     // message (false when none is buffered; `tooLong` when a line is over the limit).
     bool fill();
     bool next(json &message, bool &tooLong);
-    bool overlong() const { return in_.size() > maxLine_; }
+    bool overlong() const { return in_.size() - inStart_ > maxLine_; }
     // Raw bytes: what fill() buffered and next() did not take, and then the
     // stream itself (Stream::read's codes).
     std::string takeBuffered();
@@ -241,7 +241,10 @@ public:
 private:
     std::unique_ptr<Stream> stream_;
     std::size_t maxLine_ = kMaxLine;
+    void compact(); // drops the lines already taken from in_
+
     std::string in_;
+    std::size_t inStart_ = 0; // the first byte of in_ next() has not taken
     std::string out_;
     bool closing_ = false;
 };
