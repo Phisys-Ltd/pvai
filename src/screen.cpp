@@ -609,6 +609,17 @@ std::string surveyAbove(const Screen &screen, int top)
 }
 
 
+// The mark of the prompt box and of a focused select row: ❯.
+const std::string kPromptMark = "\xE2\x9D\xAF";
+
+// Claude Code draws a no-break space after the mark: `text` with each as a space.
+std::string spaceNbsp(std::string text)
+{
+    for (std::size_t at; (at = text.find("\xC2\xA0")) != std::string::npos;)
+        text.replace(at, 2, " ");
+    return text;
+}
+
 const std::array<const char *, 8> kFooters = {
     "Enter to confirm", "Enter to continue", "Enter to select", "Enter to submit",
     "Esc to cancel",    "Esc to exit",       "Esc to go back",  "Esc to close",
@@ -628,7 +639,7 @@ bool footerRow(const std::string &row)
 bool numberedRow(const std::string &row, std::string *id = nullptr, std::string *label = nullptr)
 {
     std::string t = trim(row, " ");
-    for (const char *mark : {"\xE2\x9D\xAF", ">"}) {
+    for (const char *mark : {kPromptMark.c_str(), ">"}) {
         if (t.compare(0, std::strlen(mark), mark) == 0) {
             t = trim(t.substr(std::strlen(mark)), " ");
             break;
@@ -670,6 +681,46 @@ void splitOption(const std::string &rest, std::string &label, std::string &descr
     label = trim(head, " ");
 }
 
+// A dialog's rows from `footer` upwards to the rule or box edge above it
+// (not past row `bottom`), at most 30, bottom up as screenDialog joins them.
+// `borderTitle`: a title may sit in the dialog's top border. numbered: how
+// many rows are numbered options.
+struct Collected {
+    std::vector<std::string> lines;
+    int numbered = 0;
+};
+
+Collected collectUp(const Screen &screen, int footer, int bottom, bool borderTitle)
+{
+    Collected out;
+    int blanks = 0;
+    for (int r = footer; r > bottom && footer - r < 30; --r) {
+        const std::string row = screen.row(r);
+        if (isRule(row)) {
+            if (r != footer && !out.lines.empty())
+                break;
+            continue;
+        }
+        std::string text = unbox(row);
+        if (borderTitle) {
+            const auto from = text.find_first_not_of(" \xE2\x94\x80");
+            if (from != std::string::npos && text.compare(0, 3, "\xE2\x94\x80") == 0)
+                text = std::string(" ") + text.substr(from);
+        }
+        if (text.empty()) {
+            if (++blanks >= 3)
+                break;
+            if (!out.lines.empty() && !out.lines.back().empty())
+                out.lines.push_back({});
+            continue;
+        }
+        blanks = 0;
+        out.numbered += numberedRow(text) ? 1 : 0;
+        out.lines.push_back(text);
+    }
+    return out;
+}
+
 // An ask drawn under the prompt box, which stays (Claude Code's offers and
 // consent questions: "Teach auto mode about your environment?" with
 // "1. Yes / 2. Not now / 3. Don't show again", then "Enter to confirm · Esc
@@ -696,31 +747,7 @@ std::string askBelow(const Screen &screen, int top)
     }
     if (footer < 0)
         return {};
-    std::vector<std::string> lines;
-    int blanks = 0, numbered = 0;
-    for (int r = footer; r > bottom && footer - r < 30; --r) {
-        const std::string row = screen.row(r);
-        if (isRule(row)) {
-            if (r != footer && !lines.empty())
-                break;
-            continue;
-        }
-        std::string text = unbox(row);
-        // (a title may sit in the dialog's top border)
-        const auto from = text.find_first_not_of(" \xE2\x94\x80");
-        if (from != std::string::npos && text.compare(0, 3, "\xE2\x94\x80") == 0)
-            text = std::string(" ") + text.substr(from);
-        if (text.empty()) {
-            if (++blanks >= 3)
-                break;
-            if (!lines.empty() && !lines.back().empty())
-                lines.push_back({});
-            continue;
-        }
-        blanks = 0;
-        numbered += numberedRow(text) ? 1 : 0;
-        lines.push_back(text);
-    }
+    const auto [lines, numbered] = collectUp(screen, footer, bottom, true);
     return numbered >= 2 ? joinLines(lines) : std::string();
 }
 
@@ -786,7 +813,7 @@ std::optional<std::vector<std::string>> screenMoveTo(const std::string &text, co
         if (!numberedRow(row, &rowId))
             continue;
         const std::string t = trim(row, " ");
-        if (t.compare(0, 3, "\xE2\x9D\xAF") == 0 || t[0] == '>')
+        if (t.compare(0, kPromptMark.size(), kPromptMark) == 0 || t[0] == '>')
             cursor = static_cast<int>(ids.size());
         if (rowId == id)
             target = static_cast<int>(ids.size());
@@ -832,7 +859,7 @@ AddDirAction addDirAction(const Screen &screen, const std::string &dir)
     const auto end = all.find(tail, at + head.size());
     if (end == std::string::npos || all.compare(at + head.size(), end - at - head.size(), want) != 0)
         return AddDirAction::Gone;
-    if (yesRow >= 0 && screen.row(yesRow).find("\xE2\x9D\xAF") != std::string::npos)
+    if (yesRow >= 0 && screen.row(yesRow).find(kPromptMark) != std::string::npos)
         return AddDirAction::Enter;
     return AddDirAction::Down;
 }
@@ -869,26 +896,7 @@ std::string screenDialog(const Screen &screen)
     if (footer < 0)
         return {};
     // Upwards to the rule or box edge above the dialog, at most 30 lines.
-    std::vector<std::string> lines;
-    int blanks = 0;
-    for (int r = footer; r >= 0 && footer - r < 30; --r) {
-        const std::string row = screen.row(r);
-        if (isRule(row)) {
-            if (r != footer && !lines.empty())
-                break;
-            continue;
-        }
-        const std::string text = unbox(row);
-        if (text.empty()) {
-            if (++blanks >= 3)
-                break;
-            if (!lines.empty() && !lines.back().empty())
-                lines.push_back({});
-            continue;
-        }
-        blanks = 0;
-        lines.push_back(text);
-    }
+    const std::vector<std::string> lines = collectUp(screen, footer, -1, false).lines;
     // The usage-limit notice in Claude Code's conversation is no dialog: its
     // line about /upgrade or /usage-credits stays with the history. (A folded
     // "… N more lines" alone can be a real dialog's preview, so it counts.)
@@ -900,7 +908,6 @@ std::string screenDialog(const Screen &screen)
 
 bool promptBox(const Screen &screen, std::string &text, bool *shell, int *topRule, int *bottomRule)
 {
-    static const std::string mark = "\xE2\x9D\xAF"; // ❯
     // A box taller than 16 rows is a long prompt wrapped: every row after
     // the first is indented text (a rule far up with a ❯ line under it is
     // an old prompt in the conversation).
@@ -926,7 +933,7 @@ bool promptBox(const Screen &screen, std::string &text, bool *shell, int *topRul
         // "!" and a space; Claude Code draws a no-break space there.
         const bool bang = from != std::string::npos
             && (first.compare(from, 2, "! ") == 0 || first.compare(from, 3, "!\xC2\xA0") == 0);
-        if (from == std::string::npos || (!bang && first.compare(from, mark.size(), mark) != 0)) {
+        if (from == std::string::npos || (!bang && first.compare(from, kPromptMark.size(), kPromptMark) != 0)) {
             below = r;
             continue;
         }
@@ -957,17 +964,14 @@ int promptLinesShown(const Screen &screen, const std::string &text)
         first.resize(utf8Boundary(first, 40));
     if (first.empty())
         return 0;
-    static const std::string mark = "\xE2\x9D\xAF"; // ❯
     int count = 0;
     for (int r = 0; r < top; ++r) {
-        std::string row = screen.row(r);
-        for (std::size_t at; (at = row.find("\xC2\xA0")) != std::string::npos;)
-            row.replace(at, 2, " "); // Claude Code draws a no-break space after the mark
+        const std::string row = spaceNbsp(screen.row(r));
         // A sent prompt starts at the left edge; an indented mark is the
         // highlighted row of the slash command menu over the box.
-        if (row.compare(0, mark.size(), mark) != 0)
+        if (row.compare(0, kPromptMark.size(), kPromptMark) != 0)
             continue;
-        const auto start = row.find_first_not_of(' ', mark.size());
+        const auto start = row.find_first_not_of(' ', kPromptMark.size());
         if (start != std::string::npos && row.compare(start, first.size(), first) == 0)
             ++count;
     }
@@ -990,9 +994,7 @@ namespace {
 // space Claude Code draws after the mark) as one space.
 std::string flat(const std::string &in)
 {
-    std::string s = in;
-    for (std::size_t at; (at = s.find("\xC2\xA0")) != std::string::npos;)
-        s.replace(at, 2, " ");
+    const std::string s = spaceNbsp(in);
     std::string out;
     for (char c : s) {
         const bool blank = c == ' ' || c == '\n' || c == '\r' || c == '\t';
@@ -1012,10 +1014,9 @@ bool promptStands(const Screen &screen, const std::string &text)
     std::string box;
     if (!promptBox(screen, box))
         return false;
-    static const std::string mark = "\xE2\x9D\xAF"; // ❯
     std::string shown = flat(box);
-    if (shown.compare(0, mark.size(), mark) == 0)
-        shown = trim(shown.substr(mark.size()), " ");
+    if (shown.compare(0, kPromptMark.size(), kPromptMark) == 0)
+        shown = trim(shown.substr(kPromptMark.size()), " ");
     const std::string want = flat(text);
     if (want.empty())
         return false;

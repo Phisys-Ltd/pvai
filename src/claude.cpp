@@ -1,4 +1,5 @@
 #include "claude.h"
+#include "backend_util.h"
 #include "screen.h"
 
 #include <sys/stat.h>
@@ -57,6 +58,12 @@ constexpr auto kSubagentsIdleEvery = std::chrono::seconds(3);
 constexpr auto kSubagentQuiet = std::chrono::minutes(10);
 // Where a conversation's title is looked for.
 constexpr std::size_t kTitleScan = 2 * 1024 * 1024;
+// A transcript line longer than this is no prompt worth a title (a huge
+// paste or tool result): skipped without being read whole.
+constexpr std::size_t kTitleLine = 1024 * 1024;
+// Transcripts whose title is read per `conversations` call at most; the
+// rest follow on the next calls (titles are cached).
+constexpr std::size_t kTitleScansPerCall = 40;
 
 // What a tool call would do, for the owner deciding on it: the command,
 // the file, the URL... else its whole input.
@@ -118,35 +125,60 @@ json questionsOf(const json &input)
     return out;
 }
 
+// A rule in the wrapper's screen snapshot: "───".
+constexpr const char *kSnapshotRule = "\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80";
+
+std::vector<std::string> splitLines(const std::string &text)
+{
+    std::vector<std::string> lines;
+    std::istringstream in(text);
+    for (std::string line; std::getline(in, line);)
+        lines.push_back(line);
+    return lines;
+}
+
 off_t fileSize(const std::string &path)
 {
     struct stat st;
     return ::stat(path.c_str(), &st) == 0 ? st.st_size : -1;
 }
 
-bool appearsAfter(const std::string &path, off_t offset, const char *needle)
+// Whether `needle` is in the file past `offset`. Reads in chunks; `offset`
+// moves up to what was read (less the length of a needle that may be cut),
+// so that the next ask only reads what came since.
+bool appearsAfter(const std::string &path, off_t &offset, const char *needle)
 {
     std::ifstream in(path, std::ios::binary);
     if (!in || !in.seekg(offset))
         return false;
-    const std::string tail(std::istreambuf_iterator<char>(in), {});
-    return tail.find(needle) != std::string::npos;
+    const std::size_t keep = std::strlen(needle) - 1;
+    std::string window;
+    std::string chunk(64 * 1024, '\0');
+    off_t scanned = offset;
+    while (in.read(chunk.data(), static_cast<std::streamsize>(chunk.size())) || in.gcount() > 0) {
+        window.append(chunk.data(), static_cast<std::size_t>(in.gcount()));
+        scanned += static_cast<off_t>(in.gcount());
+        if (window.find(needle) != std::string::npos)
+            return true;
+        if (window.size() > keep) {
+            offset = scanned - static_cast<off_t>(keep);
+            window.erase(0, window.size() - keep);
+        }
+    }
+    return false;
 }
 
 // The first prompt the owner wrote in a transcript: no meta lines, no
 // command tags or outputs. Empty when there is none.
 std::string firstPrompt(const std::string &path)
 {
-    std::ifstream in(path);
-    std::string line;
-    std::size_t read = 0;
-    while (read < kTitleScan && std::getline(in, line)) {
-        read += line.size() + 1;
+    std::string title;
+    forEachLine(path, kTitleScan, kTitleLine, [&](const std::string &line) {
         if (line.find("\"type\":\"user\"") == std::string::npos)
-            continue;
+            return true;
         const json entry = json::parse(line, nullptr, false);
         if (!entry.is_object() || isBookkeeping(entry) || flag(entry, "isSidechain"))
-            continue;
+            return true;
         const json content = member(member(entry, "message"), "content");
         std::string text;
         if (content.is_string())
@@ -157,10 +189,11 @@ std::string firstPrompt(const std::string &path)
                     text += str(part, "text");
         text = trim(text);
         if (text.empty() || isMachinePrompt(text))
-            continue;
-        return conversationTitle(std::move(text));
-    }
-    return {};
+            return true;
+        title = conversationTitle(std::move(text));
+        return false;
+    });
+    return title;
 }
 
 bool goodConversationId(const std::string &id)
@@ -173,9 +206,7 @@ bool goodConversationId(const std::string &id)
 // a paste frame and the mic mark).
 bool isSlash(const std::string &raw)
 {
-    std::string t = trim(stripPasteFrame(raw), " \t\r\n");
-    if (t.compare(0, std::strlen(kMicMark), kMicMark) == 0)
-        t = trim(t.substr(std::strlen(kMicMark)), " \t\r\n");
+    const std::string t = plainPrompt(raw);
     return !t.empty() && t[0] == '/';
 }
 
@@ -802,6 +833,7 @@ void ClaudeSession::onHook(const json &event)
         syncMarks();
         limited_ = nullptr;
         subagents_.clear();
+        subagentsDirTime_.reset();
         nextSubagents_ = Clock::now();
         historyReset();
     }
@@ -1115,11 +1147,8 @@ static json screenInfo(const std::string &text)
 // lines when no box shows; at most 4 lines and 300 bytes.
 static std::string screenGist(const std::string &screen)
 {
-    std::vector<std::string> lines;
-    std::istringstream in(screen);
-    for (std::string line; std::getline(in, line);)
-        lines.push_back(line);
-    const std::string rule = "\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80";
+    const std::vector<std::string> lines = splitLines(screen);
+    const std::string rule = kSnapshotRule;
     int top = -1;
     for (int i = static_cast<int>(lines.size()) - 1; i > 0; --i) {
         if (lines[i - 1] == rule && (lines[i].compare(0, 3, "\xE2\x9D\xAF") == 0 || lines[i].compare(0, 2, "! ") == 0)) {
@@ -1151,14 +1180,11 @@ static std::string screenGist(const std::string &screen)
 // conversation. Empty when the box does not hold it.
 static std::string promptInBox(const std::string &screen, const std::string &text)
 {
-    std::vector<std::string> lines;
-    std::istringstream in(screen);
-    for (std::string line; std::getline(in, line);)
-        lines.push_back(line);
-    const std::string rule = "\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80";
+    const std::vector<std::string> lines = splitLines(screen);
+    const std::string rule = kSnapshotRule;
     std::string head = trim(text.substr(0, text.find('\n')), " \t\r");
-    if (const auto at = head.find(kMicMark); at == 0)
-        head = trim(head.substr(std::strlen(kMicMark)), " \t\r");
+    if (hasMicMark(head))
+        head = trim(dropMicMark(head), " \t\r");
     if (head.size() > 40)
         head.resize(utf8Boundary(head, 40));
     if (head.empty())
@@ -1347,9 +1373,7 @@ void ClaudeSession::onSnapshot(const std::string &screen)
 // instead of going in a second time. Called only while such a refusal stands.
 void ClaudeSession::dropQueued(const std::string &text)
 {
-    std::string sent = trim(stripPasteFrame(text), " \t\r\n");
-    if (sent.compare(0, std::strlen(kMicMark), kMicMark) == 0)
-        sent = trim(sent.substr(std::strlen(kMicMark)), " \t\r\n");
+    const std::string sent = plainPrompt(text);
     for (auto it = queue_.begin(); it != queue_.end(); ++it) {
         if (it->text[0] == '/' || it->text[0] == '!')
             continue;
@@ -1507,11 +1531,8 @@ void ClaudeSession::armEscapeCheck(bool forceIdle)
 // above are the conversation. A rule is drawn as "───" in the snapshot.
 static std::string boxAndFooter(const std::string &screen)
 {
-    std::vector<std::string> lines;
-    std::istringstream in(screen);
-    for (std::string line; std::getline(in, line);)
-        lines.push_back(line);
-    const std::string rule = "\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80";
+    const std::vector<std::string> lines = splitLines(screen);
+    const std::string rule = kSnapshotRule;
     std::size_t from = lines.size() > 6 ? lines.size() - 6 : 0; // no box found: the last rows
     int rules = 0;
     for (std::size_t i = lines.size(); i-- > 0;)
@@ -1623,7 +1644,7 @@ void ClaudeSession::tick(Clock::time_point now)
         // The turn ended in the transcript and no Stop came: Claude Code
         // writes no Stop for some ends. Still busy only when it went on.
         stopCheck_.reset();
-        if (state_ == "busy" && !limited_.is_object() && !slashPending_ && !inFlight_ && !turnRunning(transcript_)) {
+        if (state_ == "busy" && !limited_.is_object() && !slashPending_ && !inFlight_ && !turnRunningNow()) {
             state_ = "idle";
             turnOver();
             submitDeadline_.reset();
@@ -1783,7 +1804,7 @@ void ClaudeSession::runEscapeChecks(Clock::time_point now)
         // the state at running (a slash command writes no turn end) is not
         // this prompt.
         long long runAt = 0;
-        if (state_ == "busy" && !slashPending_ && !transcript_.empty() && turnRunning(transcript_, &runAt) && runAt >= typedAt_) {
+        if (state_ == "busy" && !slashPending_ && !transcript_.empty() && turnRunningNow(&runAt) && runAt >= typedAt_) {
             host_.log(id_ + ": no UserPromptSubmit in 15 s, but the transcript shows the turn: taken as delivered");
             if (inFlight_) {
                 promptVoice(inFlight_->text, &*inFlight_);
@@ -1876,13 +1897,8 @@ void ClaudeSession::syncMarks()
 // new transcript: such a line is old, and no news.
 static bool freshLine(const std::string &iso)
 {
-    std::tm tm{};
-    std::istringstream in(iso);
-    in >> std::get_time(&tm, "%Y-%m-%dT%H:%M:%S");
-    if (in.fail())
-        return false;
-    const std::time_t at = timegm(&tm), now = std::time(nullptr);
-    return at - now < 600 && now - at < 600;
+    const long long at = unixTime(iso), now = std::time(nullptr);
+    return at > 0 && at - now < 600 && now - at < 600;
 }
 
 void ClaudeSession::setLimited(const json &limited, long long since)
@@ -1944,6 +1960,12 @@ void ClaudeSession::remember() const
 void ClaudeSession::drain()
 {
     sendEntries(tail_.poll());
+}
+
+bool ClaudeSession::turnRunningNow(long long *runAt)
+{
+    drain();
+    return tail_.turnRunningNow(runAt);
 }
 
 void ClaudeSession::pollTranscript()
@@ -2056,12 +2078,7 @@ void ClaudeSession::checkClaudeQueue()
         queuedUntil_.reset();
         return;
     }
-    const auto plain = [](const std::string &raw) {
-        std::string text = trim(stripPasteFrame(raw), " \t\r\n");
-        if (text.compare(0, std::strlen(kMicMark), kMicMark) == 0)
-            text = trim(text.substr(std::strlen(kMicMark)), " \t\r\n");
-        return text;
-    };
+    const auto plain = [](const std::string &raw) { return plainPrompt(raw); };
     const std::string sent = plain(inFlight_->text);
     // Claude Code put it into the running turn itself: no UserPromptSubmit
     // comes, this is the delivery.
@@ -2101,6 +2118,16 @@ void ClaudeSession::scanSubagents(Clock::time_point)
     const auto fileNow = fs::file_time_type::clock::now();
     bool news = false;
     std::error_code ec;
+    // A folder that has not changed (no agent came or went) and holds no
+    // agent that runs or could come back (an ended one writes its own
+    // transcript again on a resume) has nothing new.
+    const auto dirTime = fs::last_write_time(dir, ec);
+    const bool dirKnown = !ec;
+    ec.clear();
+    if (dirKnown && subagentsDirTime_ && *subagentsDirTime_ == dirTime
+        && std::none_of(subagents_.begin(), subagents_.end(), [](const auto &agent) { return !agent.second.base.is_null(); }))
+        return;
+    subagentsDirTime_ = dirKnown ? std::optional(dirTime) : std::nullopt;
     std::set<std::string> seen;
     for (const auto &file : fs::directory_iterator(dir, ec)) {
         const std::string name = file.path().filename().string();
@@ -2132,19 +2159,27 @@ void ClaudeSession::scanSubagents(Clock::time_point)
             }
         }
         const json base = entry;
+        // When the agent's own transcript was written last (once per scan).
+        std::optional<std::pair<std::error_code, fs::file_time_type>> written;
+        const auto lastWritten = [&]() -> const std::pair<std::error_code, fs::file_time_type> & {
+            if (!written) {
+                std::error_code logError;
+                const auto moved = fs::last_write_time(dir / (prefix + id + suffix), logError);
+                written.emplace(logError, moved);
+            }
+            return *written;
+        };
         // A task notification said it ended (Claude Code writes no `finished`
         // for TaskStop); its own transcript written since means a resume.
         if (!entry.is_null()) {
             if (const auto &ended = tail_.endedTasks(); ended.count(id)) {
-                std::error_code logError;
-                const auto moved = fs::last_write_time(dir / (prefix + id + suffix), logError);
+                const auto &[logError, moved] = lastWritten();
                 if (logError || moved <= ended.at(id) + std::chrono::seconds(2))
                     entry = nullptr;
             }
         }
         if (!entry.is_null() && mtime < created_) {
-            std::error_code logError;
-            const auto moved = fs::last_write_time(dir / (prefix + id + suffix), logError);
+            const auto &[logError, moved] = lastWritten();
             if (logError || fileNow - moved > kSubagentQuiet)
                 entry = nullptr;
         }
@@ -2197,6 +2232,7 @@ void ClaudeBackend::conversations(const std::string &cwd, std::function<void(std
         titles_.clear();
     std::sort(files.begin(), files.end(), [](const auto &x, const auto &y) { return x.first > y.first; });
     std::vector<Conversation> out;
+    std::size_t scanned = 0;
     for (const auto &[time, path] : files) {
         if (out.size() >= kMaxConversations)
             break;
@@ -2205,14 +2241,15 @@ void ClaudeBackend::conversations(const std::string &cwd, std::function<void(std
         // A title is read once per (mtime, size) of the file.
         auto &cached = titles_[path.string()];
         if (cached.size != sizes[path] || cached.mtime != time || !cached.known) {
+            // Only so many files are read per call; the rest come on a later
+            // one (the owner's next listing), and are not listed until then.
+            if (scanned++ >= kTitleScansPerCall)
+                continue;
             cached = {time, sizes[path], firstPrompt(path.string()), true};
         }
-        std::string title = cached.title;
-        if (title.empty())
-            continue;
         const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::file_clock::to_sys(time).time_since_epoch());
-        out.push_back({path.stem().string(), std::move(title), seconds.count()});
+        addConversation(out, path.stem().string(), cached.title, seconds.count());
     }
     done(std::move(out));
 }

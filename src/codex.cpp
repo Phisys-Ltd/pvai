@@ -1,11 +1,15 @@
 #include "codex.h"
 
+#include "backend_util.h"
+
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
 
 #include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <sstream>
@@ -16,20 +20,12 @@ namespace {
 
 constexpr std::size_t kMaxMessage = 64 * 1024 * 1024;
 
-bool executable(const std::string &path)
-{
-    struct stat st;
-    return ::stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode) && ::access(path.c_str(), X_OK) == 0;
-}
-
 } // namespace
 
 std::string codexBinary()
 {
     // PVAI_CODEX names the binary, or with an empty value turns Codex off.
-    if (const char *chosen = std::getenv("PVAI_CODEX"))
-        return *chosen && executable(chosen) ? chosen : std::string();
-    return findBinary("codex");
+    return binaryFromEnv("PVAI_CODEX", "codex");
 }
 
 std::string codexSocket()
@@ -51,15 +47,26 @@ bool CodexLink::open()
     // The key is fixed: the server is local and only checks the form.
     const std::string upgrade = "GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                                 "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
-    // A server that accepts and then hangs must not hang the daemon.
+    // A server that accepts and then hangs must not hang the daemon: the
+    // whole upgrade has this long.
+    constexpr auto kUpgradeWait = std::chrono::seconds(2);
+    const auto deadline = std::chrono::steady_clock::now() + kUpgradeWait;
     timeval limit{0, 500 * 1000};
-    ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
     ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof limit);
     std::string reply;
     if (writeAll(fd, upgrade)) {
-        char c;
-        while (reply.size() < 8192 && reply.find("\r\n\r\n") == std::string::npos && ::read(fd, &c, 1) == 1)
-            reply += c;
+        char buffer[2048];
+        while (reply.size() < 8192 && reply.find("\r\n\r\n") == std::string::npos) {
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+            pollfd waiting{fd, POLLIN, 0};
+            if (left <= 0 || ::poll(&waiting, 1, static_cast<int>(left)) <= 0)
+                break;
+            const ssize_t n = ::read(fd, buffer, sizeof buffer);
+            if (n <= 0 && !(n < 0 && errno == EINTR))
+                break;
+            if (n > 0)
+                reply.append(buffer, static_cast<std::size_t>(n));
+        }
     }
     if (reply.rfind("HTTP/1.1 101", 0) != 0) {
         ::close(fd);
@@ -69,6 +76,10 @@ bool CodexLink::open()
     setCloseOnExec(fd);
     fd_ = fd;
     nextId_ = 1;
+    // Frames that came right behind the reply belong to the stream.
+    in_.clear();
+    if (const auto end = reply.find("\r\n\r\n"); end != std::string::npos)
+        in_ = reply.substr(end + 4);
     return true;
 }
 
@@ -166,37 +177,44 @@ bool CodexLink::read(std::vector<json> &messages)
         eof = true;
         break;
     }
+    // Frames are parsed from a cursor; the consumed bytes go once at the end.
+    std::size_t used = 0;
+    const auto compact = [&] { in_.erase(0, used); };
     for (;;) {
-        if (in_.size() < 2)
+        if (in_.size() - used < 2)
             break;
-        const auto b0 = static_cast<unsigned char>(in_[0]), b1 = static_cast<unsigned char>(in_[1]);
+        const auto b0 = static_cast<unsigned char>(in_[used]), b1 = static_cast<unsigned char>(in_[used + 1]);
         std::size_t length = b1 & 0x7f, at = 2;
         if (length == 126) {
-            if (in_.size() < 4)
+            if (in_.size() - used < 4)
                 break;
-            length = (static_cast<unsigned char>(in_[2]) << 8) | static_cast<unsigned char>(in_[3]);
+            length = (static_cast<unsigned char>(in_[used + 2]) << 8) | static_cast<unsigned char>(in_[used + 3]);
             at = 4;
         } else if (length == 127) {
-            if (in_.size() < 10)
+            if (in_.size() - used < 10)
                 break;
             length = 0;
             for (int i = 2; i < 10; ++i)
-                length = (length << 8) | static_cast<unsigned char>(in_[i]);
+                length = (length << 8) | static_cast<unsigned char>(in_[used + i]);
             at = 10;
         }
         const bool masked = b1 & 0x80;
-        if (length > kMaxMessage)
+        if (length > kMaxMessage) {
+            compact();
             return false;
-        if (in_.size() < at + (masked ? 4 : 0) + length)
+        }
+        if (in_.size() - used < at + (masked ? 4 : 0) + length)
             break;
-        std::string payload = in_.substr(at + (masked ? 4 : 0), length);
+        std::string payload = in_.substr(used + at + (masked ? 4 : 0), length);
         if (masked)
             for (std::size_t i = 0; i < length; ++i)
-                payload[i] = static_cast<char>(payload[i] ^ in_[at + i % 4]);
-        in_.erase(0, at + (masked ? 4 : 0) + length);
+                payload[i] = static_cast<char>(payload[i] ^ in_[used + at + i % 4]);
+        used += at + (masked ? 4 : 0) + length;
         const unsigned opcode = b0 & 0x0f;
-        if (opcode == 0x8)
+        if (opcode == 0x8) {
+            compact();
             return false;
+        }
         if (opcode == 0x9) {
             sendFrame(0xA, payload);
             continue;
@@ -204,8 +222,10 @@ bool CodexLink::read(std::vector<json> &messages)
         if (opcode == 0xA)
             continue;
         message_ += payload;
-        if (message_.size() > kMaxMessage)
+        if (message_.size() > kMaxMessage) {
+            compact();
             return false;
+        }
         if (!(b0 & 0x80))
             continue;
         json message = json::parse(message_, nullptr, false);
@@ -213,6 +233,7 @@ bool CodexLink::read(std::vector<json> &messages)
         if (!message.is_discarded())
             messages.push_back(std::move(message));
     }
+    compact();
     return !eof;
 }
 
