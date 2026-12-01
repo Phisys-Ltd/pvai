@@ -120,6 +120,22 @@ bool protectedPath(const std::string &real)
     return false;
 }
 
+// A prompt is typed inside a bracketed paste: an ESC (or any control byte) in
+// it could end the paste and type the rest as keys. Refused for every peer:
+// C0 controls except \n and \t, DEL, and C1 (U+0080..U+009F, UTF-8 C2 80..9F).
+bool badPromptText(const std::string &text)
+{
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        if ((c < 0x20 && c != '\n' && c != '\t') || c == 0x7f)
+            return true;
+        if (c == 0xC2 && i + 1 < text.size() && static_cast<unsigned char>(text[i + 1]) >= 0x80
+            && static_cast<unsigned char>(text[i + 1]) <= 0x9F)
+            return true;
+    }
+    return false;
+}
+
 bool nameChar(char c)
 {
     return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-' || (static_cast<unsigned char>(c) >= 0x80);
@@ -1961,10 +1977,13 @@ private:
     {
         const json ref = message.value("ref", json());
         const std::string id = message.value("session", "");
-        const std::string text = trim(message.value("text", ""));
+        const std::string rawText = message.value("text", "");
+        const std::string text = trim(rawText);
         Session *session = this->session(id);
         if (!session)
             return reject(peer, ref, id, "unknown-session");
+        if (badPromptText(rawText))
+            return reject(peer, ref, id, "bad-text");
         // Files the app uploaded for this session, and only those.
         std::vector<std::string> files;
         if (message.contains("files") && !message["files"].is_null()) {

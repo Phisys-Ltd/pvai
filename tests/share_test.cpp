@@ -537,6 +537,11 @@ int main(int argc, char **argv)
     check(reasonOf(guestA.next("rejected")) == "guest-denied", "a slash command from a guest: guest-denied");
     guestA.send({{"type", "prompt"}, {"ref", 5}, {"session", "wa"}, {"text", "! rm -rf x"}});
     check(reasonOf(guestA.next("rejected")) == "guest-denied", "a shell command from a guest: guest-denied");
+    // The prompt is typed in a bracketed paste: an ESC would end it and type the rest as keys.
+    guestA.send({{"type", "prompt"}, {"ref", 50}, {"session", "wa"}, {"text", std::string("hi\x1b[201~\r/exit\r")}});
+    check(reasonOf(guestA.next("rejected")) == "bad-text", "a prompt with ESC and CR from a guest: bad-text");
+    guestA.send({{"type", "prompt"}, {"ref", 51}, {"session", "wa"}, {"text", std::string("a\xc2\x9b" "b")}});
+    check(reasonOf(guestA.next("rejected")) == "bad-text", "a prompt with a C1 control: bad-text");
     {
         int refused = 0;
         std::string wrong;
