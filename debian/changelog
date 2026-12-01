@@ -1,3 +1,9 @@
+pvai (0.9.1-1) trixie; urgency=medium
+
+  * pvai install-service and uninstall-service on macOS: a LaunchAgent (com.phisys.pvai) loaded into the GUI session, so the daemon keeps the Keychain; refused over ssh. pvai daemon restart goes through launchd when the agent is installed. The macOS installer package (scripts/macos-pkg.sh) sets it up for the logged-in user. No change on Linux.
+
+ -- Marius Schumacher <marius.schumacher@phisys.com>  Tue, 01 Dec 2026 13:30:39 +0100
+
 pvai (0.9.0-1) trixie; urgency=medium
 
   * The daemon announces the host on the local network over mDNS/DNS-SD while direct access listens: service _pvai._tcp on the direct access port, target pvai-HOST.local, TXT txtvers, fp (the TLS fingerprint), host and v. The app can find a host again after its address changed; trust still comes only from the paired key in the TLS handshake. Uses mjansson/mdns (public domain), no avahi.
