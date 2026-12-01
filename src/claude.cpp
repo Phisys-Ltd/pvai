@@ -1939,7 +1939,9 @@ void ClaudeSession::drain()
 
 void ClaudeSession::pollTranscript()
 {
-    auto fresh = tail_.poll();
+    // The new entries go out first: what follows (a delivery, a slash
+    // command's bookkeeping) may read the transcript again and send newer ones.
+    sendEntries(tail_.poll());
     if (usage_.is_object() && member(usage_, "cache") != tail_.cache()) {
         usage_["cache"] = tail_.cache();
         usageChanged();
@@ -2034,7 +2036,6 @@ void ClaudeSession::pollTranscript()
             screenFrom_ = "idle";
         }
     }
-    sendEntries(std::move(fresh));
     checkClaudeQueue();
 }
 
