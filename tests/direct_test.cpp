@@ -222,6 +222,31 @@ std::string typeOf(const std::string &line)
 
 } // namespace
 
+// Makes a directory unwritable (chattr +i as root, a mode otherwise); false when
+// that did not take. unblockDirectory undoes it either way.
+static bool blockDirectory(const std::string &dir)
+{
+    if (::geteuid() == 0)
+        (void)std::system(("chattr +i '" + dir + "' 2>/dev/null").c_str());
+    else
+        ::chmod(dir.c_str(), 0500);
+    const std::string probe = dir + "/probe";
+    const int fd = ::open(probe.c_str(), O_WRONLY | O_CREAT, 0600);
+    if (fd < 0)
+        return true;
+    ::close(fd);
+    ::unlink(probe.c_str());
+    return false;
+}
+
+static void unblockDirectory(const std::string &dir)
+{
+    if (::geteuid() == 0)
+        (void)std::system(("chattr -i '" + dir + "' 2>/dev/null").c_str());
+    else
+        ::chmod(dir.c_str(), 0700);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -361,18 +386,7 @@ int main(int argc, char **argv)
     // directory is made unwritable (chattr +i as root, a mode otherwise).
     {
         const std::string config = home + "/.config/pvai";
-        const bool root = ::geteuid() == 0;
-        if (root)
-            (void)std::system(("chattr +i '" + config + "' 2>/dev/null").c_str());
-        else
-            ::chmod(config.c_str(), 0500);
-        const std::string probe = config + "/probe";
-        const int fd = ::open(probe.c_str(), O_WRONLY | O_CREAT, 0600);
-        const bool blocked = fd < 0;
-        if (fd >= 0) {
-            ::close(fd);
-            ::unlink(probe.c_str());
-        }
+        const bool blocked = blockDirectory(config);
         if (blocked) {
             const std::string answer = run("revoke C 2>&1; echo status=$?");
             check(answer.find("could not write") != std::string::npos && answer.find("status=1") != std::string::npos
@@ -381,10 +395,7 @@ int main(int argc, char **argv)
         } else {
             std::printf("skip revoke with an unwritable device list (cannot make the directory unwritable here)\n");
         }
-        if (root)
-            (void)std::system(("chattr -i '" + config + "' 2>/dev/null").c_str());
-        else
-            ::chmod(config.c_str(), 0700);
+        unblockDirectory(config);
     }
     for (int i = 0; i < 5; ++i) {
         Client client(b, 50);
@@ -433,15 +444,19 @@ int main(int argc, char **argv)
     {
         freshAddress();
         link = parseLink(run("pair --link"));
-        const std::string blocker = home + "/.config/pvai/devices.json.new";
-        std::filesystem::create_directories(blocker);
+        const std::string config = home + "/.config/pvai";
+        const bool blocked = blockDirectory(config);
         const TestDevice unlucky = newDevice("unlucky");
         Client client(unlucky, 97);
         const std::string answer = client.pair(link.code, "Unlucky");
-        std::filesystem::remove(blocker);
+        unblockDirectory(config);
+        if (!blocked) {
+            std::printf("skip pairing with an unwritable device list (cannot make the directory unwritable here)\n");
+        } else {
         check(typeOf(answer) == "error" && answer.find("save-failed") != std::string::npos, "pairing answers save-failed, not paired: " + answer);
         Client later(unlucky, 98);
         check(!later.login(), "and the device is not paired");
+        }
     }
     // `pvai pair` waits for its device longer than the time before a hello (2 s here).
     {

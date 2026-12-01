@@ -2085,7 +2085,7 @@ private:
         }
         const std::string header = peer->guest ? std::string() : fromLine(message);
         // With files and no text the header stands alone: the paths follow it, never lead.
-        Prompt prompt{text.empty() ? trim(header) : header + text, message.value("voice", false), ref};
+        Prompt prompt{text.empty() ? trim(header) : header + text, message.value("voice", false), ref, {}};
         prompt.agent = !header.empty();
         prompt.files = std::move(files);
         const std::string typedText = prompt.text;

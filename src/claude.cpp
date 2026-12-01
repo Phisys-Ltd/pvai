@@ -646,7 +646,7 @@ std::string ClaudeSession::setModel(const std::string &model, const json &ref)
     modelTarget_ = model;
     modelRef_ = ref;
     host_.log(id_ + ": model switch requested: " + model.substr(0, 60));
-    Prompt command{"/model " + model, false, json()};
+    Prompt command{"/model " + model, false, json(), {}};
     command.modelSwitch = true;
     prompt(command);
     return {};
@@ -674,7 +674,7 @@ std::string ClaudeSession::setEffort(const std::string &effort, const json &ref)
     effortTarget_ = effort;
     effortRef_ = ref;
     host_.log(id_ + ": effort switch requested: " + effort.substr(0, 60));
-    Prompt command{"/effort " + effort, false, json()};
+    Prompt command{"/effort " + effort, false, json(), {}};
     command.modelSwitch = true;
     prompt(command);
     return {};
