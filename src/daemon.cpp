@@ -2198,8 +2198,7 @@ private:
 
     void loadLabels()
     {
-        std::ifstream in(labelsPath());
-        const json file = json::parse(in, nullptr, false);
+        const json file = json::parse(readWholeFile(labelsPath()), nullptr, false);
         savedLabels_ = file.is_object() ? file : json::object();
     }
 
