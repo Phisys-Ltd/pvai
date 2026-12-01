@@ -17,6 +17,17 @@ namespace pvai {
 
 namespace {
 
+// The moment of a session/update: the stamp Kimi puts on it, if any. Live, now
+// is right; a replayed history entry without a stamp has no time (it would
+// otherwise all read as the moment of the load).
+std::string updateTime(const json &update, bool replaying)
+{
+    for (const json &holder : {update, member(update, "_meta")})
+        if (const auto stamp = firstString(holder, {"timestamp", "createdAt", "time"}); stamp && unixTime(*stamp) > 0)
+            return *stamp;
+    return replaying ? std::string() : nowIso();
+}
+
 constexpr int kAuthRequired = -32000;
 constexpr std::size_t kMaxAgentLine = 16 * 1024 * 1024; // session/load plays a whole history back
 
@@ -258,7 +269,7 @@ void KimiSession::onUpdate(const json &update)
         if (chunkKind_ != as) {
             flushText();
             chunkKind_ = as;
-            chunkTime_ = nowIso();
+            chunkTime_ = updateTime(update, replaying_);
         }
         chunk_ += textOf(member(update, "content"));
     } else if (kind == "tool_call") {
@@ -266,14 +277,15 @@ void KimiSession::onUpdate(const json &update)
         const std::string id = str(update, "toolCallId"), name = toolName(update);
         tools_[id] = name;
         const std::string text = toolText(update);
-        json entry = {{"kind", "tool"}, {"tool", name}, {"text", cut(text, 300)}, {"id", id}, {"time", nowIso()}};
+        json entry = {{"kind", "tool"}, {"tool", name}, {"text", cut(text, 300)}, {"id", id}, {"time", updateTime(update, replaying_)}};
         if (name == "shell")
             if (const std::string file = commandFile(text); !file.empty())
                 entry["file"] = file;
         pushEntries({std::move(entry)});
         const std::string status = str(update, "status");
         if (status == "completed" || status == "failed")
-            onUpdate({{"sessionUpdate", "tool_call_update"}, {"toolCallId", id}, {"status", status}, {"content", member(update, "content")}});
+            onUpdate({{"sessionUpdate", "tool_call_update"}, {"toolCallId", id}, {"status", status}, {"content", member(update, "content")},
+                      {"timestamp", member(update, "timestamp")}, {"_meta", member(update, "_meta")}});
     } else if (kind == "tool_call_update") {
         const std::string status = str(update, "status"), id = str(update, "toolCallId");
         if (status != "completed" && status != "failed")
@@ -287,7 +299,7 @@ void KimiSession::onUpdate(const json &update)
             text = update["rawOutput"].is_string() ? update["rawOutput"].get<std::string>() : update["rawOutput"].dump();
         if (!text.empty() || status == "failed")
             pushEntries({{{"kind", "result"}, {"tool", name}, {"text", cut(text, kMaxResult)}, {"error", status == "failed"},
-                          {"id", id + ":result"}, {"time", nowIso()}}});
+                          {"id", id + ":result"}, {"time", updateTime(update, replaying_)}}});
     } else if (kind == "usage_update") {
         const json used = member(update, "used"), size = member(update, "size");
         const json context = contextOf(used, size);

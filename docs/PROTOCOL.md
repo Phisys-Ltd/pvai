@@ -992,7 +992,9 @@ has open are Kimi's own and are not shown (Kimi locks them).
 - A prompt is `session/prompt`; the first of a session carries the 🔊
   convention as embedded context (not part of the conversation Kimi keeps).
   The turn ends with Kimi's answer to it: `say` with the 🔊 line as usual;
-  a cancelled turn is an `interrupted` entry. A prompt that fails because
+  a cancelled turn is an `interrupted` entry. An entry of a replayed
+  history has the stamp Kimi gave its update as `time`, or an empty `time`
+  when Kimi gave none (live entries are stamped with the moment they came). A prompt that fails because
   the login is gone gets a text entry saying so, `attention` with `kind:
   "login"` (once per incident, see "Login problems") and `say`.
 - Dialogs: Kimi's `session/request_permission`. A tool's approval is
