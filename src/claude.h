@@ -163,6 +163,7 @@ private:
     // the box emptied, and no UserPromptSubmit comes until Claude Code takes
     // the queue up. It stays in flight, nothing is typed after it, and it is
     // reported when it is not taken up in kQueuedWait after the turn's end.
+    bool returnWent_ = false; // the wrapper pressed Return for the prompt in flight (`submitted` ok)
     bool queuedInClaude_ = false;
     std::optional<Clock::time_point> queuedUntil_;
     static constexpr std::chrono::seconds kQueuedWait{20};

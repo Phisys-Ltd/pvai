@@ -386,6 +386,7 @@ void ClaudeSession::submit(const Prompt &original)
         host_.log(id_ + ": types " + shown + (verify ? " (verify)" : " (unchecked)"));
     }
     typedAt_ = static_cast<long long>(std::time(nullptr));
+    returnWent_ = false;
     queuedInClaude_ = false;
     queuedUntil_.reset();
     // What the box holds if the app interrupts it: a slash command comes back
@@ -868,7 +869,12 @@ void ClaudeSession::onHook(const json &event)
             if (!confirmed)
                 typedText_.clear(); // a prompt the owner typed started this turn
             delivered();
-        } else if (inFlight_ && queuedInClaude_ && name == "Stop") {
+        } else if (inFlight_ && (queuedInClaude_ || returnWent_) && name == "Stop") {
+            // The wrapper pressed Return (`submitted`) while a turn was still
+            // running: this Stop is that turn's, not proof that ours failed.
+            // Claude Code holds it in its own queue even when the transcript
+            // has not shown the enqueue yet.
+            queuedInClaude_ = true;
             // Typed during the turn's last moments: Claude Code holds it in
             // its own queue and takes it up by itself. Typed again it would
             // arrive twice.
@@ -1396,6 +1402,7 @@ void ClaudeSession::dropQueued(const std::string &text)
 
 void ClaudeSession::delivered()
 {
+    returnWent_ = false;
     queuedInClaude_ = false;
     queuedUntil_.reset();
     if (!inFlight_)
@@ -1425,6 +1432,7 @@ void ClaudeSession::notDelivered(const std::string &screen, bool retry, bool qui
     if (inFlight_)
         queue_.push_front(*inFlight_);
     inFlight_.reset();
+    returnWent_ = false;
     queuedInClaude_ = false;
     queuedUntil_.reset();
     typedDeadline_.reset();
@@ -1588,6 +1596,8 @@ void ClaudeSession::onSubmitted(bool ok, const std::string &why, const std::stri
 {
     if (ok && !why.empty())
         host_.log(id_ + ": submitted (" + why + ")");
+    if (ok && inFlight_ && !slashPending_)
+        returnWent_ = true;
     if (ok && slashPending_)
         slashSince_ = Clock::now();
     if (ok || !submitCheck_)

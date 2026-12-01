@@ -2094,6 +2094,18 @@ esac
             << json({{"type", "queue-operation"}, {"operation", "remove"}, {"content", "\xF0\x9F\x8E\x99 Bis jetzt auf 63."}, {"reason", "absorbed_mid_turn"}}).dump() << "\n";
         check(a.next("delivered", [](const json &m) { return m.value("ref", 0) == 204; }, 3000).value("ref", 0) == 204, "an absorbed prompt is delivered without UserPromptSubmit");
         check(qw.next("snapshot", {}, 600).empty() && qw.next("type", {}, 300).empty(), "no snapshot, not typed again");
+        // (d) the Return went in while a turn ran and the transcript shows no enqueue: that turn's Stop must not type it again
+        hook("wqueue", {{"hook_event_name", "Stop"}, {"session_id", "queue-1"}, {"last_assistant_message", "Ok."}});
+        check(!waitSession(a, "wqueue", [](const json &s) { return s.value("state", "") == "idle"; }, 5000).empty(), "idle before the duplicate test");
+        a.send({{"type", "prompt"}, {"ref", 205}, {"session", "wqueue"}, {"text", "Message p11147fa8 from M4"}});
+        check(qw.next("type").value("text", "") == "Message p11147fa8 from M4", "the peer message is typed");
+        qw.send({{"type", "typed"}, {"ok", true}});
+        qw.send({{"type", "submitted"}, {"ok", true}, {"why", "box"}});
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        for (int i = 0; i < 3; ++i) {
+            hook("wqueue", {{"hook_event_name", "Stop"}, {"session_id", "queue-1"}, {"last_assistant_message", "Ok."}});
+            check(qw.next("type", {}, 1200).empty(), "a Stop after the Return went in does not type the prompt again");
+        }
     }
 
     // AskUserQuestion (0.5.33): the questions with their choices; option,
