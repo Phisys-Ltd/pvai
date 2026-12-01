@@ -480,7 +480,7 @@ void CodexSession::setOlderItems(const json &data)
 {
     std::deque<json> older;
     for (auto entry = data.rbegin(); entry != data.rend(); ++entry)
-        for (auto &e : entries(entry->value("item", json()), entry->value("completedAtMs", entry->value("startedAtMs", 0LL))))
+        for (auto &e : entries(member(*entry, "item"), integer(*entry, "completedAtMs", integer(*entry, "startedAtMs", 0))))
             older.push_back(std::move(e));
     // What arrived live meanwhile is newer.
     older.insert(older.end(), entries_.begin(), entries_.end());
