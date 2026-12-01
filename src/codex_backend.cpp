@@ -79,6 +79,46 @@ std::string dialogOf(const std::string &method)
     return {};
 }
 
+// A blocking question's `questions` in the shape of Claude's: question,
+// header, multiSelect (never), options [{label, description}]; plus Codex's
+// own id (the key of its answer), isOther (free text allowed) and isSecret.
+json questionsOfRequest(const json &params)
+{
+    json out = json::array();
+    if (!params.contains("questions") || !params["questions"].is_array())
+        return out;
+    for (const auto &question : params["questions"]) {
+        json options = json::array();
+        const json given = member(question, "options");
+        if (given.is_array())
+            for (const auto &option : given)
+                options.push_back({{"label", str(option, "label")}, {"description", str(option, "description")}});
+        out.push_back({{"question", str(question, "question")}, {"header", str(question, "header")}, {"multiSelect", false},
+                       {"options", options}, {"id", str(question, "id")}, {"isOther", flag(question, "isOther")},
+                       {"isSecret", flag(question, "isSecret")}});
+    }
+    return out;
+}
+
+// An async question (an agentMessage's `questions`: title and plain option
+// strings) in the same shape. Free text is always allowed: nobody waits.
+json questionsOfAsync(const json &questions)
+{
+    json out = json::array();
+    if (!questions.is_array())
+        return out;
+    for (const auto &question : questions) {
+        json options = json::array();
+        const json given = member(question, "options");
+        if (given.is_array())
+            for (const auto &option : given)
+                if (option.is_string())
+                    options.push_back({{"label", option.get<std::string>()}, {"description", ""}});
+        out.push_back({{"question", str(question, "title")}, {"header", ""}, {"multiSelect", false}, {"options", options}, {"isOther", true}});
+    }
+    return out;
+}
+
 // `dialogInfo` for an approval or a question: the command, the files of a
 // patch, the permissions asked for, the questions.
 json infoOf(const std::string &method, const json &params)
@@ -104,14 +144,17 @@ json infoOf(const std::string &method, const json &params)
     if (method == "item/permissions/requestApproval")
         return dialogInfo("permissions", member(params, "permissions").dump(), reason);
     if (method == "item/tool/requestUserInput") {
-        return dialogInfo("", questionOf(params), "");
+        json info = dialogInfo("", questionOf(params), "");
+        info["questions"] = questionsOfRequest(params);
+        info["current"] = 0;
+        return info;
     }
     return dialogInfo("", "", str(params, "message"));
 }
 
 // What answers an approval: allow is its first choice, deny refuses it and
 // ends the turn. Null when deny is an error reply instead.
-json decision(const std::string &method, const json &params, bool allow)
+json decision(const std::string &method, const json &params, bool allow, const json &have = json::object())
 {
     if (method == "item/commandExecution/requestApproval" || method == "item/fileChange/requestApproval")
         return {{"decision", allow ? "accept" : "cancel"}};
@@ -125,10 +168,12 @@ json decision(const std::string &method, const json &params, bool allow)
         json granted = member(params, "permissions");
         return {{"permissions", granted.is_object() ? std::move(granted) : json::object()}, {"scope", "turn"}};
     }
-    // A question: the first option of each.
-    json answers = json::object();
+    // A question: what the owner picked, else the first option of each.
+    json answers = have.is_object() ? have : json::object();
     if (params.contains("questions") && params["questions"].is_array())
         for (const auto &question : params["questions"]) {
+            if (answers.contains(str(question, "id")))
+                continue;
             const json options = member(question, "options");
             json picked = json::array();
             if (options.is_array() && !options.empty())
@@ -314,8 +359,12 @@ void CodexSession::finishTurn()
 
 std::string CodexSession::answer(const std::string &choice)
 {
+    if (request_.is_null() && !async_.is_null())
+        return answerAsync(choice);
     if (request_.is_null())
         return "no-dialog";
+    if (str(request_, "method") == "item/tool/requestUserInput" && (choice.rfind("option:", 0) == 0 || choice.rfind("text:", 0) == 0))
+        return answerQuestion(choice);
     if (choice != "allow" && choice != "deny")
         return "bad-choice";
     reply(choice == "allow");
@@ -323,11 +372,113 @@ std::string CodexSession::answer(const std::string &choice)
     return {};
 }
 
+// What the owner picks or types for the current question of a blocking
+// `requestUserInput`: kept by question id; after the last the reply goes out.
+std::string CodexSession::answerQuestion(const std::string &choice)
+{
+    const json questions = member(dialogInfo_, "questions");
+    const int current = dialogInfo_.value("current", 0);
+    if (!questions.is_array() || current < 0 || current >= static_cast<int>(questions.size()))
+        return "bad-choice";
+    const json &question = questions[static_cast<std::size_t>(current)];
+    std::string picked;
+    if (choice.rfind("option:", 0) == 0) {
+        const std::string number = choice.substr(7);
+        const int options = static_cast<int>(question["options"].size());
+        if (number.empty() || number.size() > 2 || number.find_first_not_of("0123456789") != std::string::npos)
+            return "bad-choice";
+        const int n = std::stoi(number);
+        if (n < 1 || n > options)
+            return "bad-choice";
+        picked = question["options"][static_cast<std::size_t>(n - 1)].value("label", "");
+    } else {
+        picked = choice.substr(5);
+        if (picked.empty() || picked.size() > 2000)
+            return "bad-choice";
+        if (!question.value("isOther", false) && !question["options"].empty())
+            return "not-supported";
+    }
+    if (!collected_.is_object())
+        collected_ = json::object();
+    collected_[question.value("id", "")] = {{"answers", json::array({picked})}};
+    if (current + 1 < static_cast<int>(questions.size())) {
+        dialogInfo_["current"] = current + 1;
+        changed();
+        return {};
+    }
+    const json request = request_;
+    request_ = nullptr;
+    const json answers = collected_;
+    collected_ = json::object();
+    backend_.respond(request["id"], {{"answers", answers}});
+    nextRequest();
+    changed();
+    return {};
+}
+
+// A question Codex asked without waiting (an async agent message): the
+// answer goes to the thread as an ordinary prompt, one line per question.
+std::string CodexSession::answerAsync(const std::string &choice)
+{
+    if (choice == "deny") {
+        async_ = nullptr;
+        asyncAnswers_.clear();
+        changed();
+        return {};
+    }
+    const json questions = member(async_, "questions");
+    const int current = async_.value("current", 0);
+    if (!questions.is_array() || current < 0 || current >= static_cast<int>(questions.size()))
+        return "bad-choice";
+    const json &question = questions[static_cast<std::size_t>(current)];
+    std::string picked;
+    if (choice == "allow" || choice.rfind("option:", 0) == 0) {
+        const std::string number = choice == "allow" ? "1" : choice.substr(7);
+        const int options = static_cast<int>(question["options"].size());
+        if (number.empty() || number.size() > 2 || number.find_first_not_of("0123456789") != std::string::npos)
+            return "bad-choice";
+        const int n = std::stoi(number);
+        if (n < 1 || n > options)
+            return "bad-choice";
+        picked = question["options"][static_cast<std::size_t>(n - 1)].value("label", "");
+    } else if (choice.rfind("text:", 0) == 0) {
+        picked = choice.substr(5);
+        if (picked.empty() || picked.size() > 2000)
+            return "bad-choice";
+    } else {
+        return "bad-choice";
+    }
+    asyncAnswers_.push_back("Antwort auf deine Frage \"" + question.value("question", "") + "\": " + picked);
+    if (current + 1 < static_cast<int>(questions.size())) {
+        async_["current"] = current + 1;
+        changed();
+        return {};
+    }
+    std::string text;
+    for (const auto &line : asyncAnswers_)
+        text += (text.empty() ? "" : "\n") + line;
+    async_ = nullptr; // closed before the prompt: its own hook would close it too
+    asyncAnswers_.clear();
+    Prompt prompt;
+    prompt.text = text;
+    this->prompt(prompt);
+    return {};
+}
+
+void CodexSession::promptAccepted(const Prompt &)
+{
+    if (async_.is_null())
+        return;
+    async_ = nullptr;
+    asyncAnswers_.clear();
+}
+
 void CodexSession::reply(bool allow)
 {
     const json request = request_;
     request_ = nullptr;
-    const json result = decision(str(request, "method"), member(request, "params"), allow);
+    const json result = decision(str(request, "method"), member(request, "params"), allow, collected_);
+    collected_ = json::object();
     if (result.is_null()) {
         backend_.respondError(request["id"], -32000, "declined by the owner");
         // A refusal ends the turn: the approvals waiting behind it with it.
@@ -427,6 +578,11 @@ json CodexSession::describe() const
 {
     json entry = Session::describe();
     entry["subagents"] = backend_.subagentsOf(id_);
+    // An async question is a card without a waiting state.
+    if (dialog_.empty() && !async_.is_null()) {
+        entry["dialog"] = "question";
+        entry["dialogInfo"] = async_;
+    }
     return entry;
 }
 
@@ -650,9 +806,12 @@ void CodexSession::onNotification(const std::string &method, const json &params)
     } else if (method == "item/completed") {
         const json item = member(params, "item");
         const std::string type = str(item, "type");
-        if (type == "agentMessage")
+        if (type == "agentMessage") {
             answer_ = str(item, "text");
-        else if (type == "userMessage")
+            const json asked = member(item, "questions");
+            if (asked.is_array() && !asked.empty())
+                showAsync(asked);
+        } else if (type == "userMessage")
             for (const auto &e : entries(item, 0))
                 promptVoice(str(e, "text"));
         pushEntries(entries(item, integer(params, "completedAtMs")));
@@ -715,10 +874,29 @@ void CodexSession::onRequest(const json &requestId, const std::string &method, c
     changed();
 }
 
+// An async question: a card for the owner, no waiting state. A new one
+// replaces the open one.
+void CodexSession::showAsync(const json &questions)
+{
+    json shown = questionsOfAsync(questions);
+    std::string text;
+    for (const auto &q : shown)
+        text += (text.empty() ? "" : "\n") + q.value("question", "");
+    json info = dialogInfo("", text, "");
+    info["questions"] = shown;
+    info["current"] = 0;
+    info["async"] = true;
+    async_ = info;
+    asyncAnswers_.clear();
+    attention("question", text);
+    changed();
+}
+
 // Puts an approval on screen: the thread waits on it until it is answered.
 void CodexSession::show(const json &request)
 {
     request_ = request;
+    collected_ = json::object();
     const std::string method = str(request, "method");
     const json params = member(request, "params");
     const std::string dialog = dialogOf(method);

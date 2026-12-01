@@ -633,7 +633,7 @@ App to daemon:
 | `login-code` | `ref`, `assistant`, `code` | the code the login page showed, for a login in state `code-needed` (Claude Code) |
 | `login-cancel` | `ref`, `assistant` | end a running login |
 | `logout` | `ref`, `assistant` | (since 0.5.39) log an assistant out on this host (see "Install and login") |
-| `answer` | `ref`, `session`, `choice` | answer the session's dialog: `allow` (the first choice of a permission or question, "Yes, I trust this folder" for trust; Return for `screen`) or `deny` (Esc: the tool is refused and the turn ends; for trust, Claude Code exits; for `screen` it closes the dialog). Since 0.5.13 also `key:NAME`, one key into any dialog but `trust`: `up`, `down`, `left`, `right`, `enter`, `esc`, `tab`, `space`, or a digit or lower-case letter (an option's number, a shortcut such as `s`), or two digits (an option 10 and up: the cursor is moved there with the arrow keys and Return pressed, `bad-choice` when the dialog shows no such option or no cursor); the dialog stays open until the screen or a hook says otherwise. `send`: see "Delivery" under the session fields. Kimi: also `always` and `option:<id>`, see "Kimi sessions" |
+| `answer` | `ref`, `session`, `choice` | answer the session's dialog: `allow` (the first choice of a permission or question, "Yes, I trust this folder" for trust; Return for `screen`) or `deny` (Esc: the tool is refused and the turn ends; for trust, Claude Code exits; for `screen` it closes the dialog). Since 0.5.13 also `key:NAME`, one key into any dialog but `trust`: `up`, `down`, `left`, `right`, `enter`, `esc`, `tab`, `space`, or a digit or lower-case letter (an option's number, a shortcut such as `s`), or two digits (an option 10 and up: the cursor is moved there with the arrow keys and Return pressed, `bad-choice` when the dialog shows no such option or no cursor); the dialog stays open until the screen or a hook says otherwise. `send`: see "Delivery" under the session fields. Kimi: also `always` and `option:<id>`, see "Kimi sessions". Codex questions: `option:<n>` and `text:<words>`, see "Codex sessions" |
 | `interrupt` | `ref`, `session` | stop the running turn, like Esc in the terminal (into a dialog: deny); nothing happens while `idle`, `starting` or on the trust dialog. From the command line: `pvai interrupt SESSION` (since 0.5.81; the same session forms as `pvai stop`), which cancels the running turn or a hung request without ending the session |
 | `stop` | `ref`, `session` | end a `stoppable` session |
 | `rename` | `ref`, `session`, `label` | (since 0.5.74, `welcome.rename`) give a running session a new label, see "Renaming a session" |
@@ -956,6 +956,31 @@ for Claude Code; the differences:
   `login` attention (see "Login problems").
 - `interrupt` interrupts the running turn (an open approval is refused
   first).
+- Questions of the model reach the owner as `question` dialogs with the
+  same `dialogInfo.questions` as Claude Code's (see "Claude Code's
+  questions": `question`, `header`, `multiSelect` always `false`, `options`
+  `[{label, description}]`, and `current`), plus Codex's own `id` (the key
+  of its answer), `isOther` (free text is allowed) and `isSecret`. Two kinds:
+  - A blocking `item/tool/requestUserInput`: the thread is `waiting`. The
+    owner answers one question at a time: `option:<n>` picks the n-th
+    option (from 1) and moves `current` on; `text:<words>` (up to 2000
+    bytes) is an own answer, `not-supported` when the question has options
+    and no `isOther`; `allow` takes the first option of every question not
+    answered yet, `deny` refuses and ends the turn. After the last
+    question the answers go to Codex together, keyed by question id.
+    A number out of range is `bad-choice`.
+  - An async question (the model's `request_user_input_async`, which Codex
+    answers itself at once; clients only see an `agentMessage` item with
+    `delivery: "async"` and `questions: [{title, options: [string]}]`):
+    Codex does not wait, so the `state` stays `busy` or `idle`, but the
+    session shows a `question` dialog whose `dialogInfo` has `"async": true`
+    (free text is always allowed) and an `attention` of kind `question` is
+    sent. `option:<n>`, `text:<words>` or `allow` (the first option) answer
+    the current question; after the last, the answers go to the thread as an
+    ordinary prompt (queued while a turn runs), one line per question:
+    `Antwort auf deine Frage "<question>": <label or text>`. `deny` only
+    closes the card. A new async question replaces an open one; the end of a
+    turn does not close it; a new prompt from the owner does.
 - `answer`: `allow` accepts the approval (for a question: the first option
   of each); `deny` refuses it and ends the turn. Codex may ask for several
   approvals at once: the first is the session's dialog, the others wait

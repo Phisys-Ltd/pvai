@@ -225,8 +225,10 @@ std::vector<Prompt> Session::unsent() const
 bool Session::prompt(const Prompt &prompt)
 {
     queue_.push_back(prompt);
-    if (!prompt.agent)
+    if (!prompt.agent) {
         held_ = false; // the owner sends a prompt: that is acting
+        promptAccepted(prompt);
+    }
     const bool typed = deliver();
     changed();
     return typed;
