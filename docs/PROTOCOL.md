@@ -75,6 +75,28 @@ so this path must hold up like ssh.
   (`pvai listen` exits 1 and shows it as
   `pvai: the daemon cannot listen on ADDR:7471: <that message> (see .../daemon.log)`;
   the daemon's `listening` answer carries it as `error`, for the local CLI only).
+- Announcing (since 0.9.3): the host announces itself on the local network
+  (see "Local discovery") while direct access listens, unless the owner
+  turned that off: `pvai listen ADDR[:PORT] --no-announce` (or `--announce`),
+  or `pvai announce off` (`pvai announce on`; `pvai announce` shows it). It is
+  one setting with two ways to change it. `pvai listen ADDR` without either
+  flag keeps the announce setting as it is; `pvai listen` shows it as a line
+  `announce on` or `announce off` after the address and fingerprint.
+- The file `~/.config/pvai/listen` is one line, `SPEC [no-announce]`: `SPEC` is
+  `ADDR:PORT` (IPv6 as `[ADDR]:PORT`) or the word `off`; `no-announce` is the
+  only flag and its absence means announce. Examples: `0.0.0.0:7471`,
+  `192.168.1.10:7471 no-announce`, `off no-announce`. The file is absent when
+  direct access is off and announcing is on: `pvai listen off` removes it,
+  or, when announcing is off, leaves `off no-announce` so that the choice
+  survives; `pvai announce off` while direct access is off stores that line
+  too, `pvai announce on` then removes the file. An unknown word is ignored.
+- The local CLI asks the daemon with `{"type": "listen"}` after every change
+  (also `pvai announce`); the daemon reads the file again and answers
+  `{"type": "listening", "spec", "ok", "error", "fingerprint", "announce"}`:
+  `spec` is empty when direct access is off, `ok` false when it should listen
+  but cannot, `announce` (since 0.9.3) the stored setting, true or false. The
+  announcement starts or stops at once (the goodbye goes out); direct access
+  itself is not interrupted.
 - Identity: the daemon's Ed25519 key `~/.config/pvai/server.key` (0600) with
   a self-signed certificate, made on the first `listen` or `pair`. Each app
   install has its own Ed25519 key and self-signed certificate (on the Mac in
@@ -142,8 +164,13 @@ minutes) and pairs at once, without the owner typing.
 
 While direct access listens, the daemon announces itself on the local
 network over mDNS/DNS-SD (RFC 6762, 6763), so the app can find the host
-again after its address changed. There is no setting: it is on exactly when
-direct access listens (`pvai listen`).
+again after its address changed. It is on while direct access listens
+(`pvai listen`), unless the owner turned it off (since 0.9.3: `pvai listen
+ADDR --no-announce` or `pvai announce off`, stored in `~/.config/pvai/listen`,
+see "Direct access"); then the host is not visible on the network and the app
+needs its address (a link or a typed address). The setting takes effect
+without a restart: switching it off sends the goodbye, switching it on starts
+the announcements; `listening.announce` tells which it is.
 
 - Service type `_pvai._tcp.local.`, port the direct access port.
 - Instance name: the host name (short, without the domain);
@@ -172,7 +199,9 @@ direct access listens (`pvai listen`).
   again and the announcements start over. The cache-flush bit on the unique
   records (SRV, TXT, A, AAAA) replaces what neighbours cached.
 - The daemon's log has one line `mdns: announcing NAME._pvai._tcp on
-  IFACES` per start or change, and one per error.
+  IFACES` per start or change, and one per error; `announcing on the local
+  network` when the announcer is started and `mdns: announcing off` when the
+  setting stops it.
 
 A client treats what it finds as a hint where to dial and nothing more: a
 host is accepted only if the key it presents in the TLS handshake is the one
@@ -625,7 +654,7 @@ Daemon to app:
 | `accepted` | `ref`, `session`, `delivery` | `delivery` is `typed` (went in now) or `queued`; under a `pvai run` of 0.5.15 or later always `queued`, and `delivered` follows once Claude Code has the prompt |
 | `uploaded` | `ref`, `session`, `path`, `name`, `size` | (since 0.5.83) a file is in the session's inbox: `path` absolute, `name` the stored file name; sent on the upload connection and to every app on its main connection (see "Files") |
 | `delivered` | `session`, `ref` | (since 0.5.15) a prompt is Claude Code's: `UserPromptSubmit` confirmed it, or for a slash command the wrapper saw it in the prompt box; `ref` the one of its `prompt`; to every app |
-| `rejected` | `ref`, `session`, `reason` | to `prompt`: `unknown-session`, `empty`, `too-long` (over 32 KiB); to `start`: `bad-cwd`, `unknown-assistant`, `no-assistant` (Codex's app server or `kimi acp` is not reachable, yet), `bad-start` (the assistant refused), `not-logged-in` (no login on the host, see "Login problems"), `not-installed` (the assistant's program is not on this host, see "Assistants"), `unknown-conversation` (no such `resume` id); to `answer`: `unknown-session`, `no-dialog`, `bad-choice`; to `stop`: `unknown-session`, `not-detached` (not `stoppable`); to `interrupt`: `unknown-session`; to `restart`: `unknown-session`, `not-restartable`, `busy` (only from `idle` without a `draft`); to `effort`: `unknown-session`, `bad-effort` (not in the assistant's `efforts`), `not-supported` (the assistant has no `efforts`), `busy` (another effort switch is pending); to `answer`, `clearInput`, `mode`, `model`, `effort` and `restart` (also): `stale-wrapper` (since 0.5.52, the session's `pvai run` reports a version older than 0.5.44, see `Session.stale`); to `rename`: `unknown-session`, `bad-label`, `taken` (see "Renaming a session"); to `clearInput`: `unknown-session`, `not-supported` (not Claude Code, or a `pvai run` older than 0.5.30), `busy` (not `inputClearable` now); to `propose`: `empty` (no text and no files), `too-long`, `bad-target`, `no-session` (a host alone), `ambiguous-target`, `bad-reply`, `too-many`, and since 0.6.0 `bad-file` (`files` is no array of at most 32 strings, or a path is not absolute, missing, no regular file after following links, unreadable, or its copy failed), `too-large` (a file over 50 MiB, or the files together over `welcome.upload.maxProposal`), `quota` (the open proposals together would hold more than `welcome.upload.maxOutbox`); to `download` (since 0.6.0, on its own connection, with `ref`, `proposal` and `file` as sent): `unknown-proposal`, `unknown-file`, `bad-request` (`proposal` or `file` is missing or no string), `read-failed` (the copy cannot be opened); to `fetch` (since 0.6.2, on its own connection, with `ref` and `session` as sent, `session` `null` when it was no string), checked in this order: `unknown-session` (no running session with that id), `bad-request` (a field is missing or no string, or `path` is not absolute), `not-found` (the path cannot be resolved), `not-a-file` (not a regular file after resolving links), `not-allowed` (a protected file, or outside the session's reach, see "Files"), `too-large` (over `welcome.fetch.maxFile`), `read-failed`; to `prompt` also `self-message` (its `from` is the target session itself) and, since 0.5.83, `bad-file` (a `files` entry is not a regular file in this session's inbox, or `files` is no array of at most 32 paths); to `upload` (since 0.5.83, on its own connection, with `ref` and `session` as sent): `unknown-session`, `bad-request` (a field is missing or of the wrong type, `sha256` is no 64 hex digits), `too-large` (`size` over `welcome.upload.maxFile`), `quota` (the session's inbox would hold more than `welcome.upload.maxSession`), `checksum`, `bad-name` (nothing is left of `name` after sanitising), `short` (the connection ended, or sent nothing for 60 s, before `size` bytes came), `write-failed` (the disk refused); to a guest's request (since 0.7.0, see "Sharing a session"), checked in this order: `expired` (the share's time is over), `ended`, `scope-moved` (the share's state), then `guest-denied` (a request or a session a guest may not use, or an answer while `dialogs` is off); to `share`: `unknown-session`, `not-listening` (direct access is off, with `text`), `bad-ttl`, `bad-request`, `not-ready` (the session has not reported its conversation yet), `too-many` (16 open invitations); to `share-revoke`, `share-confirm` and `share-move`: `unknown-share`, `bad-request`, `save-failed`, and for `share-confirm` `not-scope-moved`, `unknown-session`, `not-ready`, for `share-move` `unknown-session`, `conversation-mismatch` |
+| `rejected` | `ref`, `session`, `reason` | to `prompt`: `unknown-session`, `empty`, `too-long` (over 32 KiB); to `start`: `bad-cwd`, `unknown-assistant`, `no-assistant` (Codex's app server or `kimi acp` is not reachable, yet), `bad-start` (the assistant refused), `not-logged-in` (no login on the host, see "Login problems"), `not-installed` (the assistant's program is not on this host, see "Assistants"), `unknown-conversation` (no such `resume` id); to `answer`: `unknown-session`, `no-dialog`, `bad-choice`; to `stop`: `unknown-session`, `not-detached` (not `stoppable`); to `interrupt`: `unknown-session`; to `restart`: `unknown-session`, `not-restartable`, `busy` (only from `idle` without a `draft`); to `effort`: `unknown-session`, `bad-effort` (not in the assistant's `efforts`), `not-supported` (the assistant has no `efforts`), `busy` (another effort switch is pending); to `answer`, `clearInput`, `mode`, `model`, `effort` and `restart` (also): `stale-wrapper` (since 0.5.52, the session's `pvai run` reports a version older than 0.5.44, see `Session.stale`); to `rename`: `unknown-session`, `bad-label`, `taken` (see "Renaming a session"); to `clearInput`: `unknown-session`, `not-supported` (not Claude Code, or a `pvai run` older than 0.5.30), `busy` (not `inputClearable` now); to `propose`: `empty` (no text and no files), `too-long`, `bad-target`, `no-session` (a host alone), `ambiguous-target`, `bad-reply`, `too-many`, and since 0.6.0 `bad-file` (`files` is no array of at most 32 strings, or a path is not absolute, missing, no regular file after following links, unreadable, or its copy failed), `too-large` (a file over 50 MiB, or the files together over `welcome.upload.maxProposal`), `quota` (the open proposals together would hold more than `welcome.upload.maxOutbox`); to `download` (since 0.6.0, on its own connection, with `ref`, `proposal` and `file` as sent): `busy` (since 0.9.3: the device already has 4 downloads or fetches open), `unknown-proposal`, `unknown-file`, `bad-request` (`proposal` or `file` is missing or no string), `read-failed` (the copy cannot be opened); to `fetch` (since 0.6.2, on its own connection, with `ref` and `session` as sent, `session` `null` when it was no string), checked in this order: `busy` (since 0.9.3, as for `download`), `unknown-session` (no running session with that id), `bad-request` (a field is missing or no string, or `path` is not absolute), `not-found` (the path cannot be resolved), `not-a-file` (not a regular file after resolving links), `not-allowed` (a protected file, or outside the session's reach, see "Files"), `too-large` (over `welcome.fetch.maxFile`), `read-failed`; to `prompt` also `self-message` (its `from` is the target session itself) and, since 0.5.83, `bad-file` (a `files` entry is not a regular file in this session's inbox, or `files` is no array of at most 32 paths); to `upload` (since 0.5.83, on its own connection, with `ref` and `session` as sent): `unknown-session`, `bad-request` (a field is missing or of the wrong type, `sha256` is no 64 hex digits), `too-large` (`size` over `welcome.upload.maxFile`), `quota` (the session's inbox would hold more than `welcome.upload.maxSession`), `checksum`, `bad-name` (nothing is left of `name` after sanitising), `short` (the connection ended, or sent nothing for 60 s, before `size` bytes came), `write-failed` (the disk refused); to a guest's request (since 0.7.0, see "Sharing a session"), checked in this order: `expired` (the share's time is over), `ended`, `scope-moved` (the share's state), then `guest-denied` (a request or a session a guest may not use, or an answer while `dialogs` is off); to `share`: `unknown-session`, `not-listening` (direct access is off, with `text`), `bad-ttl`, `bad-request`, `not-ready` (the session has not reported its conversation yet), `too-many` (16 open invitations); to `share-revoke`, `share-confirm` and `share-move`: `unknown-share`, `bad-request`, `save-failed`, and for `share-confirm` `not-scope-moved`, `unknown-session`, `not-ready`, for `share-move` `unknown-session`, `conversation-mismatch` |
 | `started` | `ref`, `session` | the new session's id; it shows up in `sessions` when its wrapper is up (`starting`) |
 | `answered` | `ref`, `session` | the keys went in |
 | `renamed` | `ref`, `session`, `label` | the session carries `label` (trimmed) now; the `sessions` list follows |
@@ -662,7 +691,7 @@ Daemon to app:
 | `dialog-answered` | `session`, `choice`, `answeredBy` | (since 0.7.0, to every app, a guest of that session too) a dialog was answered through pvai: by the guest's device name, an owner device's name, or `owner` |
 | `entry` | `session`, `entry: Entry` | one new piece of the conversation |
 | `pong` | | keepalive |
-| `error` | `code`, `text` | `auth` (then the daemon closes), `bad-message`, `unknown-session` (`text` is the id) |
+| `error` | `code`, `text` | `auth` (then the daemon closes), `bad-message` (since 0.9.3 the connection closes after 32 of them in a row; any good message resets the count), `unknown-session` (`text` is the id) |
 
 ## Agent messages (draft)
 
@@ -771,14 +800,18 @@ unreadable one, or `files` not an array of strings); each at most 50 MiB
 and all of the proposal at most `welcome.upload.maxProposal` (100 MiB):
 `too-large`; the files of all open proposals together at most
 `welcome.upload.maxOutbox` (200 MiB): `quota`. It then copies each file in
-chunks (synchronously, at these sizes) into
+chunks into
 `~/.cache/pvai/outbox/PROPOSALID/NN-NAME` (directories 0700, files 0600;
 `NN` the position from 01, `NAME` the sanitised base name, `file` when
 nothing is left of it) and computes the SHA-256 while copying. If a copy
 fails the whole directory is removed and the proposal is `rejected` with
 `bad-file` (`too-large` when a file grew past the limit meanwhile). The copy
 is what is offered: a change to the original after the propose changes
-nothing. A file the agent can read is a file the owner may be shown, keys
+nothing. Since 0.9.3 the copying (up to 100 MiB read, written and hashed) runs
+in a helper process and the daemon goes on serving its other connections; the
+`proposed` (or `rejected`) answer comes when the copies are done. Until then
+the files count against the limits above and the proposal counts for `too-many`,
+but it is not yet in the proposal list. A file the agent can read is a file the owner may be shown, keys
 included, which is why the app shows each file's `source` prominently and
 nothing leaves the sender's host before the owner releases it.
 
@@ -787,7 +820,10 @@ The app gets a file from the sender's daemon by a download connection (see
 or *Drop*), when the proposal expires after 24 hours, and when its propose
 is rejected; the daemon empties the whole outbox when it starts (proposals
 live in memory only) and its hourly pass removes outbox directories that
-belong to no open proposal.
+belong to no open proposal (and have not been touched for a minute). Since
+0.9.3 a directory that goes (a dismissed or expired proposal, an ended
+session's inbox) is renamed away at once and removed by a helper process, so
+a large one does not hold up the daemon; the hourly pass runs in one too.
 
 **Release with files (app side).** On *Send* the app, for each file of the
 proposal: downloads it from the sender's daemon (download connection),
@@ -1355,7 +1391,7 @@ Answer, then the connection closes:
   the bytes may hold anything). `name` is the sanitised name without the
   `NN-` prefix.
 - `{"type": "rejected", "ref", "proposal", "file", "reason"}` with
-  `unknown-proposal`, `unknown-file`, `bad-request` (`proposal` or `file`
+  `busy` (since 0.9.3, see below), `unknown-proposal`, `unknown-file`, `bad-request` (`proposal` or `file`
   missing or no string) or `read-failed` (the copy cannot be read).
   `proposal` and `file` are `null` when they were no strings.
 
@@ -1369,7 +1405,10 @@ dead and the connection is closed (`PVAI_UPLOAD_IDLE` seconds overrides this
 for tests, as for uploads). The file is read from a descriptor opened at the
 request: a proposal dismissed while the transfer runs still finishes it, and
 a download after the `dismiss` is `unknown-proposal`. The app checks `size`
-and `sha256` itself. Several downloads of one proposal may run at once.
+and `sha256` itself. Several downloads of one proposal may run at once, but
+since 0.9.3 a device (the local side counts as one) has at most 4 downloads
+and fetches open at the same time: the fifth is `rejected` with `busy` (also
+for a `fetch`), and the connection closes; the app tries again when one is done.
 
 `pvai download PROPOSAL FILE OUTPATH` does one on the daemon's Unix socket
 (for tests and debugging): it writes the file, prints the header line and
@@ -1392,11 +1431,16 @@ Answer, then the connection closes:
   and straight after that line exactly `size` raw bytes. `path` is the real
   path (links resolved), `name` its last component, `sha256` is of the bytes
   sent and `mtime` the file's modification time in Unix seconds. The daemon
-  reads the whole file into memory first (at most `welcome.fetch.maxFile`,
-  50 MiB), so header and bytes always agree.
+  hashes the file first (at most `welcome.fetch.maxFile`, 50 MiB), a slice
+  per turn of its loop and with the file open, and only then sends the header;
+  the bytes stream from the same open file, so nothing but a chunk is in
+  memory (since 0.9.3; before, the whole file was read into memory). A file
+  that changed or shrank while it was hashed is `read-failed`; one that changed
+  after the header went out shows in the app's own `sha256` check.
 - `{"type": "rejected", "ref", "session", "reason"}`, the reasons in the
-  order they are checked: `unknown-session`, `bad-request`, `not-found`,
-  `not-a-file`, `not-allowed`, `too-large`, `read-failed`.
+  order they are checked: `busy` (since 0.9.3, see below), `unknown-session`,
+  `bad-request`, `not-found`, `not-a-file`, `not-allowed`, `too-large`,
+  `read-failed`.
 
 `not-allowed` means: the real path is protected, or it is outside the
 session's reach. Protected, always, even inside the working directory or

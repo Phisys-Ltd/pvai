@@ -1,4 +1,5 @@
 #include "pairing.h"
+#include "files.h"
 #include "text.h"
 
 #include <fcntl.h>
@@ -9,20 +10,13 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 
 namespace pvai {
 
 namespace {
-
-bool isHex(const std::string &text)
-{
-    for (const char c : text)
-        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
-            return false;
-    return true;
-}
 
 std::string percentEncode(const std::string &text)
 {
@@ -65,7 +59,7 @@ std::optional<PairRequest> parsePair(const json &message)
         return std::nullopt;
     PairRequest request;
     request.proof = message["proof"].get<std::string>();
-    if (request.proof.size() != 64 || !isHex(request.proof))
+    if (!isLowerHex(request.proof, 64))
         return std::nullopt;
     request.name = cleanName(message["name"].get<std::string>());
     return request;
@@ -164,15 +158,13 @@ std::vector<Device> Devices::load(bool *ok) const
     std::vector<Device> out;
     if (ok)
         *ok = true;
-    std::ifstream in(path_);
-    if (!in)
+    std::string text;
+    if (!readWholeFile(path_, text))
         return out; // no file: no devices, nothing damaged
-    std::stringstream all;
-    all << in.rdbuf();
     try {
-        if (trim(all.str()).empty())
+        if (trim(text).empty())
             return out; // an empty file holds no devices either
-        const json list = json::parse(all.str(), nullptr, false);
+        const json list = json::parse(text, nullptr, false);
         if (!list.is_array()) {
             if (ok)
                 *ok = false; // damaged: the caller must not write over it
@@ -244,7 +236,7 @@ bool Devices::add(const Device &device)
     return save(devices);
 }
 
-std::vector<Device> Devices::remove(const std::string &nameOrFingerprint, bool *saved)
+std::vector<Device> Devices::removeIf(const std::function<bool(const Device &)> &match, bool *saved)
 {
     bool readable = true;
     auto devices = load(&readable);
@@ -255,10 +247,10 @@ std::vector<Device> Devices::remove(const std::string &nameOrFingerprint, bool *
     }
     std::vector<Device> removed;
     std::erase_if(devices, [&](const Device &d) {
-        const bool match = d.fingerprint == nameOrFingerprint || d.name == nameOrFingerprint;
-        if (match)
+        const bool hit = match(d);
+        if (hit)
             removed.push_back(d);
-        return match;
+        return hit;
     });
     const bool written = removed.empty() || save(devices);
     if (saved)
@@ -268,28 +260,15 @@ std::vector<Device> Devices::remove(const std::string &nameOrFingerprint, bool *
     return removed;
 }
 
+std::vector<Device> Devices::remove(const std::string &nameOrFingerprint, bool *saved)
+{
+    return removeIf([&](const Device &d) { return d.fingerprint == nameOrFingerprint || d.name == nameOrFingerprint; }, saved);
+}
+
 std::vector<Device> Devices::removeGuests(const std::string &nameOrFingerprint, bool *saved)
 {
-    bool readable = true;
-    auto devices = load(&readable);
-    if (!readable) {
-        if (saved)
-            *saved = false;
-        return {};
-    }
-    std::vector<Device> removed;
-    std::erase_if(devices, [&](const Device &d) {
-        const bool match = d.guest && (d.fingerprint == nameOrFingerprint || d.name == nameOrFingerprint);
-        if (match)
-            removed.push_back(d);
-        return match;
-    });
-    const bool written = removed.empty() || save(devices);
-    if (saved)
-        *saved = written;
-    if (!written)
-        removed.clear();
-    return removed;
+    return removeIf([&](const Device &d) { return d.guest && (d.fingerprint == nameOrFingerprint || d.name == nameOrFingerprint); },
+                    saved);
 }
 
 bool Devices::setGuest(const std::string &fingerprint, const Guest &guest)
@@ -378,6 +357,50 @@ void Lockout::prune(Clock::time_point now)
     std::erase_if(entries_, [&](const auto &item) {
         return now - item.second.last > std::chrono::hours(1) && now >= item.second.until;
     });
+}
+
+ListenSetting parseListenSetting(std::string_view text)
+{
+    ListenSetting setting;
+    const std::string line = trim(std::string(text.substr(0, text.find('\n'))));
+    std::size_t at = 0;
+    while (at < line.size()) {
+        const auto end = std::min(line.find_first_of(" \t", at), line.size());
+        const std::string word = line.substr(at, end - at);
+        if (word == "no-announce")
+            setting.announce = false;
+        else if (word != "off" && setting.spec.empty())
+            setting.spec = word;
+        at = line.find_first_not_of(" \t", end);
+        if (at == std::string::npos)
+            break;
+    }
+    return setting;
+}
+
+std::string formatListenSetting(const ListenSetting &setting)
+{
+    if (setting.spec.empty() && setting.announce)
+        return {};
+    return (setting.spec.empty() ? "off" : setting.spec) + (setting.announce ? "" : " no-announce") + "\n";
+}
+
+ListenSetting readListenSetting(const std::string &path)
+{
+    std::string text;
+    readWholeFile(path, text);
+    return parseListenSetting(text);
+}
+
+bool writeListenSetting(const std::string &path, const ListenSetting &setting)
+{
+    const std::string text = formatListenSetting(setting);
+    if (text.empty()) {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        return !ec;
+    }
+    return writeAtomically(path, text) == Written::Ok;
 }
 
 } // namespace pvai

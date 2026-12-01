@@ -14,6 +14,7 @@
 #include "kimi_backend.h"
 #include "mdns.h"
 #include "common.h"
+#include "files.h"
 #include "skill.h"
 #include "inbox.h"
 #include "pairing.h"
@@ -31,6 +32,10 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
+#include <dirent.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 #include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -75,9 +80,13 @@ struct UploadState {
 // does not cut the transfer.
 struct DownloadState {
     int fd = -1;
-    std::string memory;      // a `fetch`: the whole file, read before the header; fd is -1 then
-    std::size_t offset = 0;  // how much of `memory` went out
     unsigned long long remaining = 0;
+    // A `fetch` first hashes the file, a slice per loop turn, because the
+    // header carries the SHA-256; `hash` is set until then and nothing is sent.
+    std::unique_ptr<Sha256> hash;
+    unsigned long long toHash = 0;
+    json header;                     // the `fetch` header, without sha256 until the hash is done
+    struct stat before {};           // the file as it was when the hashing began
     std::chrono::steady_clock::time_point progress = std::chrono::steady_clock::now(); // the last time bytes left
     DownloadState() = default;
     DownloadState(const DownloadState &) = delete;
@@ -212,11 +221,18 @@ struct Peer {
     std::set<std::string> subscriptions; // apps: sessions whose transcript they follow
     std::unique_ptr<UploadState> upload; // set once the connection sent `upload`: not an app any more
     std::unique_ptr<DownloadState> download; // the same for `download`
+    int badMessages = 0; // bad-message answers in a row
 
     // A connection that left the app protocol: no broadcasts, no keepalive.
     bool detached() const { return upload || download; }
 };
 
+// The file transfers (downloads and fetches) one device may have at once.
+constexpr int kMaxTransfersPerDevice = 4;
+// Bytes of a fetched file hashed per loop turn and transfer.
+constexpr std::size_t kHashSlice = 1024 * 1024;
+// Consecutive lines without a type after which the connection is closed.
+constexpr int kMaxBadMessages = 32;
 constexpr int kDirectPort = 7471;
 constexpr int kPairWindowSeconds = 600;
 constexpr auto kPreAuthDefault = std::chrono::milliseconds(10000);
@@ -401,8 +417,7 @@ constexpr auto kVersionAge = std::chrono::minutes(10);
 // A proposal's id as the daemon makes them: "p" and hex digits.
 bool goodProposalId(const std::string &id)
 {
-    return id.size() >= 2 && id.size() <= 33 && id[0] == 'p'
-        && std::all_of(id.begin() + 1, id.end(), [](char c) { return std::isxdigit(static_cast<unsigned char>(c)); });
+    return id.size() >= 2 && id.size() <= 33 && id[0] == 'p' && isLowerHex(std::string_view(id).substr(1));
 }
 
 bool goodTarget(const std::string &to)
@@ -557,6 +572,7 @@ public:
                 guarded(backend->name() + " tick", [&] { backend->tick(Clock::now()); });
             directTick();
             mdns_.tick(Clock::now());
+            hashTick();
             expireProposals();
             expireKept();
             sweepSessions();
@@ -589,20 +605,29 @@ public:
 
     // ---- Host ----
 
-    void broadcast(const json &message) override
+    // `message` to every peer `wanted` selects: the serialised line once for
+    // the owners' peers, a guest's own view for a guest.
+    template <class Wanted>
+    void deliver(const json &message, Wanted wanted)
     {
         std::string wire;
-        for (auto &peer : peers_)
-            if (peer->kind == Kind::App && !peer->detached()) {
-                if (peer->guest) {
-                    if (const auto view = guestView(*peer, message))
-                        peer->conn->send(*view);
-                    continue;
-                }
-                if (wire.empty())
-                    wire = Conn::line(message);
-                peer->conn->sendRaw(wire);
+        for (auto &peer : peers_) {
+            if (!wanted(*peer))
+                continue;
+            if (peer->guest) {
+                if (const auto view = guestView(*peer, message))
+                    peer->conn->send(*view);
+                continue;
             }
+            if (wire.empty())
+                wire = Conn::line(message);
+            peer->conn->sendRaw(wire);
+        }
+    }
+
+    void broadcast(const json &message) override
+    {
+        deliver(message, [](const Peer &peer) { return peer.kind == Kind::App && !peer.detached(); });
     }
 
     void sessionsChanged() override { sessionsDirty_ = true; }
@@ -610,18 +635,7 @@ public:
 
     void toSubscribers(const std::string &id, const json &message) override
     {
-        std::string wire;
-        for (auto &peer : peers_)
-            if (peer->subscriptions.count(id)) {
-                if (peer->guest) {
-                    if (const auto view = guestView(*peer, message))
-                        peer->conn->send(*view);
-                    continue;
-                }
-                if (wire.empty())
-                    wire = Conn::line(message);
-                peer->conn->sendRaw(wire);
-            }
+        deliver(message, [&](const Peer &peer) { return peer.subscriptions.count(id) > 0; });
     }
 
     Session *session(const std::string &id) override
@@ -674,6 +688,61 @@ public:
             done(127, "cannot start");
             return;
         }
+        setNonBlocking(out[0]);
+        setCloseOnExec(out[0]);
+        jobs_.push_back({pid, out[0], {}, Clock::now() + timeout, std::move(done)});
+    }
+
+    // `work` in a forked copy of the daemon: for what takes long and only touches
+    // files (copying and hashing big files, removing directories), so the loop
+    // does not stand still. The child runs `work`, writes its result to a pipe
+    // and exits; the job machinery of runProcess() delivers `done(status, result)`.
+    // The child shares no descriptor with the daemon's peers and dies with it.
+    void forkJob(std::function<std::string()> work, std::chrono::seconds timeout,
+                 std::function<void(int status, const std::string &output)> done)
+    {
+        int out[2];
+        if (::pipe(out) != 0) {
+            done(127, "cannot start");
+            return;
+        }
+        std::fflush(nullptr);
+        const pid_t pid = ::fork();
+        if (pid < 0) {
+            ::close(out[0]);
+            ::close(out[1]);
+            done(127, "cannot start");
+            return;
+        }
+        if (pid == 0) {
+            ::setpgid(0, 0);
+#ifdef __linux__
+            ::prctl(PR_SET_PDEATHSIG, SIGKILL);
+#endif
+            // Only the pipe stays open: a peer's socket held here would not see EOF when the daemon closes it.
+            std::vector<int> open;
+            if (DIR *dir = ::opendir("/dev/fd")) {
+                while (const dirent *entry = ::readdir(dir))
+                    if (entry->d_name[0] != '.')
+                        open.push_back(std::atoi(entry->d_name));
+                ::closedir(dir);
+            }
+            for (const int fd : open)
+                if (fd > 2 && fd != out[1])
+                    ::close(fd);
+            std::string result;
+            try {
+                result = work();
+            } catch (...) {
+                ::_exit(1);
+            }
+            if (result.size() > kMaxJobOutput)
+                result.resize(kMaxJobOutput);
+            writeAll(out[1], result);
+            ::_exit(0);
+        }
+        ::setpgid(pid, pid);
+        ::close(out[1]);
         setNonBlocking(out[0]);
         setCloseOnExec(out[0]);
         jobs_.push_back({pid, out[0], {}, Clock::now() + timeout, std::move(done)});
@@ -830,7 +899,7 @@ private:
         UploadState &up = *peer->upload;
         logLine("upload to " + (up.session.empty() ? std::string("?") : up.session) + " rejected: " + reason);
         up.file.reset(); // the .part goes
-        peer->conn->send({{"type", "rejected"}, {"ref", up.ref}, {"session", up.session}, {"reason", reason}});
+        rejectWith(peer, up.ref, reason, {{"session", up.session}});
         up.drain = std::min(drain, kMaxDrain);
         if (up.drain == 0)
             peer->conn->closeAfterFlush();
@@ -912,17 +981,12 @@ private:
     void pumpDownload(Peer *peer)
     {
         DownloadState &down = *peer->download;
+        if (down.hash)
+            return; // a fetch still hashing: hashTick() starts it
         constexpr std::size_t kChunk = 65536;
         for (;;) {
             while (down.remaining > 0 && peer->conn->pending() < kChunk) {
                 char buffer[kChunk];
-                if (down.fd < 0) { // an in-memory file (`fetch`)
-                    const std::size_t take = std::min<std::size_t>(kChunk, static_cast<std::size_t>(down.remaining));
-                    peer->conn->sendRaw(down.memory.substr(down.offset, take));
-                    down.offset += take;
-                    down.remaining -= take;
-                    continue;
-                }
                 const ssize_t n = ::read(down.fd, buffer, static_cast<std::size_t>(std::min<unsigned long long>(sizeof buffer, down.remaining)));
                 if (n < 0 && errno == EINTR)
                     continue;
@@ -955,16 +1019,18 @@ private:
     {
         peer->download = std::make_unique<DownloadState>();
         DownloadState &down = *peer->download;
-        const json ref = message.value("ref", json());
+        const json ref = member(message, "ref");
         const bool goodRequest = message.contains("proposal") && message["proposal"].is_string() && message.contains("file")
             && message["file"].is_string();
         const json proposalId = goodRequest ? message["proposal"] : json();
         const json fileId = goodRequest ? message["file"] : json();
         auto fail = [&](const char *reason) {
             logLine(std::string("download rejected: ") + reason);
-            peer->conn->send({{"type", "rejected"}, {"ref", ref}, {"proposal", proposalId}, {"file", fileId}, {"reason", reason}});
+            rejectWith(peer, ref, reason, {{"proposal", proposalId}, {"file", fileId}});
             peer->conn->closeAfterFlush();
         };
+        if (tooManyTransfers(peer))
+            return fail("busy");
         if (!goodRequest)
             return fail("bad-request");
         const auto proposal = std::find_if(proposals_.begin(), proposals_.end(),
@@ -1006,7 +1072,7 @@ private:
     {
         peer->download = std::make_unique<DownloadState>();
         DownloadState &down = *peer->download;
-        const json ref = message.value("ref", json());
+        const json ref = member(message, "ref");
         const bool good = message.contains("session") && message["session"].is_string() && message.contains("path")
             && message["path"].is_string();
         const json sessionField = message.contains("session") ? message["session"] : json();
@@ -1015,9 +1081,11 @@ private:
         auto fail = [&](const char *reason) {
             logLine("fetch of " + (sessionField.is_string() ? sessionField.get<std::string>() : std::string("?")) + " " + shown
                     + " rejected: " + reason);
-            peer->conn->send({{"type", "rejected"}, {"ref", ref}, {"session", sessionField}, {"reason", reason}});
+            rejectWith(peer, ref, reason, {{"session", sessionField}});
             peer->conn->closeAfterFlush();
         };
+        if (tooManyTransfers(peer))
+            return fail("busy");
         Session *target = sessionField.is_string() ? session(sessionField.get<std::string>()) : nullptr;
         if (sessionField.is_string() && !target)
             return fail("unknown-session");
@@ -1043,52 +1111,94 @@ private:
             return fail("not-allowed");
         if (static_cast<unsigned long long>(st.st_size) > kMaxUploadFile)
             return fail("too-large");
-        const int fd = ::open(real.c_str(), O_RDONLY | O_CLOEXEC);
-        std::string bytes;
-        bool ok = fd >= 0;
-        if (ok) {
+        // The file is opened now and hashed in slices by hashTick(); the header
+        // follows with the digest, then the bytes stream from the same descriptor.
+        down.fd = ::open(real.c_str(), O_RDONLY | O_CLOEXEC);
+        if (down.fd < 0 || ::fstat(down.fd, &down.before) != 0 || !S_ISREG(down.before.st_mode)
+            || static_cast<unsigned long long>(down.before.st_size) > kMaxUploadFile)
+            return fail("read-failed");
+        down.toHash = static_cast<unsigned long long>(down.before.st_size);
+        down.hash = std::make_unique<Sha256>();
+        down.progress = Clock::now();
+        down.header = {{"type", "fetch"}, {"ref", ref}, {"session", target->id()}, {"path", real},
+                       {"name", fs::path(real).filename().string()}, {"size", down.toHash},
+                       {"mtime", static_cast<long long>(down.before.st_mtime)}};
+        logLine("fetch of " + target->id() + " " + real + ": " + std::to_string(down.toHash) + " bytes");
+    }
+
+    // One slice of every fetch that is still hashing. At the end the header goes
+    // out and the file streams from the start; a file that changed meanwhile is read-failed.
+    void hashTick()
+    {
+        for (auto &peer : peers_) {
+            if (!peer->download || !peer->download->hash || peer->conn->closing())
+                continue;
+            DownloadState &down = *peer->download;
+            bool failed = false;
             char chunk[65536];
-            for (;;) {
-                const ssize_t n = ::read(fd, chunk, sizeof chunk);
+            for (std::size_t slice = 0; down.toHash > 0 && slice < kHashSlice && !failed;) {
+                const ssize_t n = ::read(down.fd, chunk, static_cast<std::size_t>(std::min<unsigned long long>(sizeof chunk, down.toHash)));
                 if (n < 0 && errno == EINTR)
                     continue;
-                if (n < 0)
-                    ok = false;
-                if (n <= 0)
-                    break;
-                bytes.append(chunk, static_cast<std::size_t>(n));
-                if (bytes.size() > kMaxUploadFile) {
-                    ok = false;
+                if (n <= 0) {
+                    failed = true; // shorter than it was
                     break;
                 }
+                down.hash->update(chunk, static_cast<std::size_t>(n));
+                down.toHash -= static_cast<unsigned long long>(n);
+                slice += static_cast<std::size_t>(n);
             }
-            ::close(fd);
+            down.progress = Clock::now();
+            if (!failed && down.toHash == 0) {
+                struct stat after;
+                failed = ::fstat(down.fd, &after) != 0 || after.st_size != down.before.st_size
+                    || after.st_mtime != down.before.st_mtime || ::lseek(down.fd, 0, SEEK_SET) != 0;
+            }
+            if (failed) {
+                logLine("fetch of " + str(down.header, "session") + " " + str(down.header, "path") + " rejected: read-failed");
+                rejectWith(peer.get(), down.header["ref"], "read-failed", {{"session", down.header["session"]}});
+                peer->conn->closeAfterFlush();
+                down.hash.reset();
+            } else if (down.toHash == 0) {
+                down.header["sha256"] = down.hash->finish();
+                down.hash.reset();
+                down.remaining = down.header["size"].get<unsigned long long>();
+                peer->conn->send(down.header);
+                pumpDownload(peer.get());
+            }
+            if (!peer->conn->flush() || (peer->conn->closing() && !peer->conn->wantsWrite()))
+                dead_.push_back(peer.get());
         }
-        if (!ok)
-            return fail("read-failed");
-        down.memory = std::move(bytes);
-        down.remaining = down.memory.size();
-        down.progress = Clock::now();
-        logLine("fetch of " + target->id() + " " + real + ": " + std::to_string(down.memory.size()) + " bytes");
-        peer->conn->send({{"type", "fetch"}, {"ref", ref}, {"session", target->id()}, {"path", real},
-                          {"name", fs::path(real).filename().string()}, {"size", down.memory.size()},
-                          {"sha256", bytesSha256(down.memory)}, {"mtime", static_cast<long long>(st.st_mtime)}});
+    }
+
+    bool hashing() const
+    {
+        return std::any_of(peers_.begin(), peers_.end(), [](const auto &p) { return p->download && p->download->hash; });
+    }
+
+    // Whether this device (or the local side) already runs the most transfers it may.
+    bool tooManyTransfers(const Peer *peer) const
+    {
+        const auto others = std::count_if(peers_.begin(), peers_.end(), [&](const auto &p) {
+            return p.get() != peer && p->download && p->device == peer->device && p->address == peer->address;
+        });
+        return others >= kMaxTransfersPerDevice;
     }
 
     void onUpload(Peer *peer, const json &message)
     {
         peer->upload = std::make_unique<UploadState>();
         UploadState &up = *peer->upload;
-        up.ref = message.value("ref", json());
-        up.session = message.contains("session") && message["session"].is_string() ? message["session"].get<std::string>() : "";
-        const std::string name = message.contains("name") && message["name"].is_string() ? message["name"].get<std::string>() : "";
-        std::string sha = message.contains("sha256") && message["sha256"].is_string() ? message["sha256"].get<std::string>() : "";
+        up.ref = member(message, "ref");
+        up.session = str(message, "session");
+        const std::string name = str(message, "name");
+        std::string sha = str(message, "sha256");
         for (char &c : sha)
             c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         const bool sized = message.contains("size") && message["size"].is_number_integer() && message["size"].get<long long>() >= 0;
         if (sized)
             up.size = message["size"].get<unsigned long long>();
-        if (!sized || sha.size() != 64 || sha.find_first_not_of("0123456789abcdef") != std::string::npos)
+        if (!sized || !isLowerHex(sha, 64))
             return uploadFail(peer, "bad-request", 0);
         const unsigned long long drain = up.size;
         if (!session(up.session))
@@ -1109,11 +1219,57 @@ private:
         if (Clock::now() < nextSweep_)
             return;
         nextSweep_ = Clock::now() + inboxSweepEvery();
-        cleanInbox(kInboxLife);
-        std::set<std::string> open;
+        if (sweeping_)
+            return; // the last pass is still running
+        std::set<std::string> open = copying_;
         for (const auto &p : proposals_)
             open.insert(p.id);
-        cleanOutbox(open);
+        // In a helper process: the pass walks and removes directories. It leaves
+        // directories of the last minute alone, which a proposal may have started since.
+        sweeping_ = true;
+        forkJob(
+            [open] {
+                cleanInbox(kInboxLife, std::chrono::seconds(2));
+                cleanOutbox(open, std::chrono::seconds(60));
+                return std::string();
+            },
+            std::chrono::minutes(10), [this](int, const std::string &) { sweeping_ = false; });
+    }
+
+    // A directory that goes: renamed away at once (it is no inbox or proposal
+    // any more), removed by a helper process, one at a time.
+    void discardDir(const std::string &dir)
+    {
+        if (dir.empty())
+            return;
+        const std::string trash = fs::path(dir).parent_path().string() + "/.trash-" + randomHex(4);
+        std::error_code ec;
+        fs::rename(dir, trash, ec);
+        if (ec)
+            return; // not there
+        doomed_.push_back(trash);
+        startJanitor();
+    }
+
+    void startJanitor()
+    {
+        if (janitor_ || doomed_.empty())
+            return;
+        janitor_ = true;
+        std::vector<std::string> batch;
+        batch.swap(doomed_);
+        forkJob(
+            [batch] {
+                std::error_code ec;
+                for (const auto &path : batch)
+                    fs::remove_all(path, ec);
+                return std::string();
+            },
+            std::chrono::minutes(10),
+            [this](int, const std::string &) {
+                janitor_ = false;
+                startJanitor();
+            });
     }
 
     void reap()
@@ -1138,11 +1294,8 @@ private:
                     const std::optional<StartRequest> again = found->second->replacement();
                     const std::string gone = found->first;
                     sessionGone(*found->second);
-                    if (!again) { // a replacement takes the session's id and its files
-                        removeInbox(gone);
-                        daemonEntries_.erase(gone);
-                        sessionEndedForShares(gone);
-                    }
+                    if (!again) // a replacement takes the session's id and its files
+                        releaseSession(gone);
                     sessions_.erase(found);
                     sessionsDirty_ = true;
                     if (again) // a restart that replaces the wrapper
@@ -1159,15 +1312,22 @@ private:
         dead_.clear();
     }
 
+    // What a session that ends for good leaves behind: its inbox, its
+    // daemon entries and the shares bound to it.
+    void releaseSession(const std::string &id)
+    {
+        discardDir(inboxDir(id));
+        daemonEntries_.erase(id);
+        sessionEndedForShares(id);
+    }
+
     void sweepSessions()
     {
         if (std::erase_if(sessions_, [this](const auto &entry) {
                 if (!entry.second->ended())
                     return false;
                 sessionGone(*entry.second);
-                removeInbox(entry.first);
-                daemonEntries_.erase(entry.first);
-                sessionEndedForShares(entry.first);
+                releaseSession(entry.first);
                 return true;
             }))
             sessionsDirty_ = true;
@@ -1343,20 +1503,20 @@ private:
 
     void onInstall(Peer *peer, const json &message)
     {
-        const json ref = message.value("ref", json());
+        const json ref = member(message, "ref");
         Backend *chosen = backend(message.value("assistant", ""));
         std::string reason = !chosen ? "unknown-assistant" : chosen->installedHere() ? "already-installed" : "";
         if (reason.empty())
             reason = setup_->install(chosen->name(), ref);
         if (!reason.empty())
-            peer->conn->send({{"type", "rejected"}, {"ref", ref}, {"reason", reason}});
+            rejectWith(peer, ref, reason);
         else
             logLine("install of " + chosen->name() + " started");
     }
 
     void onLogin(Peer *peer, const json &message)
     {
-        const json ref = message.value("ref", json());
+        const json ref = member(message, "ref");
         const std::string type = message.value("type", "");
         Backend *chosen = backend(message.value("assistant", ""));
         std::string reason = !chosen ? "unknown-assistant" : "";
@@ -1369,7 +1529,7 @@ private:
         else if (reason.empty())
             reason = chosen->ownAuth() ? chosen->loginCancel() : setup_->loginCancel(chosen->name());
         if (!reason.empty())
-            peer->conn->send({{"type", "rejected"}, {"ref", ref}, {"reason", reason}});
+            rejectWith(peer, ref, reason);
         else if (type == "login")
             logLine("login of " + chosen->name() + (message.value("method", "") == "token" ? " (token)" : "") + " started");
     }
@@ -1379,7 +1539,7 @@ private:
     // Keychain); the only check is local. No log line, reply or event holds it.
     void onSetToken(Peer *peer, const json &message)
     {
-        const json ref = message.value("ref", json());
+        const json ref = member(message, "ref");
         Backend *chosen = backend(message.value("assistant", ""));
         const json &value = message.contains("token") ? message["token"] : json();
         std::string reason = !chosen ? "unknown-assistant" : chosen->name() != "claude" ? "not-supported" : "";
@@ -1390,7 +1550,7 @@ private:
         if (reason.empty() && !storeClaudeToken(value.get<std::string>()))
             reason = "cannot-store-token";
         if (!reason.empty()) {
-            peer->conn->send({{"type", "rejected"}, {"ref", ref}, {"reason", reason}});
+            rejectWith(peer, ref, reason);
             return;
         }
         logLine("token of " + chosen->name() + " stored");
@@ -1403,7 +1563,7 @@ private:
 
     void onLogout(Peer *peer, const json &message)
     {
-        const json ref = message.value("ref", json());
+        const json ref = member(message, "ref");
         Backend *chosen = backend(message.value("assistant", ""));
         std::string reason = !chosen ? "unknown-assistant" : !chosen->installedHere() ? "not-installed" : "";
         if (reason.empty() && chosen->name() == "kimi")
@@ -1419,7 +1579,7 @@ private:
             reason = chosen->ownAuth() ? (setup_->busy(chosen->name()) ? "busy" : chosen->logout(ref))
                                        : setup_->logout(chosen->name(), chosen->program(), ref);
         if (!reason.empty())
-            peer->conn->send({{"type", "rejected"}, {"ref", ref}, {"reason", reason}});
+            rejectWith(peer, ref, reason);
         else
             logLine("logout of " + chosen->name() + " started");
     }
@@ -1513,8 +1673,15 @@ private:
         const std::string type = message.is_object() ? message.value("type", "") : "";
         if (type.empty()) {
             peer->conn->send({{"type", "error"}, {"code", "bad-message"}, {"text", "not a JSON object with a type"}});
+            // A peer that only sends garbage costs an answer per line: it is cut off.
+            if (++peer->badMessages >= kMaxBadMessages) {
+                logLine((peer->address.empty() ? std::string("a local peer") : peer->address) + ": dropped, " + std::to_string(peer->badMessages)
+                        + " bad messages in a row");
+                peer->conn->closeAfterFlush();
+            }
             return;
         }
+        peer->badMessages = 0;
         if (peer->kind == Kind::Unknown) {
             if (!peer->tcp && type == "endpoint") {
                 // Where apps can reach this daemon; null: not at all.
@@ -1533,7 +1700,7 @@ private:
                     loadListen();
                     peer->conn->send({{"type", "listening"}, {"spec", listenSpec_}, {"ok", direct_.fd >= 0 || listenSpec_.empty()},
                                       {"error", listenSpec_.empty() || direct_.fd >= 0 ? "" : listenError_},
-                                      {"fingerprint", tls_ ? tls_->fingerprint() : ""}});
+                                      {"fingerprint", tls_ ? tls_->fingerprint() : ""}, {"announce", announce_}});
                     peer->conn->closeAfterFlush();
                 }
                 return;
@@ -1696,7 +1863,7 @@ private:
     // conversation or, with `resume`, an ended one.
     void onStart(Peer *peer, const json &message)
     {
-        const json ref = message.value("ref", json());
+        const json ref = member(message, "ref");
         StartRequest request;
         request.cwd = message.value("cwd", "");
         request.label = message.value("label", "");
@@ -1707,16 +1874,16 @@ private:
                     request.args.push_back(arg.get<std::string>());
         struct stat st;
         if (request.cwd.empty() || request.cwd[0] != '/' || ::stat(request.cwd.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
-            peer->conn->send({{"type", "rejected"}, {"ref", ref}, {"reason", "bad-cwd"}});
+            rejectWith(peer, ref, "bad-cwd");
             return;
         }
         Backend *chosen = backend(message.value("assistant", "claude"));
         if (!chosen) {
-            peer->conn->send({{"type", "rejected"}, {"ref", ref}, {"reason", "unknown-assistant"}});
+            rejectWith(peer, ref, "unknown-assistant");
             return;
         }
         if (!chosen->installedHere()) {
-            peer->conn->send({{"type", "rejected"}, {"ref", ref}, {"reason", "not-installed"}});
+            rejectWith(peer, ref, "not-installed");
             return;
         }
         const auto serial = peer->serial;
@@ -1725,7 +1892,7 @@ private:
             if (!peer)
                 return;
             if (!reason.empty())
-                peer->conn->send({{"type", "rejected"}, {"ref", ref}, {"reason", reason}});
+                rejectWith(peer, ref, reason);
             else
                 peer->conn->send({{"type", "started"}, {"ref", ref}, {"session", id}});
         });
@@ -1751,7 +1918,7 @@ private:
 
     void onForget(Peer *peer, const json &message)
     {
-        const json ref = message.value("ref", json());
+        const json ref = member(message, "ref");
         const std::string assistant = message.value("assistant", "claude");
         const std::string cwd = message.value("cwd", "");
         const std::string id = message.value("id", "");
@@ -1769,7 +1936,7 @@ private:
             if (reason.empty())
                 peer->conn->send({{"type", "forgotten"}, {"ref", ref}, {"assistant", assistant}, {"cwd", cwd}, {"id", id}});
             else
-                peer->conn->send({{"type", "rejected"}, {"ref", ref}, {"assistant", assistant}, {"cwd", cwd}, {"id", id}, {"reason", reason}});
+                rejectWith(peer, ref, reason, {{"assistant", assistant}, {"cwd", cwd}, {"id", id}});
         };
         Backend *chosen = backend(assistant);
         if (!chosen)
@@ -1793,7 +1960,7 @@ private:
             if (backend->available())
                 chosen.push_back(backend.get());
         const auto serial = peer->serial;
-        const json ref = message.value("ref", json());
+        const json ref = member(message, "ref");
         auto finish = [this, serial, ref, pending] {
             versionsRead_ = Clock::now();
             if (Peer *peer = peerBySerial(serial))
@@ -1896,9 +2063,30 @@ private:
         return {{"type", "browse"}, {"path", path}, {"dirs", dirs}, {"ok", !ec}};
     }
 
-    void reject(Peer *peer, const json &ref, const std::string &id, const std::string &reason)
+    // A `rejected` answer to the request `ref`; `extra`: more members (the
+    // session, the proposal, ...) the app matches it by.
+    static json rejection(const json &ref, const std::string &reason, const json &extra = json::object())
     {
-        peer->conn->send({{"type", "rejected"}, {"ref", ref}, {"session", id}, {"reason", reason}});
+        json answer = {{"type", "rejected"}, {"ref", ref}, {"reason", reason}};
+        for (const auto &[key, value] : extra.items())
+            answer[key] = value;
+        return answer;
+    }
+
+    static void rejectWith(Peer *peer, const json &ref, const std::string &reason, const json &extra = json::object())
+    {
+        peer->conn->send(rejection(ref, reason, extra));
+    }
+
+    // The same for a request that has no ref: a client still in the pairing handshake.
+    static void rejectUnnumbered(Peer *peer, const std::string &reason)
+    {
+        peer->conn->send({{"type", "rejected"}, {"reason", reason}});
+    }
+
+    static void reject(Peer *peer, const json &ref, const std::string &id, const std::string &reason)
+    {
+        rejectWith(peer, ref, reason, {{"session", id}});
     }
 
     // What a client asks of one session: `run` answers a reason to reject,
@@ -1948,7 +2136,7 @@ private:
                  s.interrupt();
                  return std::string();
              }},
-            {"rename", "renamed", [](Session &s, const json &m, const json &) { return s.rename(m.contains("label") && m["label"].is_string() ? m["label"].get<std::string>() : std::string()); }},
+            {"rename", "renamed", [](Session &s, const json &m, const json &) { return s.rename(str(m, "label")); }},
             {"restart", "restarting", [](Session &s, const json &, const json &) { return s.restart(); }},
             {"clearInput", "inputCleared", [](Session &s, const json &, const json &) { return s.clear(); }},
         };
@@ -1957,7 +2145,7 @@ private:
 
     void onSessionCommand(Peer *peer, const json &message, const SessionCommand &command)
     {
-        const json ref = message.value("ref", json());
+        const json ref = member(message, "ref");
         const std::string id = message.value("session", "");
         Session *session = this->session(id);
         if (!session)
@@ -2010,21 +2198,15 @@ private:
 
     void loadLabels()
     {
-        std::ifstream in(labelsPath());
-        const json file = json::parse(in, nullptr, false);
+        const json file = json::parse(readWholeFile(labelsPath()), nullptr, false);
         savedLabels_ = file.is_object() ? file : json::object();
     }
 
     void saveLabels()
     {
-        const std::string path = labelsPath(), temp = path + ".tmp";
-        {
-            std::ofstream out(temp, std::ios::trunc);
-            out << savedLabels_.dump(1) << "\n";
-        }
-        ::chmod(temp.c_str(), 0600);
-        std::error_code ec;
-        std::filesystem::rename(temp, path, ec);
+        AtomicOptions options;
+        options.sync = false;
+        writeAtomically(labelsPath(), savedLabels_.dump(1) + "\n", options);
     }
 
     void forgetLabel(const std::string &assistant, const std::string &id)
@@ -2047,7 +2229,7 @@ private:
 
     void onPrompt(Peer *peer, const json &message)
     {
-        const json ref = message.value("ref", json());
+        const json ref = member(message, "ref");
         const std::string id = message.value("session", "");
         const std::string text = trim(sanitizePrompt(message.value("text", "")));
         Session *session = this->session(id);
@@ -2188,14 +2370,12 @@ private:
 
     void onPropose(Peer *peer, const json &message)
     {
-        const json ref = message.value("ref", json());
+        const json ref = member(message, "ref");
         std::string to = message.value("to", "");
         const std::string replyTo = message.value("replyTo", "");
         const std::string text = trim(message.value("text", ""));
         const std::string from = oneLine(message.value("from", ""), 64);
-        auto reject = [&](const char *reason) {
-            peer->conn->send({{"type", "rejected"}, {"ref", ref}, {"reason", reason}});
-        };
+        auto reject = [&](const char *reason) { rejectWith(peer, ref, reason); };
         // `files`: absolute paths, checked here; the copies come after the other checks.
         std::vector<std::string> sources;
         if (message.contains("files") && !message["files"].is_null()) {
@@ -2226,7 +2406,7 @@ private:
         const auto now = Clock::now();
         auto &recent = proposalTimes_[from];
         std::erase_if(recent, [&](const Clock::time_point &t) { return now - t >= std::chrono::minutes(1); });
-        if (proposals_.size() >= kMaxProposals || recent.size() >= kProposalsPerMinute)
+        if (proposals_.size() + copying_.size() >= kMaxProposals || recent.size() >= kProposalsPerMinute)
             return reject("too-many");
         const ProposalLimits &limits = proposalLimits();
         unsigned long long total = 0;
@@ -2244,42 +2424,80 @@ private:
         for (const auto &other : proposals_)
             for (const auto &f : other.files)
                 held += f.size;
-        if (held + total > limits.outbox)
+        if (held + copyingBytes_ + total > limits.outbox)
             return reject("quota");
         recent.push_back(now);
         Proposal proposal{"p" + randomHex(4), from, {}, to, text, replyTo, static_cast<long long>(std::time(nullptr)),
                           now + kProposalLife, {}};
-        // The copies: a failure takes the whole proposal directory with it.
-        unsigned long long copied = 0;
-        for (std::size_t i = 0; i < sources.size(); ++i) {
-            OutboxFile copy;
-            std::string reason = copyToOutbox(proposal.id, i + 1, sources[i], limits.file, copy);
-            if (reason.empty() && (copied += copy.size) > limits.proposal)
-                reason = "too-large";
-            if (!reason.empty()) {
-                removeOutbox(proposal.id);
-                recent.pop_back();
-                return reject(reason == "too-large" ? "too-large" : "bad-file");
+        if (sources.empty())
+            return proposalReady(peer->serial, ref, std::move(proposal));
+        // The copies (up to 100 MiB read, written and hashed) run in a helper process; the
+        // answer comes when it is done. Until then the files count against the limits.
+        // A failure takes the whole proposal directory with it.
+        copying_.insert(proposal.id);
+        copyingBytes_ += total;
+        const unsigned long long maxFile = limits.file, maxProposal = limits.proposal;
+        auto work = [id = proposal.id, sources, maxFile, maxProposal] {
+            json files = json::array();
+            unsigned long long copied = 0;
+            for (std::size_t i = 0; i < sources.size(); ++i) {
+                OutboxFile copy;
+                std::string reason = copyToOutbox(id, i + 1, sources[i], maxFile, copy);
+                if (reason.empty() && (copied += copy.size) > maxProposal)
+                    reason = "too-large";
+                if (!reason.empty())
+                    return json({{"error", reason == "too-large" ? "too-large" : "bad-file"}}).dump();
+                files.push_back({{"name", copy.name}, {"size", copy.size}, {"sha256", copy.sha256}, {"path", copy.path}});
             }
-            proposal.files.push_back({"f" + std::to_string(i + 1), copy.name, copy.size, copy.sha256, sources[i], copy.path});
-        }
+            return json({{"files", files}}).dump();
+        };
+        forkJob(work, std::chrono::minutes(5),
+                [this, serial = peer->serial, ref, now, sources, total, proposal = std::move(proposal)](int status, const std::string &output) mutable {
+                    copying_.erase(proposal.id);
+                    copyingBytes_ -= total;
+                    const json result = status == 0 ? json::parse(output, nullptr, false) : json();
+                    const json files = member(result, "files");
+                    if (!files.is_array() || files.size() != sources.size()) {
+                        const std::string reason = result.is_object() && result.contains("error") && result["error"].is_string()
+                            ? result["error"].get<std::string>() : "bad-file";
+                        discardDir(outboxDir(proposal.id));
+                        auto &recent = proposalTimes_[proposal.from];
+                        if (const auto at = std::find(recent.begin(), recent.end(), now); at != recent.end())
+                            recent.erase(at);
+                        if (Peer *sender = peerBySerial(serial))
+                            rejectWith(sender, ref, reason);
+                        return;
+                    }
+                    for (std::size_t i = 0; i < sources.size(); ++i)
+                        proposal.files.push_back({"f" + std::to_string(i + 1), str(files[i], "name"), static_cast<unsigned long long>(integer(files[i], "size")),
+                                                  str(files[i], "sha256"), sources[i], str(files[i], "path")});
+                    proposalReady(serial, ref, std::move(proposal));
+                });
+    }
+
+    // The proposal is complete (its files copied): it opens for the owner and the sender is answered.
+    void proposalReady(unsigned long long serial, const json &ref, Proposal proposal)
+    {
+        const std::string to = proposal.to, replyTo = proposal.replyTo, from = proposal.from;
         if (const Session *sender = session(from))
             proposal.fromLabel = sender->label();
-        proposals_.push_back(proposal);
+        const std::string id = proposal.id;
+        proposals_.push_back(std::move(proposal));
         int apps = 0;
         for (const auto &other : peers_)
             if (other->kind == Kind::App && !other->detached() && other->client != "pvai")
                 ++apps;
         long long seenAt = 0;
         const std::string warning = targetWarning(to, seenAt);
-        logLine("proposal " + proposal.id + " from " + (from.empty() ? "?" : from) + " to " + to
+        logLine("proposal " + id + " from " + (from.empty() ? "?" : from) + " to " + to
                 + (replyTo.empty() ? "" : ", answering " + replyTo) + (warning.empty() ? "" : " (warning: " + warning + ")"));
-        json proposed = {{"type", "proposed"}, {"ref", ref}, {"id", proposal.id}, {"to", to}, {"apps", apps}};
+        json proposed = {{"type", "proposed"}, {"ref", ref}, {"id", id}, {"to", to}, {"apps", apps}};
         if (!warning.empty())
             proposed["warning"] = warning;
         if (warning == "host-offline" && seenAt > 0)
             proposed["seenAt"] = seenAt;
-        peer->conn->send(proposed);
+        if (Peer *sender = peerBySerial(serial))
+            sender->conn->send(proposed);
         broadcast(proposalsMessage());
     }
 
@@ -2289,7 +2507,7 @@ private:
     // not stop unless forced, and then it tells every app which went.
     void onShutdown(Peer *peer, const json &message)
     {
-        const json ref = message.value("ref", json());
+        const json ref = member(message, "ref");
         json waiting = json::array(), dropped = json::array();
         for (const Session *session : sessions()) {
             if (session->queued().empty())
@@ -2299,7 +2517,7 @@ private:
                 dropped.push_back({{"session", session->id()}, {"ref", p.ref}, {"text", p.text}});
         }
         if (!dropped.empty() && !message.value("force", false)) {
-            peer->conn->send({{"type", "rejected"}, {"ref", ref}, {"reason", "queued"}, {"waiting", waiting}});
+            rejectWith(peer, ref, "queued", {{"waiting", waiting}});
             return;
         }
         if (!dropped.empty()) {
@@ -2362,20 +2580,20 @@ private:
     {
         const std::string id = message.value("proposal", "");
         if (std::erase_if(proposals_, [&](const Proposal &p) { return p.id == id; })) {
-            removeOutbox(id); // a download already streaming goes on from its open descriptor
+            discardDir(outboxDir(id)); // a download already streaming goes on from its open descriptor
             broadcast(proposalsMessage());
         }
-        peer->conn->send({{"type", "dismissed"}, {"ref", message.value("ref", json())}, {"proposal", id}});
+        peer->conn->send({{"type", "dismissed"}, {"ref", member(message, "ref")}, {"proposal", id}});
     }
 
     void expireProposals()
     {
         const auto now = Clock::now();
-        const std::vector<Proposal> before = proposals_;
-        if (std::erase_if(proposals_, [&](const Proposal &p) { return now >= p.expires; })) {
-            for (const auto &p : before)
+        if (std::any_of(proposals_.begin(), proposals_.end(), [&](const Proposal &p) { return now >= p.expires; })) {
+            for (const auto &p : proposals_)
                 if (now >= p.expires)
-                    removeOutbox(p.id);
+                    discardDir(outboxDir(p.id));
+            std::erase_if(proposals_, [&](const Proposal &p) { return now >= p.expires; });
             broadcast(proposalsMessage());
         }
         std::erase_if(proposalTimes_, [&](const auto &entry) {
@@ -2414,6 +2632,8 @@ private:
         for (const auto &job : jobs_)
             take(job.ended ? Clock::now() + std::chrono::milliseconds(20) : job.deadline);
         take(setup_->deadline());
+        if (hashing())
+            take(Clock::now());
         take(directDeadline());
         take(mdns_.deadline());
         take(shareDeadline());
@@ -2462,15 +2682,18 @@ private:
         return static_cast<long long>(std::time(nullptr));
     }
 
-    // ~/.config/pvai/listen: "ADDR:PORT" (IPv6 as [ADDR]:PORT), or absent.
+    // ~/.config/pvai/listen: "ADDR:PORT" (IPv6 as [ADDR]:PORT) or off, and
+    // no-announce (see ListenSetting); absent: off, announce. Read again on
+    // every `listen` request, so a change needs no restart.
     void loadListen()
     {
-        std::string spec;
-        std::ifstream in(configDir() + "/listen");
-        std::getline(in, spec);
-        spec = trim(spec);
-        if (spec == listenSpec_ && (spec.empty() || direct_.fd >= 0))
+        const ListenSetting setting = readListenSetting(configDir() + "/listen");
+        const std::string &spec = setting.spec;
+        announce_ = setting.announce;
+        if (spec == listenSpec_ && (spec.empty() || direct_.fd >= 0)) {
+            announceNow(); // only the announce flag may have changed
             return;
+        }
         listenError_.clear();
         if (direct_.fd >= 0) {
             ::close(direct_.fd);
@@ -2514,7 +2737,21 @@ private:
         direct_.address = address;
         direct_.port = port;
         logLine("direct access on " + spec + ", fingerprint " + tls_->fingerprint());
-        mdns_.start(mdns::makeService(hostName(), port, tls_->fingerprint(), kVersion), address);
+        announceNow();
+    }
+
+    // The announcement follows the setting: on while direct access listens and
+    // announcing is on; off (with the goodbye) otherwise. Already running stays as it is.
+    void announceNow()
+    {
+        if (direct_.fd < 0 || !announce_) {
+            if (mdns_.active())
+                logLine("mdns: announcing off");
+            mdns_.stop();
+        } else if (!mdns_.active()) {
+            logLine("announcing on the local network");
+            mdns_.start(mdns::makeService(hostName(), direct_.port, tls_->fingerprint(), kVersion), direct_.address);
+        }
     }
 
     static bool parseListen(const std::string &spec, std::string &address, int &port)
@@ -2709,9 +2946,7 @@ private:
     void onPair(Peer *peer, const json &message)
     {
         peer->conn->closeAfterFlush();
-        auto reject = [&](const char *reason) {
-            peer->conn->send({{"type", "rejected"}, {"reason", reason}});
-        };
+        auto reject = [&](const char *reason) { rejectUnnumbered(peer, reason); };
         const bool windowOpen = window_ && Clock::now() < window_->until;
         if (!windowOpen && !invitesOpen()) {
             reject("no-window");
@@ -2818,6 +3053,17 @@ private:
     }
 
     // pvai revoke: drops the device and its connections. Local only.
+    // A removed device: its connections end, and its share is no longer remembered as expired.
+    void dropDevice(const std::string &fingerprint)
+    {
+        for (auto &other : peers_)
+            if (other->device == fingerprint) {
+                other->conn->closeAfterFlush();
+                dead_.push_back(other.get());
+            }
+        expiredSeen_.erase(fingerprint);
+    }
+
     void onRevoke(Peer *peer, const json &message)
     {
         bool saved = true;
@@ -2832,12 +3078,7 @@ private:
         for (const auto &device : removed) {
             names.push_back(device.name);
             logLine("revoked \"" + device.name + "\" " + device.fingerprint + (device.guest ? " (guest of " + device.guest->session + ")" : std::string()));
-            for (auto &other : peers_)
-                if (other->device == device.fingerprint) {
-                    other->conn->closeAfterFlush();
-                    dead_.push_back(other.get());
-                }
-            expiredSeen_.erase(device.fingerprint);
+            dropDevice(device.fingerprint);
         }
         refreshGuests(true);
         peer->conn->send({{"type", "revoked"}, {"devices", names}});
@@ -3015,11 +3256,11 @@ private:
     // the scope are checked on every request; `ping` always goes through.
     bool guestAllows(Peer *peer, const std::string &type, const json &message)
     {
-        const json ref = message.contains("ref") ? message["ref"] : json();
+        const json ref = member(message, "ref");
         const json sessionField = message.contains("session") && message["session"].is_string() ? message["session"] : json();
         auto refuse = [&](const std::string &reason) {
             logLine("guest \"" + peer->deviceName + "\": " + type + " refused: " + reason);
-            peer->conn->send({{"type", "rejected"}, {"ref", ref}, {"session", sessionField}, {"reason", reason}});
+            rejectWith(peer, ref, reason, {{"session", sessionField}});
             if (type == "upload" || type == "download" || type == "fetch")
                 peer->conn->closeAfterFlush(); // what follows is not lines, or not for it
             return false;
@@ -3104,7 +3345,7 @@ private:
     // The device that proved an invitation's code becomes a guest of its session.
     void pairGuest(Peer *peer, const PairRequest &request, const Invite &invite)
     {
-        auto reject = [&](const char *reason) { peer->conn->send({{"type", "rejected"}, {"reason", reason}}); };
+        auto reject = [&](const char *reason) { rejectUnnumbered(peer, reason); };
         Session *target = session(invite.session);
         if (!target) {
             reject("no-window");
@@ -3167,21 +3408,18 @@ private:
     // is not a guest (a guest never gets this far).
     void onShareRequest(Peer *peer, const std::string &type, const json &message)
     {
-        const json ref = message.contains("ref") ? message["ref"] : json();
+        const json ref = member(message, "ref");
         auto answer = [&](const json &reply) {
             peer->conn->send(reply);
             if (peer->kind == Kind::Unknown)
                 peer->conn->closeAfterFlush();
         };
         auto reject = [&](const std::string &reason, const std::string &text = {}) {
-            json reply = {{"type", "rejected"}, {"ref", ref}, {"reason", reason}};
-            if (!text.empty())
-                reply["text"] = text;
             logLine(type + " refused: " + reason);
-            answer(reply);
+            answer(rejection(ref, reason, text.empty() ? json::object() : json{{"text", text}}));
         };
         auto field = [&](const char *key) {
-            return message.contains(key) && message[key].is_string() ? message[key].get<std::string>() : std::string();
+            return str(message, key);
         };
         refreshGuests();
         if (type == "shares") {
@@ -3265,12 +3503,7 @@ private:
             for (const Device &device : removed) {
                 names.push_back(device.name);
                 logLine("share revoked: \"" + device.name + "\" " + device.fingerprint + " (" + device.guest->session + ")");
-                for (auto &other : peers_)
-                    if (other->device == device.fingerprint) {
-                        other->conn->closeAfterFlush();
-                        dead_.push_back(other.get());
-                    }
-                expiredSeen_.erase(device.fingerprint);
+                dropDevice(device.fingerprint);
             }
             refreshGuests(true);
             for (auto it = invites_.begin(); it != invites_.end();) {
@@ -3486,9 +3719,15 @@ private:
     ClaudeBackend *claude_ = nullptr; // its sessions come from wrappers
     Clock::time_point versionsRead_;
     std::vector<Job> jobs_;
+    bool sweeping_ = false;                // the helper of the hourly inbox pass runs
+    bool janitor_ = false;                 // the helper that removes directories runs
+    std::vector<std::string> doomed_;      // directories renamed away, waiting for it
+    std::set<std::string> copying_;        // proposals whose files a helper is still copying
+    unsigned long long copyingBytes_ = 0;  // what those files will hold
 
     // Direct access
     std::string listenSpec_;
+    bool announce_ = true; // the stored setting: announce on the local network while direct access listens
     DirectListener direct_;
     std::unique_ptr<TlsServer> tls_;
     std::vector<Handshake> handshakes_;

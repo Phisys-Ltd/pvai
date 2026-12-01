@@ -7,6 +7,7 @@
 
 #include <chrono>
 #include <deque>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -98,10 +99,30 @@ public:
     std::vector<Device> removeGuests(const std::string &nameOrFingerprint, bool *saved = nullptr);
 
 private:
+    // Removes the devices `match` selects and saves; the result and `saved` as in remove().
+    std::vector<Device> removeIf(const std::function<bool(const Device &)> &match, bool *saved);
+
     std::string path_;
 };
 
 std::string devicesPath();
+
+// ~/.config/pvai/listen: the direct access setting and whether the host
+// announces itself on the local network (docs/PROTOCOL.md, "Direct access").
+// One line, `SPEC [no-announce]`: SPEC is ADDR:PORT (IPv6 as [ADDR]:PORT) or
+// `off`; `no-announce` is the only flag, absent means announce. The file is
+// absent when direct access is off and announcing is on.
+struct ListenSetting {
+    std::string spec; // empty: direct access is off
+    bool announce = true;
+};
+// The first line of `text`; an unknown word is ignored.
+ListenSetting parseListenSetting(std::string_view text);
+// What the file holds ("" when there is nothing to store: the file is removed).
+std::string formatListenSetting(const ListenSetting &setting);
+// A missing or unreadable file is the default (off, announce).
+ListenSetting readListenSetting(const std::string &path);
+bool writeListenSetting(const std::string &path, const ListenSetting &setting);
 
 // Failed handshakes and proofs per source address: after kFailures within
 // a minute the address is dropped for 60 s, doubling up to an hour. An IPv6

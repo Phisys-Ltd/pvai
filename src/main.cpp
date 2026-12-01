@@ -47,7 +47,10 @@ const char *kUsage =
     "       pvai codex [ARGS...]                       the Codex TUI on Codex's shared app server, reachable by voice\n"
     "       pvai daemon [--port N]                     the host's sessions (started by run on demand)\n"
     "       pvai daemon stop|restart [--force]         stop or restart it; refused while prompts are queued\n"
-    "       pvai listen [ADDR[:PORT] | off]            direct access without ssh (TLS, port 7471), or show it\n"
+    "       pvai listen [ADDR[:PORT] | off] [--no-announce | --announce]\n"
+    "                                                  direct access without ssh (TLS, port 7471), or show it;\n"
+    "                                                  the host is announced on the local network (mDNS) unless --no-announce\n"
+    "       pvai announce [on | off]                   announce the host on the local network, or not; shows it without an argument\n"
     "       pvai pair [--name N] [--host H] [--link]   let one device pair within 10 minutes (link and QR code)\n"
     "       pvai devices                               list paired devices\n"
     "       pvai revoke NAME|FINGERPRINT               remove a paired device and close its connections\n"
@@ -727,47 +730,79 @@ int runPeers()
     return talk == Talk::Done ? 0 : 1;
 }
 
-int runListen(const std::vector<std::string> &args)
+// The announce state as shown: "announce on" or "announce off" (the stored setting).
+static const char *announceText(bool announce)
+{
+    return announce ? "announce on" : "announce off";
+}
+
+// `pvai listen [ADDR[:PORT] | off] [--announce | --no-announce]` and
+// `pvai announce [on | off]` (announceOnly): both keep one setting in
+// ~/.config/pvai/listen (ListenSetting) and ask the daemon to read it.
+// Without a flag the announce setting stays as it is.
+int runListen(const std::vector<std::string> &args, bool announceOnly)
 {
     const std::string path = configDir() + "/listen";
-    if (args.empty()) {
-        std::ifstream in(path);
-        std::string spec;
-        std::getline(in, spec);
-        if (spec.empty()) {
-            std::printf("direct access is off\n");
-            return 0;
+    ListenSetting setting = readListenSetting(path);
+    bool specGiven = false, startDaemon = false;
+    for (const auto &arg : args) {
+        if (announceOnly && (arg == "on" || arg == "off")) {
+            setting.announce = arg == "on";
+        } else if (!announceOnly && (arg == "--announce" || arg == "--no-announce")) {
+            setting.announce = arg == "--announce";
+        } else if (!announceOnly && !specGiven && !arg.empty() && arg[0] != '-') {
+            specGiven = true;
+            if (arg == "off") {
+                setting.spec.clear();
+            } else {
+                setting.spec = arg;
+                // A bare address gets the default port; an IPv6 one needs brackets.
+                if (setting.spec.find(':') == std::string::npos)
+                    setting.spec += ":7471";
+                startDaemon = true;
+            }
+        } else {
+            std::fprintf(stderr, "%s", announceOnly ? "usage: pvai announce [on|off]\n"
+                                                    : "usage: pvai listen [ADDR[:PORT] | off] [--announce | --no-announce]\n");
+            return 2;
         }
-        std::printf("direct access on %s\nfingerprint %s\n", spec.c_str(), serverIdentity().fingerprint.c_str());
-        return 0;
     }
-    if (args[0] == "off") {
-        std::filesystem::remove(path);
-    } else {
-        std::string spec = args[0];
-        // A bare address gets the default port; an IPv6 one needs brackets.
-        if (spec.find(':') == std::string::npos)
-            spec += ":7471";
-        const Identity identity = serverIdentity();
-        if (identity.fingerprint.empty()) {
+    const bool write = !args.empty();
+    if (write) {
+        if (!setting.spec.empty() && serverIdentity().fingerprint.empty()) {
             std::fprintf(stderr, "pvai: cannot make the server key in %s\n", configDir().c_str());
             return 1;
         }
-        std::ofstream out(path, std::ios::trunc);
-        out << spec << "\n";
-        if (!out) {
+        if (!writeListenSetting(path, setting)) {
             std::fprintf(stderr, "pvai: cannot write %s\n", path.c_str());
             return 1;
         }
     }
+    if (!write && announceOnly) {
+        std::printf("%s\n", announceText(setting.announce));
+        return 0;
+    }
+    if (!write && setting.spec.empty()) {
+        std::printf("direct access is off\n%s\n", announceText(setting.announce));
+        return 0;
+    }
+    if (!write) {
+        std::printf("direct access on %s\nfingerprint %s\n%s\n", setting.spec.c_str(), serverIdentity().fingerprint.c_str(),
+                    announceText(setting.announce));
+        return 0;
+    }
     bool ok = false;
-    const int status = adminRequest({{"type", "listen"}}, args[0] != "off", [&](const json &answer) {
+    const int status = adminRequest({{"type", "listen"}}, startDaemon, [&](const json &answer) {
         ok = answer.value("ok", false);
         const std::string spec = answer.value("spec", "");
-        if (spec.empty())
-            std::printf("direct access is off\n");
+        const bool announce = answer.value("announce", true);
+        if (announceOnly)
+            std::printf("%s\n", announceText(announce));
+        else if (spec.empty())
+            std::printf("direct access is off\n%s\n", announceText(announce));
         else if (ok)
-            std::printf("direct access on %s\nfingerprint %s\n", spec.c_str(), answer.value("fingerprint", "").c_str());
+            std::printf("direct access on %s\nfingerprint %s\n%s\n", spec.c_str(), answer.value("fingerprint", "").c_str(),
+                        announceText(announce));
         else if (const std::string why = answer.value("error", ""); !why.empty())
             std::fprintf(stderr, "pvai: the daemon cannot listen on %s: %s (see %s/daemon.log)\n", spec.c_str(), why.c_str(),
                          runtimeDir().c_str());
@@ -780,7 +815,7 @@ int runListen(const std::vector<std::string> &args)
         std::printf("saved; the daemon picks it up when it starts\n");
         return 0;
     }
-    return status == 0 && ok ? 0 : 1;
+    return status == 0 && (ok || announceOnly) ? 0 : 1;
 }
 
 // A QR code for a terminal: two modules per character, dark on light
@@ -1390,8 +1425,10 @@ int main(int argc, char **argv)
             }
             return runWrapper(options);
         }
-        if (verb == "listen" && args.size() <= 2)
-            return runListen({args.begin() + 1, args.end()});
+        if (verb == "listen" && args.size() <= 3)
+            return runListen({args.begin() + 1, args.end()}, false);
+        if (verb == "announce" && args.size() <= 2)
+            return runListen({args.begin() + 1, args.end()}, true);
         if (verb == "pair")
             return runPair({args.begin() + 1, args.end()});
         if (verb == "devices")

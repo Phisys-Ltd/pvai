@@ -184,5 +184,60 @@ int main(int argc, char **argv)
     check(h.value("type", "") == "fetch" && got == "uploaded", "the session's inbox: " + h.dump());
     check(reason(fetch(req("wmen", realHome + "/.cache/pvai/inbox/wf/up.txt"))) == "not-allowed", "another session's inbox");
 
+    // ---- Conn takes lines by an offset: many in one batch, a partial one kept, raw bytes after.
+    {
+        int pair[2];
+        check(::socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0, "socketpair");
+        Conn conn(pair[0]);
+        std::string batch;
+        for (int i = 0; i < 20000; ++i)
+            batch += "{\"n\":" + std::to_string(i) + "}\n \t\n";
+        batch += "{\"n\":-1}\nrest";
+        std::thread writer([&] { writeAll(pair[1], batch); });
+        std::vector<json> messages;
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (messages.size() < 20001 && std::chrono::steady_clock::now() < until) {
+            pollfd p{pair[0], POLLIN, 0};
+            ::poll(&p, 1, 100);
+            conn.readMessages(messages);
+        }
+        writer.join();
+        check(messages.size() == 20001 && messages[19999].value("n", -9) == 19999 && messages[20000].value("n", 0) == -1,
+              "20001 lines in order: " + std::to_string(messages.size()));
+        check(conn.takeBuffered() == "rest", "the partial line stays buffered");
+        ::close(pair[1]);
+    }
+
+    // ---- At most four transfers at once for one device (here: the local side).
+    {
+        writeFile(proj + "/chunky.bin", std::string(8 * 1024 * 1024, 'c')); // more than the sockets take: stays open
+        std::vector<std::unique_ptr<LineClient>> held;
+        for (int i = 0; i < 4; ++i) {
+            held.push_back(std::make_unique<LineClient>());
+            held.back()->send(hello());
+            held.back()->send(req("wf", proj + "/chunky.bin", "h" + std::to_string(i)));
+            check(held.back()->next("fetch").value("size", 0ull) == 8ull * 1024 * 1024, "transfer " + std::to_string(i) + " is running");
+        }
+        const json fifth = fetch(req("wf", proj + "/chunky.bin", "h5"));
+        check(reason(fifth) == "busy" && fifth.value("ref", "") == "h5" && fifth.value("session", "") == "wf", "a fifth transfer is busy: " + fifth.dump());
+        held.clear();
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        std::string again;
+        h = fetch(req("wf", proj + "/chunky.bin"), &again);
+        check(h.value("type", "") == "fetch" && again.size() == 8u * 1024 * 1024, "and the slots are free again: " + h.dump());
+    }
+
+    // ---- A peer that only sends garbage is cut off after 32 answers.
+    {
+        LineClient c;
+        for (int i = 0; i < 40; ++i)
+            c.send(json::array({i}));
+        int errors = 0;
+        for (json m = c.next(1000); m.is_object() && !m.empty(); m = c.next(1000))
+            if (m.value("code", "") == "bad-message")
+                ++errors;
+        check(errors == 32 && c.atEnd(), "32 bad-message answers, then the connection closes: " + std::to_string(errors));
+    }
+
     return finish();
 }

@@ -50,6 +50,7 @@ add_library(pvai_core STATIC
     src/tls.cpp
     src/transcript.cpp
     src/text.cpp
+    src/files.cpp
     third_party/qrcodegen/qrcodegen.cpp
 )
 target_include_directories(pvai_core PUBLIC src PRIVATE third_party/qrcodegen)
@@ -108,7 +109,7 @@ endif()
 #   cmake -B build-fuzz -DCMAKE_CXX_COMPILER=clang++ -DPVAI_FUZZ=ON && cmake --build build-fuzz --target fuzz-pair
 option(PVAI_FUZZ "build the libFuzzer targets" OFF)
 if(PVAI_FUZZ)
-    add_executable(fuzz-pair tests/fuzz_pair.cpp src/common.cpp src/pairing.cpp src/text.cpp ${CMAKE_CURRENT_BINARY_DIR}/version.cpp)
+    add_executable(fuzz-pair tests/fuzz_pair.cpp src/common.cpp src/pairing.cpp src/text.cpp src/files.cpp ${CMAKE_CURRENT_BINARY_DIR}/version.cpp)
     target_include_directories(fuzz-pair PRIVATE src)
     target_compile_options(fuzz-pair PRIVATE -fsanitize=fuzzer,address,undefined -g)
     target_link_options(fuzz-pair PRIVATE -fsanitize=fuzzer,address,undefined)
