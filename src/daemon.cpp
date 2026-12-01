@@ -125,19 +125,29 @@ bool protectedPath(const std::string &real)
 }
 
 // A prompt is typed inside a bracketed paste: an ESC (or any control byte) in
-// it could end the paste and type the rest as keys. Refused for every peer:
-// C0 controls except \n and \t, DEL, and C1 (U+0080..U+009F, UTF-8 C2 80..9F).
-bool badPromptText(const std::string &text)
+// it could end the paste and type the rest as keys. So every prompt is
+// cleaned first: CRLF and a lone CR become a newline; other C0 controls
+// (except \n and \t), DEL and C1 controls (UTF-8 C2 80..9F) are dropped.
+std::string sanitizePrompt(const std::string &text)
 {
+    std::string out;
+    out.reserve(text.size());
     for (std::size_t i = 0; i < text.size(); ++i) {
         const unsigned char c = static_cast<unsigned char>(text[i]);
-        if ((c < 0x20 && c != '\n' && c != '\t') || c == 0x7f)
-            return true;
-        if (c == 0xC2 && i + 1 < text.size() && static_cast<unsigned char>(text[i + 1]) >= 0x80
-            && static_cast<unsigned char>(text[i + 1]) <= 0x9F)
-            return true;
+        if (c == '\r') {
+            out += '\n';
+            if (i + 1 < text.size() && text[i + 1] == '\n')
+                ++i;
+        } else if ((c < 0x20 && c != '\n' && c != '\t') || c == 0x7f) {
+            continue;
+        } else if (c == 0xC2 && i + 1 < text.size() && static_cast<unsigned char>(text[i + 1]) >= 0x80
+                   && static_cast<unsigned char>(text[i + 1]) <= 0x9F) {
+            ++i;
+        } else {
+            out += static_cast<char>(c);
+        }
     }
-    return false;
+    return out;
 }
 
 bool nameChar(char c)
@@ -2039,13 +2049,10 @@ private:
     {
         const json ref = message.value("ref", json());
         const std::string id = message.value("session", "");
-        const std::string rawText = message.value("text", "");
-        const std::string text = trim(rawText);
+        const std::string text = trim(sanitizePrompt(message.value("text", "")));
         Session *session = this->session(id);
         if (!session)
             return reject(peer, ref, id, "unknown-session");
-        if (badPromptText(rawText))
-            return reject(peer, ref, id, "bad-text");
         // Files the app uploaded for this session, and only those.
         std::vector<std::string> files;
         if (message.contains("files") && !message["files"].is_null()) {

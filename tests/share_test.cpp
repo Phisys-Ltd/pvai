@@ -539,10 +539,11 @@ int main(int argc, char **argv)
     guestA.send({{"type", "prompt"}, {"ref", 5}, {"session", "wa"}, {"text", "! rm -rf x"}});
     check(reasonOf(guestA.next("rejected")) == "guest-denied", "a shell command from a guest: guest-denied");
     // The prompt is typed in a bracketed paste: an ESC would end it and type the rest as keys.
+    // It is cleaned instead of refused: no ESC or CR reaches the paste, and "/exit" is only a line of text.
     guestA.send({{"type", "prompt"}, {"ref", 50}, {"session", "wa"}, {"text", std::string("hi\x1b[201~\r/exit\r")}});
-    check(reasonOf(guestA.next("rejected")) == "bad-text", "a prompt with ESC and CR from a guest: bad-text");
-    guestA.send({{"type", "prompt"}, {"ref", 51}, {"session", "wa"}, {"text", std::string("a\xc2\x9b" "b")}});
-    check(reasonOf(guestA.next("rejected")) == "bad-text", "a prompt with a C1 control: bad-text");
+    check(!guestA.next("accepted").empty(), "a prompt with ESC and CR from a guest is accepted (cleaned)");
+    guestA.send({{"type", "prompt"}, {"ref", 51}, {"session", "wa"}, {"text", std::string("\x1b\x01\r/exit")}});
+    check(reasonOf(guestA.next("rejected")) == "guest-denied", "a prompt that starts with / once cleaned is still a command: guest-denied");
     {
         int refused = 0;
         std::string wrong;
@@ -570,6 +571,14 @@ int main(int argc, char **argv)
     hook("wa", {{"hook_event_name", "UserPromptSubmit"}, {"session_id", "c-wa"}, {"prompt", "Wie spaet ist es?"}});
     hook("wa", {{"hook_event_name", "Stop"}, {"session_id", "c-wa"}, {"last_assistant_message", "Done in wa.\n\xF0\x9F\x94\x8A Fertig in a."}});
     check(!guestA.next("say").empty(), "the guest gets its session's say");
+    {
+        // The cleaned prompt, queued behind the first turn, is typed now.
+        const json cleaned = wrapperA->next("type", {}, 3000);
+        check(cleaned.value("text", "") == "hi[201~\n/exit", "typed without ESC and CR, /exit on a new line: " + cleaned.dump());
+        hook("wa", {{"hook_event_name", "UserPromptSubmit"}, {"session_id", "c-wa"}, {"prompt", cleaned.value("text", "")}});
+        hook("wa", {{"hook_event_name", "Stop"}, {"session_id", "c-wa"}, {"last_assistant_message", "ok"}});
+        guestA.drain();
+    }
     guestA.send({{"type", "interrupt"}, {"ref", 6}, {"session", "wa"}});
     check(!guestA.next("interrupting").empty(), "interrupt its session");
 
