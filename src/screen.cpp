@@ -1064,8 +1064,14 @@ std::string screenMode(const Screen &screen)
         {"auto mode on", "auto"},
         {"bypass permissions on", "bypassPermissions"},
     };
+    // Only the footer: the rows under the prompt box's bottom rule (the
+    // conversation above may well say "plan mode on").
+    std::string box;
+    int bottom = -1;
+    if (!promptBox(screen, box, nullptr, nullptr, &bottom))
+        return "";
     int seen = 0;
-    for (int r = screen.rows() - 1; r >= 0 && seen < 6; --r) {
+    for (int r = screen.rows() - 1; r > bottom && seen < 6; --r) {
         std::string row = screen.row(r);
         if (trim(row, " ").empty())
             continue;
@@ -1076,8 +1082,7 @@ std::string screenMode(const Screen &screen)
             if (row.find(mark) != std::string::npos)
                 return mode;
     }
-    std::string box;
-    return promptBox(screen, box) ? "default" : "";
+    return "default";
 }
 
 std::string screenSnapshot(const Screen &screen)
