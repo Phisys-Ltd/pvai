@@ -350,7 +350,7 @@ void ClaudeSession::submit(const Prompt &original)
     const bool pasteChecked = verify_ && !verify && typedUnchecked_;
     sendUnchecked_ = false;
     {
-        std::string shown = prompt.text.substr(0, 40);
+        std::string shown = cut(prompt.text, 40);
         std::replace(shown.begin(), shown.end(), '\n', ' ');
         host_.log(id_ + ": types " + shown + (verify ? " (verify)" : " (unchecked)"));
     }
@@ -393,7 +393,7 @@ std::string ClaudeSession::answer(const std::string &choice)
 {
     if (state_ != "waiting" || dialog_.empty())
         return "no-dialog";
-    host_.log(id_ + ": answer " + choice.substr(0, 40));
+    host_.log(id_ + ": answer " + cut(choice, 40));
     if (dialog_ == "question" && dialogInfo_.is_object() && dialogInfo_.contains("questions")
         && (choice.rfind("option:", 0) == 0 || choice.rfind("text:", 0) == 0 || choice == "next"))
         return answerQuestion(choice);
@@ -406,8 +406,22 @@ std::string ClaudeSession::answer(const std::string &choice)
         };
         const std::string key = choice.substr(4);
         const auto it = keys.find(key);
-        if (it == keys.end() && !(key.size() == 1 && ((key[0] >= '0' && key[0] <= '9') || (key[0] >= 'a' && key[0] <= 'z'))))
+        const bool number = key.size() == 2 && std::isdigit(static_cast<unsigned char>(key[0])) && std::isdigit(static_cast<unsigned char>(key[1]));
+        if (it == keys.end() && !number && !(key.size() == 1 && ((key[0] >= '0' && key[0] <= '9') || (key[0] >= 'a' && key[0] <= 'z'))))
             return "bad-choice";
+        if (number) {
+            // An option 10 and up: a digit would select option 1 at once, so
+            // the cursor is moved there with the arrow keys and Return pressed.
+            const auto moves = dialog_ == "screen" && canPace_ ? screenMoveTo(str(dialogInfo_, "text"), key) : std::nullopt;
+            if (!moves)
+                return "bad-choice";
+            json sequence = json::array();
+            for (const auto &move : *moves)
+                sequence.push_back(move == "down" ? "\x1b[B" : move == "up" ? "\x1b[A" : "\r");
+            wrapper_.send({{"type", "paced"}, {"gapMs", 60}, {"keys", sequence}});
+            retryIfBlocked();
+            return {};
+        }
         wrapper_.send({{"type", "keys"}, {"data", it != keys.end() ? it->second : key}});
         retryIfBlocked();
         return {};
@@ -796,11 +810,12 @@ void ClaudeSession::onHook(const json &event)
 
     const bool trust = dialog_ == "trust"; // answered in the terminal: the next hook says so
     const bool screenDialog = dialog_ == "screen"; // a dialog before the start (add-dir) read off the screen
-    if (name != "Notification" && name != "PermissionRequest")
+    if (name == "UserPromptSubmit" || name == "Stop" || name == "SessionStart") // only these end a dialog
         dialog_.clear();
-    if (name == "UserPromptSubmit" || name == "Stop" || name == "SessionStart" || name == "PreToolUse" || name == "PostToolUse")
+    if (name == "UserPromptSubmit" || name == "Stop" || name == "SessionStart")
         held_ = false; // Claude Code works again: a queue held back after refused Returns may go on
     std::optional<Prompt> confirmed; // the prompt this hook confirms, when the daemon typed it
+    const bool refused = blocked_; // a check said no to a typed prompt, and the retry is pending
     if (name == "UserPromptSubmit" || name == "Stop" || name == "SessionStart") {
         blocked_ = false; // the prompt is Claude's again
         blockedByReturn_ = false;
@@ -815,7 +830,7 @@ void ClaudeSession::onHook(const json &event)
                 lost(*inFlight_, "Claude Code ran a command instead");
                 inFlight_.reset();
             }
-            if (!inFlight_)
+            if (!inFlight_ && refused) // else a prompt typed in the terminal is not ours
                 dropQueued(str(event, "prompt"));
             confirmed = inFlight_;
             if (!confirmed)
@@ -1268,7 +1283,7 @@ void ClaudeSession::onTyped(bool ok, const std::string &screen, const std::strin
         // box never showed the paste): not typed again by itself, the owner
         // looks at the screen.
         host_.log(id_ + ": typed anyway, the box did not show the paste");
-        const std::string text = inFlight_->text.substr(0, 40);
+        const std::string text = cut(inFlight_->text, 40);
         notDelivered(screen, false);
         attention("stuck", text);
         return;
@@ -1282,7 +1297,7 @@ void ClaudeSession::onTyped(bool ok, const std::string &screen, const std::strin
         // times in 3 minutes.
         if (++inFlight_->typedFailures >= kTypedTries) {
             host_.log(id_ + ": typed check failed " + std::to_string(kTypedTries) + " times, waits for the owner");
-            const std::string text = inFlight_->text.substr(0, 40);
+            const std::string text = cut(inFlight_->text, 40);
             inFlight_->typedFailures = 0;
             notDelivered(screen, false);
             attention("stuck", text);
@@ -1329,7 +1344,7 @@ void ClaudeSession::onSnapshot(const std::string &screen)
 
 // A prompt Claude Code took after the check had said no (a screen read
 // between two frames): UserPromptSubmit names it, and it leaves the queue
-// instead of going in a second time.
+// instead of going in a second time. Called only while such a refusal stands.
 void ClaudeSession::dropQueued(const std::string &text)
 {
     std::string sent = trim(stripPasteFrame(text), " \t\r\n");
@@ -1552,7 +1567,7 @@ void ClaudeSession::onSubmitted(bool ok, const std::string &why, const std::stri
     if (ok || !submitCheck_)
         return;
     if (slashPending_) {
-        host_.log(id_ + ": " + slashText_.substr(0, 40) + " stayed in the prompt box, cleared" + boxAndFooter(screen));
+        host_.log(id_ + ": " + cut(slashText_, 40) + " stayed in the prompt box, cleared" + boxAndFooter(screen));
         slashPending_ = false;
         if (slashModel_)
             modelDone("failed", "did not run");
@@ -1563,14 +1578,14 @@ void ClaudeSession::onSubmitted(bool ok, const std::string &why, const std::stri
             turnOver();
             deliver();
         }
-        attention("stuck", slashText_.substr(0, 40));
+        attention("stuck", cut(slashText_, 40));
         changed();
         return;
     }
     if (!inFlight_ || state_ != "busy")
         return;
     const std::string text = inFlight_->text;
-    std::string shown = text.substr(0, 40);
+    std::string shown = cut(text, 40);
     std::replace(shown.begin(), shown.end(), '\n', ' ');
     // Never typed again by itself: Claude Code may have taken it after all
     // (a compaction it started first), and a second copy would be a second
@@ -1593,12 +1608,12 @@ void ClaudeSession::onSubmitted(bool ok, const std::string &why, const std::stri
         turnOver();
         lost(prompt, "the Return did not take twice");
         dropStuck("", false);
-        attention("stuck", text.substr(0, 40));
+        attention("stuck", cut(text, 40));
         return;
     }
     returnFailed_ = true;
     notDelivered("Claude Code did not take the Return for:\n" + shown, false, false, reason);
-    attention("stuck", text.substr(0, 40));
+    attention("stuck", cut(text, 40));
 }
 
 void ClaudeSession::tick(Clock::time_point now)
@@ -1637,7 +1652,7 @@ void ClaudeSession::tick(Clock::time_point now)
         // dropped (the app would offer a resend and it would arrive twice),
         // not typed again: it counts as delivered, the owner is told.
         if (inFlight_ && queuedInClaude_ && state_ == "idle") {
-            const std::string text = inFlight_->text.substr(0, 40);
+            const std::string text = cut(inFlight_->text, 40);
             host_.log(id_ + ": the prompt is still in Claude Code's own queue, counted as delivered");
             delivered();
             attention("stuck", "In Claude Code's queue: " + text);
@@ -1657,7 +1672,7 @@ void ClaudeSession::tick(Clock::time_point now)
     if (modeDeadline_ && now >= *modeDeadline_)
         modeDone("failed", "no change on the screen");
     if (slashAbandoned(now)) {
-        host_.log(id_ + ": " + slashText_.substr(0, 40) + " wrote no output and the screen shows no work: taken as done");
+        host_.log(id_ + ": " + cut(slashText_, 40) + " wrote no output and the screen shows no work: taken as done");
         slashPending_ = false;
         state_ = "idle";
         turnOver();
@@ -1670,7 +1685,7 @@ void ClaudeSession::tick(Clock::time_point now)
         modelAt_.reset();
         if (slashPending_ && (slashModel_ || slashEffort_)) {
             slashPending_ = false;
-            host_.log(id_ + ": " + slashText_.substr(0, 40) + " output: no answer");
+            host_.log(id_ + ": " + cut(slashText_, 40) + " output: no answer");
             if (slashModel_)
                 modelDone("failed", "no answer");
             if (slashEffort_)
@@ -1933,7 +1948,9 @@ void ClaudeSession::drain()
 
 void ClaudeSession::pollTranscript()
 {
-    auto fresh = tail_.poll();
+    // The new entries go out first: what follows (a delivery, a slash
+    // command's bookkeeping) may read the transcript again and send newer ones.
+    sendEntries(tail_.poll());
     if (usage_.is_object() && member(usage_, "cache") != tail_.cache()) {
         usage_["cache"] = tail_.cache();
         usageChanged();
@@ -2028,7 +2045,6 @@ void ClaudeSession::pollTranscript()
             screenFrom_ = "idle";
         }
     }
-    sendEntries(std::move(fresh));
     checkClaudeQueue();
 }
 
@@ -2137,8 +2153,9 @@ void ClaudeSession::scanSubagents(Clock::time_point)
         subagents_[id] = {mtime, entry, base};
     }
     // Agents whose files are gone (and finished ones of a vanished folder)
-    // are dropped; a running one that vanished ends.
-    if (!ec) {
+    // are dropped; a running one that vanished ends. (A folder that is gone
+    // leaves nothing behind either.)
+    if (!ec || ec == std::errc::no_such_file_or_directory) {
         for (auto it = subagents_.begin(); it != subagents_.end();) {
             if (seen.count(it->first)) {
                 ++it;

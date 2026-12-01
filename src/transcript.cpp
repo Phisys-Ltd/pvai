@@ -334,6 +334,12 @@ void TranscriptTail::follow(const std::string &path)
 {
     path_ = path;
     offset_ = 0;
+    dev_ = 0;
+    ino_ = 0;
+    if (struct stat st; !path_.empty() && ::stat(path_.c_str(), &st) == 0) {
+        dev_ = st.st_dev;
+        ino_ = st.st_ino;
+    }
     first_ = true;
     partial_.clear();
     recent_.clear();
@@ -345,6 +351,7 @@ void TranscriptTail::follow(const std::string &path)
 void TranscriptTail::resetState()
 {
     toolNames_.clear();
+    toolOrder_.clear();
     localOutputs_ = shellOutputs_ = wakeTurns_ = compactions_ = 0;
     lastLocalOutput_.clear();
     wakePending_ = false;
@@ -370,7 +377,11 @@ std::vector<json> TranscriptTail::poll()
     struct stat st;
     if (::stat(path_.c_str(), &st) != 0)
         return out;
-    if (st.st_size < offset_) // rewritten: start over
+    if (ino_ == 0) { // not seen at follow(): this is the file
+        dev_ = st.st_dev;
+        ino_ = st.st_ino;
+    }
+    if (st.st_size < offset_ || st.st_ino != ino_ || st.st_dev != dev_) // rewritten or replaced: start over
         follow(std::string(path_));
     if (st.st_size == offset_)
         return out;
@@ -682,9 +693,13 @@ void TranscriptTail::take(const json &line, std::vector<json> &out)
                 emit({{"kind", "text"}, {"text", cut(text, kMaxText)}});
         } else if (type == "assistant" && kind == "tool_use") {
             const std::string name = str(block, "name");
-            toolNames_[str(block, "id")] = name;
-            if (toolNames_.size() > 2000)
-                toolNames_.erase(toolNames_.begin());
+            const std::string toolId = str(block, "id");
+            if (toolNames_.insert_or_assign(toolId, name).second)
+                toolOrder_.push_back(toolId);
+            while (toolNames_.size() > 2000 && !toolOrder_.empty()) { // the oldest goes first
+                toolNames_.erase(toolOrder_.front());
+                toolOrder_.pop_front();
+            }
             const json input = member(block, "input");
             json entry = {{"kind", "tool"}, {"tool", name}, {"text", toolSummary(input)}};
             // The file whose content the result shows.

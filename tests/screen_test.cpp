@@ -61,7 +61,7 @@ int main()
 
     // The permission mode in the footer under the prompt box.
     check(pvai::screenMode(screen) == "default", "no mode in the footer: default");
-    feed(screen, "\r\x1b[K  \xE2\x8F\xB8 plan mode on (shift+tab to cycle)");
+    feed(screen, "\x1b[2B\r\x1b[K  \xE2\x8F\xB8 plan mode on (shift+tab to cycle)");
     check(pvai::screenMode(screen) == "plan", "plan mode on: " + pvai::screenMode(screen));
     feed(screen, "\r\x1b[K  \xE2\x8F\xB5\xE2\x8F\xB5 accept edits on (shift+tab to cycle)");
     check(pvai::screenMode(screen) == "acceptEdits", "accept edits on");
@@ -420,6 +420,45 @@ int main()
         check(pvai::addDirAction(s, dir) == pvai::AddDirAction::Enter, "arrow on Yes: Enter");
         feed(s, "\x1b[2J\x1b[H\xE2\x9D\xAF ");
         check(pvai::addDirAction(s, dir) == pvai::AddDirAction::Gone, "dialog gone");
+    }
+    {
+        // A side-bordered dialog: its blank padded rows ("│   │") are no rules
+        // and do not cut the title off.
+        pvai::Screen s(12, 50);
+        feed(s, "\x1b[2J\x1b[H\xE2\x95\xAD\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x95\xAE\r\n"
+                  "\xE2\x94\x82 Pick one        \xE2\x94\x82\r\n"
+                  "\xE2\x94\x82                 \xE2\x94\x82\r\n"
+                  "\xE2\x94\x82 \xE2\x9D\xAF 1. Yes      \xE2\x94\x82\r\n"
+                  "\xE2\x94\x82   2. No       \xE2\x94\x82\r\n"
+                  "\xE2\x94\x82                 \xE2\x94\x82\r\n"
+                  "\xE2\x94\x82 Enter to confirm\xE2\x94\x82\r\n"
+                  "\xE2\x95\xB0\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x95\xAF");
+        const std::string d = pvai::screenDialog(s);
+        check(d.find("Pick one") != std::string::npos, "the title survives the padded rows: [" + d + "]");
+        check(d.find("2. No") != std::string::npos, "and the options: [" + d + "]");
+    }
+    {
+        // Two-digit option numbers.
+        const auto options = pvai::screenOptions("Pick\n  9. Nine\n\xE2\x9D\xAF 10. Ten\n  11. Eleven");
+        check(options.size() == 3 && options[1].id == "10" && options[1].label == "Ten" && options[2].id == "11",
+              "ids of two digits: " + std::to_string(options.size()));
+        check(pvai::screenOptions("A\n  123. no\n  1.x").empty(), "three digits or no space is no option");
+    }
+    {
+        pvai::Screen s(12, 60);
+        const std::string r6 = "\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80";
+        feed(s, "\x1b[2J\x1b[HThe plan mode on switch does it\r\n" + r6 + "\r\n\xE2\x9D\xAF \r\n" + r6 + "\r\n  ? for shortcuts");
+        check(pvai::screenMode(s) == "default", "conversation text above the box sets no mode: " + pvai::screenMode(s));
+    }
+    {
+        const std::string text = "Pick\n  9. Nine\n\xE2\x9D\xAF 10. Ten\n  11. Eleven\n  12. Twelve";
+        const auto down = pvai::screenMoveTo(text, "12");
+        check(down && *down == std::vector<std::string>({"down", "down", "enter"}), "two rows down, then Return");
+        const auto up = pvai::screenMoveTo(text, "9");
+        check(up && *up == std::vector<std::string>({"up", "enter"}), "one row up");
+        const auto here = pvai::screenMoveTo(text, "10");
+        check(here && *here == std::vector<std::string>({"enter"}), "on it already: Return");
+        check(!pvai::screenMoveTo(text, "13") && !pvai::screenMoveTo("A\n  1. x\n  2. y", "2"), "no option or no cursor: nothing");
     }
     return pvai::test::finish();
 }

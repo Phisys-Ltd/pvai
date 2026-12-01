@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <cstring>
 #include <array>
 
@@ -147,21 +148,42 @@ char32_t decode(const std::string &s)
     return cp;
 }
 
+// A box-drawing character that runs horizontally: "─", "━", "┄"-"┋", "╌"-"╏"
+// is excluded below because ╎ ╏ are vertical, "═", and the block rules "▔" "▁".
+bool horizontalRuleChar(char32_t cp)
+{
+    return cp == 0x2500 || cp == 0x2501 || (cp >= 0x2504 && cp <= 0x2505) || (cp >= 0x2508 && cp <= 0x2509)
+        || cp == 0x254c || cp == 0x254d || cp == 0x2550 || cp == 0x2594 || cp == 0x2581;
+}
+
+bool verticalBarChar(char32_t cp)
+{
+    return cp == 0x2502 || cp == 0x2503 || cp == 0x2506 || cp == 0x2507 || cp == 0x250a || cp == 0x250b || cp == 0x254e
+        || cp == 0x254f || cp == 0x2551;
+}
+
 // A row that is only a rule or a box edge: "────", "▔▔▔▔", "╭───╮", "╰───╯".
+// It needs at least one horizontal stroke and no vertical bar: the blank
+// padded rows of a side-bordered dialog ("│      │") are not rules.
 bool isRule(const std::string &row)
 {
     const std::string t = trim(row, " ");
     if (t.empty())
         return false;
+    bool horizontal = false;
     for (std::size_t i = 0; i < t.size();) {
         const unsigned char b = static_cast<unsigned char>(t[i]);
         const std::size_t n = b < 0x80 ? 1 : b < 0xe0 ? 2 : b < 0xf0 ? 3 : 4;
         const char32_t cp = decode(t.substr(i, n));
-        if (!(cp >= 0x2500 && cp <= 0x259f) && cp != ' ' && cp != '-' && cp != '=')
+        if (verticalBarChar(cp))
+            return false;
+        if (horizontalRuleChar(cp))
+            horizontal = true;
+        else if (!(cp >= 0x2500 && cp <= 0x259f) && cp != ' ' && cp != '-' && cp != '=')
             return false;
         i += n;
     }
-    return true;
+    return horizontal;
 }
 
 // Leading and trailing box edges ("│ text │") off a row; its indent stays.
@@ -601,7 +623,8 @@ bool footerRow(const std::string &row)
 }
 
 // One row of a numbered list as Claude Code's select draws it: "1. Yes", the
-// focused one behind a "❯". `id` is the digit (one key), `label` the rest.
+// focused one behind a "❯". `id` is the number (one or two digits, each a key
+// of its own), `label` the rest.
 bool numberedRow(const std::string &row, std::string *id = nullptr, std::string *label = nullptr)
 {
     std::string t = trim(row, " ");
@@ -611,12 +634,15 @@ bool numberedRow(const std::string &row, std::string *id = nullptr, std::string 
             break;
         }
     }
-    if (t.size() < 4 || !std::isdigit(static_cast<unsigned char>(t[0])) || t[1] != '.' || t[2] != ' ')
+    std::size_t digits = 0;
+    while (digits < t.size() && digits < 3 && std::isdigit(static_cast<unsigned char>(t[digits])))
+        ++digits;
+    if (digits == 0 || digits > 2 || t.size() < digits + 3 || t[digits] != '.' || t[digits + 1] != ' ')
         return false;
     if (id)
-        *id = t.substr(0, 1);
+        *id = t.substr(0, digits);
     if (label)
-        *label = trim(t.substr(3), " ");
+        *label = trim(t.substr(digits + 2), " ");
     return true;
 }
 
@@ -743,6 +769,34 @@ std::vector<ScreenOption> screenOptions(const std::string &text)
         }
     }
     return out;
+}
+
+std::optional<std::vector<std::string>> screenMoveTo(const std::string &text, const std::string &id)
+{
+    std::vector<std::string> ids;
+    int cursor = -1, target = -1;
+    std::size_t from = 0;
+    while (from < text.size()) {
+        std::size_t end = text.find('\n', from);
+        if (end == std::string::npos)
+            end = text.size();
+        const std::string row = text.substr(from, end - from);
+        from = end + 1;
+        std::string rowId;
+        if (!numberedRow(row, &rowId))
+            continue;
+        const std::string t = trim(row, " ");
+        if (t.compare(0, 3, "\xE2\x9D\xAF") == 0 || t[0] == '>')
+            cursor = static_cast<int>(ids.size());
+        if (rowId == id)
+            target = static_cast<int>(ids.size());
+        ids.push_back(rowId);
+    }
+    if (cursor < 0 || target < 0)
+        return std::nullopt;
+    std::vector<std::string> keys(static_cast<std::size_t>(std::abs(target - cursor)), target > cursor ? "down" : "up");
+    keys.push_back("enter");
+    return keys;
 }
 
 std::vector<std::pair<std::string, std::string>> surveyOptions(const std::string &text)
@@ -1039,8 +1093,14 @@ std::string screenMode(const Screen &screen)
         {"auto mode on", "auto"},
         {"bypass permissions on", "bypassPermissions"},
     };
+    // Only the footer: the rows under the prompt box's bottom rule (the
+    // conversation above may well say "plan mode on").
+    std::string box;
+    int bottom = -1;
+    if (!promptBox(screen, box, nullptr, nullptr, &bottom))
+        return "";
     int seen = 0;
-    for (int r = screen.rows() - 1; r >= 0 && seen < 6; --r) {
+    for (int r = screen.rows() - 1; r > bottom && seen < 6; --r) {
         std::string row = screen.row(r);
         if (trim(row, " ").empty())
             continue;
@@ -1051,8 +1111,7 @@ std::string screenMode(const Screen &screen)
             if (row.find(mark) != std::string::npos)
                 return mode;
     }
-    std::string box;
-    return promptBox(screen, box) ? "default" : "";
+    return "default";
 }
 
 std::string screenSnapshot(const Screen &screen)

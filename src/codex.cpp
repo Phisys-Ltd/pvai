@@ -148,19 +148,23 @@ bool CodexLink::read(std::vector<json> &messages)
     if (fd_ < 0)
         return false;
     char buffer[65536];
+    bool eof = false; // reported after the frames already buffered are parsed
     for (;;) {
         const ssize_t n = ::read(fd_, buffer, sizeof buffer);
         if (n > 0) {
             in_.append(buffer, static_cast<std::size_t>(n));
             continue;
         }
-        if (n == 0)
-            return false;
+        if (n == 0) {
+            eof = true;
+            break;
+        }
         if (errno == EINTR)
             continue;
         if (errno == EAGAIN || errno == EWOULDBLOCK)
             break;
-        return false;
+        eof = true;
+        break;
     }
     for (;;) {
         if (in_.size() < 2)
@@ -209,7 +213,7 @@ bool CodexLink::read(std::vector<json> &messages)
         if (!message.is_discarded())
             messages.push_back(std::move(message));
     }
-    return true;
+    return !eof;
 }
 
 bool CodexLink::flush()
