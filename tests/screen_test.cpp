@@ -450,5 +450,15 @@ int main()
         feed(s, "\x1b[2J\x1b[HThe plan mode on switch does it\r\n" + r6 + "\r\n\xE2\x9D\xAF \r\n" + r6 + "\r\n  ? for shortcuts");
         check(pvai::screenMode(s) == "default", "conversation text above the box sets no mode: " + pvai::screenMode(s));
     }
+    {
+        const std::string text = "Pick\n  9. Nine\n\xE2\x9D\xAF 10. Ten\n  11. Eleven\n  12. Twelve";
+        const auto down = pvai::screenMoveTo(text, "12");
+        check(down && *down == std::vector<std::string>({"down", "down", "enter"}), "two rows down, then Return");
+        const auto up = pvai::screenMoveTo(text, "9");
+        check(up && *up == std::vector<std::string>({"up", "enter"}), "one row up");
+        const auto here = pvai::screenMoveTo(text, "10");
+        check(here && *here == std::vector<std::string>({"enter"}), "on it already: Return");
+        check(!pvai::screenMoveTo(text, "13") && !pvai::screenMoveTo("A\n  1. x\n  2. y", "2"), "no option or no cursor: nothing");
+    }
     return pvai::test::finish();
 }

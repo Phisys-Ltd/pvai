@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <cstring>
 #include <array>
 
@@ -768,6 +769,34 @@ std::vector<ScreenOption> screenOptions(const std::string &text)
         }
     }
     return out;
+}
+
+std::optional<std::vector<std::string>> screenMoveTo(const std::string &text, const std::string &id)
+{
+    std::vector<std::string> ids;
+    int cursor = -1, target = -1;
+    std::size_t from = 0;
+    while (from < text.size()) {
+        std::size_t end = text.find('\n', from);
+        if (end == std::string::npos)
+            end = text.size();
+        const std::string row = text.substr(from, end - from);
+        from = end + 1;
+        std::string rowId;
+        if (!numberedRow(row, &rowId))
+            continue;
+        const std::string t = trim(row, " ");
+        if (t.compare(0, 3, "\xE2\x9D\xAF") == 0 || t[0] == '>')
+            cursor = static_cast<int>(ids.size());
+        if (rowId == id)
+            target = static_cast<int>(ids.size());
+        ids.push_back(rowId);
+    }
+    if (cursor < 0 || target < 0)
+        return std::nullopt;
+    std::vector<std::string> keys(static_cast<std::size_t>(std::abs(target - cursor)), target > cursor ? "down" : "up");
+    keys.push_back("enter");
+    return keys;
 }
 
 std::vector<std::pair<std::string, std::string>> surveyOptions(const std::string &text)

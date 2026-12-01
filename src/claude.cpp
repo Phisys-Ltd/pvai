@@ -409,8 +409,16 @@ std::string ClaudeSession::answer(const std::string &choice)
         const bool number = key.size() == 2 && std::isdigit(static_cast<unsigned char>(key[0])) && std::isdigit(static_cast<unsigned char>(key[1]));
         if (it == keys.end() && !number && !(key.size() == 1 && ((key[0] >= '0' && key[0] <= '9') || (key[0] >= 'a' && key[0] <= 'z'))))
             return "bad-choice";
-        if (number) { // an option 10 and up: its digits one key after the other
-            wrapper_.send({{"type", "paced"}, {"gapMs", 100}, {"keys", {key.substr(0, 1), key.substr(1, 1)}}});
+        if (number) {
+            // An option 10 and up: a digit would select option 1 at once, so
+            // the cursor is moved there with the arrow keys and Return pressed.
+            const auto moves = dialog_ == "screen" && canPace_ ? screenMoveTo(str(dialogInfo_, "text"), key) : std::nullopt;
+            if (!moves)
+                return "bad-choice";
+            json sequence = json::array();
+            for (const auto &move : *moves)
+                sequence.push_back(move == "down" ? "\x1b[B" : move == "up" ? "\x1b[A" : "\r");
+            wrapper_.send({{"type", "paced"}, {"gapMs", 60}, {"keys", sequence}});
             retryIfBlocked();
             return {};
         }

@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -86,6 +87,12 @@ struct ScreenOption {
     bool selected = false;
 };
 std::vector<ScreenOption> screenOptions(const std::string &text);
+
+// The keys that take the cursor of a numbered select (the row behind "❯")
+// to option `id` and press Return, from the dialog's text: "down" or "up"
+// once per row, then "enter". Nothing when the option or the cursor is not
+// in the text.
+std::optional<std::vector<std::string>> screenMoveTo(const std::string &text, const std::string &id);
 
 // Claude Code's prompt box: the lines between the last two rules on the
 // screen, the first starting with "❯", or with "!" in shell mode (`shell`
