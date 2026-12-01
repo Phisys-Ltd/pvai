@@ -33,6 +33,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <sstream>
 #include <string>
 #include <thread>
 
@@ -537,6 +538,12 @@ int main(int argc, char **argv)
     check(reasonOf(guestA.next("rejected")) == "guest-denied", "a slash command from a guest: guest-denied");
     guestA.send({{"type", "prompt"}, {"ref", 5}, {"session", "wa"}, {"text", "! rm -rf x"}});
     check(reasonOf(guestA.next("rejected")) == "guest-denied", "a shell command from a guest: guest-denied");
+    // The prompt is typed in a bracketed paste: an ESC would end it and type the rest as keys.
+    // It is cleaned instead of refused: no ESC or CR reaches the paste, and "/exit" is only a line of text.
+    guestA.send({{"type", "prompt"}, {"ref", 50}, {"session", "wa"}, {"text", std::string("hi\x1b[201~\r/exit\r")}});
+    check(!guestA.next("accepted").empty(), "a prompt with ESC and CR from a guest is accepted (cleaned)");
+    guestA.send({{"type", "prompt"}, {"ref", 51}, {"session", "wa"}, {"text", std::string("\x1b\x01\r/exit")}});
+    check(reasonOf(guestA.next("rejected")) == "guest-denied", "a prompt that starts with / once cleaned is still a command: guest-denied");
     {
         int refused = 0;
         std::string wrong;
@@ -564,6 +571,14 @@ int main(int argc, char **argv)
     hook("wa", {{"hook_event_name", "UserPromptSubmit"}, {"session_id", "c-wa"}, {"prompt", "Wie spaet ist es?"}});
     hook("wa", {{"hook_event_name", "Stop"}, {"session_id", "c-wa"}, {"last_assistant_message", "Done in wa.\n\xF0\x9F\x94\x8A Fertig in a."}});
     check(!guestA.next("say").empty(), "the guest gets its session's say");
+    {
+        // The cleaned prompt, queued behind the first turn, is typed now.
+        const json cleaned = wrapperA->next("type", {}, 3000);
+        check(cleaned.value("text", "") == "hi[201~\n/exit", "typed without ESC and CR, /exit on a new line: " + cleaned.dump());
+        hook("wa", {{"hook_event_name", "UserPromptSubmit"}, {"session_id", "c-wa"}, {"prompt", cleaned.value("text", "")}});
+        hook("wa", {{"hook_event_name", "Stop"}, {"session_id", "c-wa"}, {"last_assistant_message", "ok"}});
+        guestA.drain();
+    }
     guestA.send({{"type", "interrupt"}, {"ref", 6}, {"session", "wa"}});
     check(!guestA.next("interrupting").empty(), "interrupt its session");
 
@@ -919,6 +934,27 @@ int main(int argc, char **argv)
         check(list.find("Anna phone") != std::string::npos && list.find("Dora") != std::string::npos, "the list names the other guests too");
         check(deviceNamed("Anna phone")["guest"].value("state", "") == "active", "while Anna's, whose session came back, is still active");
     }
+#ifdef __linux__
+    // Every share is ended now: the daemon must sleep in poll, not spin on a grace deadline in the past.
+    {
+        auto cpuTicks = [&] {
+            std::ifstream stat("/proc/" + std::to_string(daemon.pid()) + "/stat");
+            std::string all;
+            std::getline(stat, all);
+            std::istringstream rest(all.substr(all.rfind(')') + 2));
+            std::string field;
+            long long total = 0;
+            for (int i = 3; rest >> field; ++i)
+                if (i == 14 || i == 15)
+                    total += std::atoll(field.c_str());
+            return total;
+        };
+        const long long before = cpuTicks();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        const long long used = cpuTicks() - before;
+        check(used < 30, "an ended share does not keep the daemon busy: " + std::to_string(used) + " ticks in 1.5 s");
+    }
+#endif
 
     daemon.stop();
     return finish();

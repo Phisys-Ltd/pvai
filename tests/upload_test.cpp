@@ -403,7 +403,10 @@ int main(int argc, char **argv)
         ageFile(dir + "/stale.txt", 25);
         check(gone(dir + "/stale.txt"), "the sweep removes a file older than 24 h");
         check(fs::exists(dir), "and keeps the session's directory with its newer files");
-        check(gone(inbox + "/wghost"), "the sweep removes the directory of a session that does not exist");
+        std::this_thread::sleep_for(std::chrono::seconds(4));
+        check(fs::exists(inbox + "/wghost/new.txt"), "the sweep keeps a fresh file of a session that does not exist");
+        ageFile(inbox + "/wghost/new.txt", 25);
+        check(gone(inbox + "/wghost"), "and removes the directory of a session that does not exist once its files are old");
         fs::create_directories(inbox + "/wnone");
         check(gone(inbox + "/wnone"), "and an empty one");
         wrapper->drain();

@@ -78,9 +78,13 @@ struct Device {
 class Devices {
 public:
     explicit Devices(std::string path);
-    std::vector<Device> load() const;
+    // `ok` (if given): false when the file exists but cannot be read as a
+    // device list (damaged); the result is then empty and no write may build on it.
+    // A missing file is fine (no devices).
+    std::vector<Device> load(bool *ok = nullptr) const;
     bool save(const std::vector<Device> &devices) const;
     std::optional<Device> find(const std::string &fingerprint) const;
+    // False when the file could not be read (it is not overwritten) or written.
     bool add(const Device &device);
     // By name or fingerprint; returns the removed devices.
     // `saved` (if given) tells whether the file was written; false: nothing is revoked.
@@ -100,17 +104,20 @@ private:
 std::string devicesPath();
 
 // Failed handshakes and proofs per source address: after kFailures within
-// a minute the address is dropped for 60 s, doubling up to an hour.
+// a minute the address is dropped for 60 s, doubling up to an hour. An IPv6
+// source counts as its /64.
 class Lockout {
 public:
     using Clock = std::chrono::steady_clock;
     static constexpr int kFailures = 5;
+    static constexpr std::size_t kMaxEntries = 4096; // addresses remembered; the quietest go first
 
     bool blocked(const std::string &address, Clock::time_point now) const;
     // Counts a failure; true when the address is now blocked.
     bool fail(const std::string &address, Clock::time_point now);
     // Forgets addresses that have been quiet for an hour.
     void prune(Clock::time_point now);
+    std::size_t size() const { return entries_.size(); }
 
 private:
     struct Entry {

@@ -579,7 +579,7 @@ App to daemon:
 | type | fields | meaning |
 |---|---|---|
 | `hello` | `token`, `client`, `version` | first line on every connection; `token` only on loopback (see "Direct access") |
-| `prompt` | `ref`, `session`, `text`, `voice`, `files`, `from`, `fromLabel` | type `text` into that session; `ref` is the app's id for the answer; `voice: true` when the text was spoken; `files` (since 0.5.83, optional) paths of files uploaded for this session, `text` may then be empty (see "Files"); `from` and `fromLabel` only for an agent message the owner released (see "Agent messages") |
+| `prompt` | `ref`, `session`, `text`, `voice`, `files`, `from`, `fromLabel` | type `text` into that session; `ref` is the app's id for the answer; `voice: true` when the text was spoken; the daemon types `text` inside a bracketed paste, so it cleans it first, for every peer: `\r\n` and a lone `\r` become `\n`, and every other control character (C0 except `\n` and `\t`, DEL, C1 U+0080..U+009F; an ESC sequence leaves its printable remainder) is removed; the cleaned text is what is checked (empty, too long, a guest's `/` or `!`) and typed; `files` (since 0.5.83, optional) paths of files uploaded for this session, `text` may then be empty (see "Files"); `from` and `fromLabel` only for an agent message the owner released (see "Agent messages") |
 | `upload` | `ref`, `session`, `name`, `size`, `sha256` | (since 0.5.83, `welcome.upload`) on a connection of its own, after its `hello`: one line, then exactly `size` raw bytes; answered with `uploaded` or `rejected` on that connection, which then closes (see "Files") |
 | `start` | `ref`, `cwd`, `label`, `args`, `assistant`, `resume` | start a session in `cwd` (absolute) without a terminal; `label` optional; `assistant` one of `welcome.assistants` (default `claude`); `args` optional strings: extra arguments for `claude`; for Codex and Kimi only `-m`/`--model <model>` is read; `resume` optional: an id from `conversations`, to go on with that conversation instead of a new one (see "Ended conversations") |
 | `conversations` | `assistant`, `cwd` | the ended conversations of that assistant in `cwd` (see "Ended conversations") |
@@ -1329,10 +1329,10 @@ with the session's inbox; a kept prompt with nothing but files is not kept.
 **Cleanup.** (The outbox of proposals has its own rules, see "Agent messages".) The inbox directory of a session is deleted when the session
 ends (it leaves `sessions`; not for a restart that keeps the id). The daemon
 also looks at the inbox when it starts and then once an hour: files older
-than 24 hours (by modification time) and empty session directories go; from
-the first hourly pass on, so do the directories of sessions that are not live
-(at the start the sessions have not all come back yet, so only age counts
-then).
+than 24 hours (by modification time) and empty session directories go, so
+the directory of a session that is not live goes once its files are older than
+that (a live session's fresh files are never touched, and neither are those of
+a session that has not come back yet).
 
 **Download connection (since 0.6.0, `welcome.proposalFiles`).** The app
 fetches a file of a proposal (see "Agent messages") from the sender's
@@ -1398,17 +1398,23 @@ Answer, then the connection closes:
 
 `not-allowed` means: the real path is protected, or it is outside the
 session's reach. Protected, always, even inside the working directory or
-when the session printed it: `~/.claude/.credentials.json`,
-`~/.codex/auth.json`, `~/.kimi/credentials/`, `~/.ssh/`,
-`~/.config/phi-secrets/`, pvai's own configuration directory (device list,
-TLS key and certificate, `token`, `claude-token`) and its runtime directory.
+when the session printed it: the assistants' own directories `~/.claude/`
+(and `~/.claude.json`), `~/.codex/`, `~/.kimi/` and `~/.kimi-code/` as a
+whole (credentials, settings, history), `~/.ssh/`, `~/.gnupg/`, `~/.aws/`,
+`~/.kube/`, `~/.docker/`, `~/.netrc`, `~/.git-credentials`,
+`~/.config/gcloud/`, `~/.config/gh/`, `~/.config/phi-secrets/`,
+`~/.bash_history`, `~/.zsh_history`, `~/.local/share/fish/`, pvai's own
+configuration directory `~/.config/pvai/` (device list, TLS key and
+certificate, `token`, `claude-token`) and its runtime directory.
 Within reach: the real path lies inside the session's working directory
 (links resolved, compared by path components; a symlink that leads out of it
 does not count) or inside the session's inbox; or the path as sent, or its
 real path, occurs as a whole path (not as the middle of a longer one) in the
 session's own history, the entries `history` returns (replies, tool calls
 and tool results; Claude Code's transcript, Codex's and Kimi's buffered
-entries: at most the last 500 entries, and texts as cut in the history). A
+entries: at most the last 500 entries, and texts as cut in the history; for a
+guest (since 0.9.2) the prompts a guest wrote, the entries with `from`, do not
+count: a guest cannot make a file fetchable by naming it). A
 working directory of `/` or of the home directory does not grant the working
 directory rule: then only the inbox and the history apply.
 
@@ -1808,6 +1814,11 @@ owner's own) and a symlink are never touched.
   (the target then also has `"error": "reason"`). `summary` is one short
   line (it fits a status bar).
   A guest's `welcome` has no `skill`.
+  Nor has it `user` or `installed` (the owner's login name and installed
+  assistant versions), and a guest never gets the owner's directories: its
+  `sessions` entries have no `cwd`, and the `uploaded` events it gets (an upload
+  into its own session by someone else) have no `path`, only `name` and `size`
+  (the answer to a guest's own upload keeps the `path` it needs for `files`).
 - An app may show `summary` briefly when it creates or connects to a
   session. `pvai run` prints it too (stderr, only on a terminal), plus a
   line for each target that is a user file, a symlink or an error.

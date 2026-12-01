@@ -110,14 +110,44 @@ bool protectedPath(const std::string &real)
 {
     const std::string home = homeDir();
     const std::string config = configDir(); // pvai's devices, TLS key, tokens
-    std::vector<std::string> dirs = {home + "/.ssh", home + "/.config/phi-secrets", home + "/.kimi/credentials", config, runtimeDir()};
-    for (const std::string &dir : dirs)
-        if (underDir(real, realOr(dir)) || underDir(real, dir))
-            return true;
-    for (const std::string &file : {home + "/.claude/.credentials.json", home + "/.codex/auth.json", claudeTokenPath()})
-        if (real == realOr(file) || real == file)
+    // Directories and files alike: a path is protected when it is one of these or lies under one.
+    const std::vector<std::string> paths = {
+        home + "/.ssh", home + "/.gnupg", home + "/.aws", home + "/.kube", home + "/.docker",
+        home + "/.netrc", home + "/.git-credentials",
+        home + "/.config/gcloud", home + "/.config/gh", home + "/.config/phi-secrets", home + "/.config/pvai",
+        home + "/.bash_history", home + "/.zsh_history", home + "/.local/share/fish",
+        home + "/.claude", home + "/.claude.json", home + "/.codex", home + "/.kimi", home + "/.kimi-code",
+        config, runtimeDir(), claudeTokenPath()};
+    for (const std::string &path : paths)
+        if (underDir(real, realOr(path)) || underDir(real, path))
             return true;
     return false;
+}
+
+// A prompt is typed inside a bracketed paste: an ESC (or any control byte) in
+// it could end the paste and type the rest as keys. So every prompt is
+// cleaned first: CRLF and a lone CR become a newline; other C0 controls
+// (except \n and \t), DEL and C1 controls (UTF-8 C2 80..9F) are dropped.
+std::string sanitizePrompt(const std::string &text)
+{
+    std::string out;
+    out.reserve(text.size());
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        if (c == '\r') {
+            out += '\n';
+            if (i + 1 < text.size() && text[i + 1] == '\n')
+                ++i;
+        } else if ((c < 0x20 && c != '\n' && c != '\t') || c == 0x7f) {
+            continue;
+        } else if (c == 0xC2 && i + 1 < text.size() && static_cast<unsigned char>(text[i + 1]) >= 0x80
+                   && static_cast<unsigned char>(text[i + 1]) <= 0x9F) {
+            ++i;
+        } else {
+            out += static_cast<char>(c);
+        }
+    }
+    return out;
 }
 
 bool nameChar(char c)
@@ -189,11 +219,23 @@ struct Peer {
 
 constexpr int kDirectPort = 7471;
 constexpr int kPairWindowSeconds = 600;
-constexpr auto kPreAuth = std::chrono::seconds(10);
+constexpr auto kPreAuthDefault = std::chrono::milliseconds(10000);
+// How long a connection may stay unknown (no hello, no login); PVAI_PREAUTH_MS
+// overrides it, for tests.
+std::chrono::milliseconds preAuth()
+{
+    static const std::chrono::milliseconds every = [] {
+        const char *text = std::getenv("PVAI_PREAUTH_MS");
+        const long ms = text ? std::atol(text) : 0;
+        return ms > 0 ? std::chrono::milliseconds(ms) : kPreAuthDefault;
+    }();
+    return every;
+}
 // An app on TCP pings every 15 s; one silent for this long is gone.
 constexpr auto kAppSilence = std::chrono::seconds(60);
 constexpr std::size_t kMaxOut = 4 * 1024 * 1024; // unsent bytes of one peer
 constexpr std::size_t kMaxHandshakes = 32;
+constexpr std::size_t kMaxHandshakesPerAddress = 4;
 // After a refused upload at most this much of the rest is read and dropped, so
 // that the answer is not lost in a reset; then the connection closes.
 constexpr unsigned long long kMaxDrain = 16ull * 1024 * 1024;
@@ -274,7 +316,7 @@ struct Invite {
 constexpr std::size_t kMaxInvites = 16;
 // A file as `stat` shows it, to see that it changed.
 struct FileSig {
-    long long mtime = -1, size = -1, inode = -1;
+    long long mtime = -1, mtimeNs = -1, size = -1, inode = -1;
     bool operator==(const FileSig &) const = default;
 };
 // A share's session may be missing this long (a restart, a daemon that just
@@ -416,7 +458,7 @@ public:
         refreshVersions();
         // What an earlier run left: old files and empty directories. Sessions
         // of other runs may not have come back yet, so no directory is judged by its session.
-        cleanInbox(nullptr, kInboxLife);
+        cleanInbox(kInboxLife);
         clearOutbox(); // proposals live in memory only: no copy outlives the daemon
         nextSweep_ = Clock::now() + inboxSweepEvery();
     }
@@ -439,10 +481,10 @@ public:
     {
         for (;;) {
             std::vector<pollfd> fds;
-            fds.push_back({unixFd_, POLLIN, 0});
-            fds.push_back({tcpFd_, POLLIN, 0});
-            fds.push_back({direct_.fd, POLLIN, 0});
-            fds.push_back({appFd_, POLLIN, 0});
+            fds.push_back({listening(unixFd_), POLLIN, 0});
+            fds.push_back({listening(tcpFd_), POLLIN, 0});
+            fds.push_back({listening(direct_.fd), POLLIN, 0});
+            fds.push_back({listening(appFd_), POLLIN, 0});
             const std::size_t firstBackend = fds.size();
             for (const auto &backend : backends_)
                 fds.push_back({backend->fd(), backend->events(), 0});
@@ -682,20 +724,51 @@ public:
     void setAppSocket(const std::string &path) { appSocket_ = path; }
 
 private:
+    // accept() ran out of descriptors: the listener's readiness would end the
+    // poll at once, again and again; it sleeps for a second instead.
+    void pauseOnFdLimit(int listenFd)
+    {
+        if ((errno == EMFILE || errno == ENFILE) && listenFd >= 0) {
+            if (fdPaused_.empty())
+                logLine("accept: out of file descriptors, pausing the listeners for 1 s");
+            fdPaused_[listenFd] = Clock::now() + std::chrono::seconds(1);
+        }
+    }
+
+    // The fd to poll for a listener: -1 while it is paused.
+    int listening(int fd)
+    {
+        const auto it = fdPaused_.find(fd);
+        if (it == fdPaused_.end())
+            return fd;
+        if (Clock::now() >= it->second) {
+            fdPaused_.erase(it);
+            return fd;
+        }
+        return -1;
+    }
+
     // `tcp`: an app (token in hello, no wrapper or hook messages); `inet`:
     // over TCP, not the app socket.
     void accept(int listenFd, bool tcp, bool inet = false)
     {
         const int fd = ::accept(listenFd, nullptr, nullptr);
-        if (fd < 0)
+        if (fd < 0) {
+            pauseOnFdLimit(listenFd);
             return;
+        }
+        // Local (unix socket) peers are the owner's own programs; the network and the app are capped.
+        if (tcp && peers_.size() >= kMaxPeers) {
+            ::close(fd);
+            return;
+        }
         auto peer = std::make_unique<Peer>();
         peer->conn = std::make_unique<Conn>(fd);
         peer->serial = ++serial_;
         peer->tcp = tcp;
         if (!tcp)
             peer->conn->setMaxLine(kMaxLocalLine);
-        peer->deadline = Clock::now() + kPreAuth; // cleared by hello (or the wrapper's register)
+        peer->deadline = Clock::now() + preAuth(); // cleared by hello (or the wrapper's register)
         if (inet)
             keepAlive(fd);
         peers_.push_back(std::move(peer));
@@ -914,6 +987,19 @@ private:
         // The first chunk goes in service(), when the socket is known to take it.
     }
 
+    // The entries a path may be taken from for a fetch. A guest's own prompts are left out: a
+    // guest must not make a file fetchable by naming it (entries marked with `from` are guests').
+    json fetchHistory(const Peer *peer, Session &target)
+    {
+        if (!peer->guest)
+            return target.history(1000000);
+        json kept = json::array();
+        for (const json &entry : historyView(target, 1000000))
+            if (!(str(entry, "kind") == "prompt" && !str(entry, "from").empty()))
+                kept.push_back(entry);
+        return kept;
+    }
+
     // A read-only copy of one file a session worked with (PROTOCOL.md, "Files"):
     // the whole file is read first, then header and bytes go out like a download.
     void onFetch(Peer *peer, const json &message)
@@ -952,7 +1038,7 @@ private:
         const std::string inbox = inboxDir(target->id());
         bool allowed = inCwd || (!inbox.empty() && underDir(real, realOr(inbox)));
         if (!allowed)
-            allowed = jsonHasPath(target->history(1000000), path, real);
+            allowed = jsonHasPath(fetchHistory(peer, *target), path, real);
         if (!allowed)
             return fail("not-allowed");
         if (static_cast<unsigned long long>(st.st_size) > kMaxUploadFile)
@@ -1016,17 +1102,14 @@ private:
             uploadDone(peer);
     }
 
-    // The hourly pass (and one at the start): old files, empty directories and
-    // the directories of sessions that are gone.
+    // The hourly pass (and one at the start): old files and empty directories
+    // (a directory of a session that is gone goes when its files are old).
     void sweepInbox()
     {
         if (Clock::now() < nextSweep_)
             return;
         nextSweep_ = Clock::now() + inboxSweepEvery();
-        std::set<std::string> live;
-        for (Session *s : sessions())
-            live.insert(s->id());
-        cleanInbox(&live, kInboxLife);
+        cleanInbox(kInboxLife);
         std::set<std::string> open;
         for (const auto &p : proposals_)
             open.insert(p.id);
@@ -1040,6 +1123,9 @@ private:
                 dead_.push_back(peer.get());
         if (dead_.empty())
             return;
+        // A peer may have been marked twice: it is handled once.
+        std::sort(dead_.begin(), dead_.end());
+        dead_.erase(std::unique(dead_.begin(), dead_.end()), dead_.end());
         for (Peer *peer : dead_) {
             // A `pvai pair` that gave up closes its window.
             if (window_ && window_->waiter && window_->waiter == peer->serial) {
@@ -1406,6 +1492,8 @@ private:
         for (const char *key : {"conversations", "peers", "forget", "model", "effort", "logout", "rename", "tokenLogin", "proposalFiles"})
             welcome[key] = false;
         welcome.erase("skill"); // the owner's home paths
+        welcome.erase("user");      // the owner's login name
+        welcome.erase("installed"); // the owner's installed assistant versions
         if (const Device *device = guestDevice(peer)) {
             const Guest &g = *device->guest;
             welcome["guest"] = {{"session", g.session}, {"assistant", g.assistant}, {"rights", guestRights(g.dialogs)},
@@ -1961,7 +2049,7 @@ private:
     {
         const json ref = message.value("ref", json());
         const std::string id = message.value("session", "");
-        const std::string text = trim(message.value("text", ""));
+        const std::string text = trim(sanitizePrompt(message.value("text", "")));
         Session *session = this->session(id);
         if (!session)
             return reject(peer, ref, id, "unknown-session");
@@ -2329,6 +2417,8 @@ private:
         take(directDeadline());
         take(mdns_.deadline());
         take(shareDeadline());
+        for (const auto &paused : fdPaused_)
+            take(paused.second);
         if (!kept_.empty())
             take(kept_.front().expires);
         take(nextSweep_);
@@ -2526,16 +2616,20 @@ private:
         sockaddr_storage from{};
         socklen_t length = sizeof from;
         const int fd = ::accept(direct_.fd, reinterpret_cast<sockaddr *>(&from), &length);
-        if (fd < 0)
+        if (fd < 0) {
+            pauseOnFdLimit(direct_.fd);
             return;
+        }
         const std::string address = peerAddress(from);
         const auto now = Clock::now();
-        if (lockout_.blocked(address, now) || !tls_ || handshakes_.size() >= kMaxHandshakes) {
+        const auto fromThere = std::count_if(handshakes_.begin(), handshakes_.end(), [&](const Handshake &h) { return h.address == address; });
+        if (lockout_.blocked(address, now) || !tls_ || handshakes_.size() >= kMaxHandshakes
+            || static_cast<std::size_t>(fromThere) >= kMaxHandshakesPerAddress || peers_.size() >= kMaxPeers) {
             ::close(fd);
             return;
         }
         keepAlive(fd);
-        handshakes_.push_back({std::make_unique<TlsAccept>(tls_->context(), fd), address, now + kPreAuth});
+        handshakes_.push_back({std::make_unique<TlsAccept>(tls_->context(), fd), address, now + preAuth()});
     }
 
     // A refused direct access: the daemon's log, and one line for fail2ban
@@ -2593,6 +2687,7 @@ private:
             peer->device = print;
             peer->deviceName = device->name;
             peer->guest = device->guest.has_value();
+            peer->deadline = Clock::now() + preAuth(); // a login without a hello is no connection to keep
             // lastSeen is written at most once a minute per device.
             if (unixNow() - device->lastSeen >= 60)
                 Devices(devicesPath()).seen(print, unixNow());
@@ -2654,7 +2749,12 @@ private:
             notifyWaiter(waiter, {{"type", "pair-closed"}, {"reason", "bad-proof"}});
             return;
         }
-        Devices(devicesPath()).add({peer->pairing, request->name, unixNow(), 0, std::nullopt});
+        if (!Devices(devicesPath()).add({peer->pairing, request->name, unixNow(), 0, std::nullopt})) {
+            logLine(peer->address + ": pairing \"" + request->name + "\" failed: cannot write " + devicesPath());
+            peer->conn->send({{"type", "error"}, {"code", "save-failed"}, {"text", "the device list could not be written"}});
+            notifyWaiter(waiter, {{"type", "error"}, {"code", "save-failed"}, {"text", "the device list could not be written"}});
+            return;
+        }
         peer->conn->send({{"type", "paired"}, {"host", hostName()}, {"fingerprint", peer->pairing}});
         logLine(peer->address + ": paired \"" + request->name + "\" " + peer->pairing);
         notifyWaiter(waiter, {{"type", "pair-done"}, {"device", request->name}, {"fingerprint", peer->pairing}});
@@ -2685,6 +2785,8 @@ private:
         const std::string name = message.value("name", "").empty() ? hostName() : message.value("name", "");
         window_ = PairWindow{pairCode(), Clock::now() + std::chrono::seconds(ttl),
                              message.value("wait", false) ? peer->serial : 0};
+        if (window_->waiter)
+            peer->deadline.reset(); // the waiter stays as long as the window does, not just the pre-login time
         peer->conn->send({{"type", "pair-window"},
                           {"link", pairLink(host, direct_.port, tls_->fingerprint(), window_->code, name)},
                           {"seconds", ttl}});
@@ -2751,7 +2853,12 @@ private:
         struct stat st;
         if (::stat(devicesFile_.c_str(), &st) != 0)
             return {};
-        return {static_cast<long long>(st.st_mtime), static_cast<long long>(st.st_size), static_cast<long long>(st.st_ino)};
+#ifdef __APPLE__
+        const long long nanos = st.st_mtimespec.tv_nsec;
+#else
+        const long long nanos = st.st_mtim.tv_nsec;
+#endif
+        return {static_cast<long long>(st.st_mtime), nanos, static_cast<long long>(st.st_size), static_cast<long long>(st.st_ino)};
     }
 
     // The guests of devices.json, read again when the file changed.
@@ -2802,9 +2909,12 @@ private:
 
     void persistGuest(const Device &device)
     {
-        if (!Devices(devicesPath()).setGuest(device.fingerprint, *device.guest))
+        if (Devices(devicesPath()).setGuest(device.fingerprint, *device.guest)) {
+            guestsSig_ = devicesSig(); // our own write: no need to read it back
+        } else {
             logLine("share: cannot write " + devicesPath());
-        guestsSig_ = devicesSig(); // our own write: no need to read it back
+            guestsSig_ = FileSig{-2, -2, -2, -2}; // matches no file: the next tick reads it again
+        }
     }
 
     void tellGuest(const Device &device, const std::string &state)
@@ -2819,6 +2929,8 @@ private:
         if (device.guest->state == state)
             return;
         device.guest->state = state;
+        if (state == "ended")
+            missing_.erase(device.guest->session); // nothing left to wait for
         persistGuest(device);
         sessionsDirty_ = true;
         logLine("share of \"" + device.name + "\" (" + device.guest->session + "): " + state + " (" + why + ")");
@@ -2865,6 +2977,7 @@ private:
                 for (const json &entry : message["sessions"])
                     if (str(entry, "id") == g.session) {
                         json copy = entry;
+                        copy.erase("cwd"); // the owner's directories
                         if (!g.dialogs) { // the dialog is the owner's to see unless the share has dialogs on
                             copy["dialog"] = nullptr;
                             copy["dialogInfo"] = nullptr;
@@ -2890,6 +3003,11 @@ private:
             return std::nullopt;
         if (type == "attention" && !g.dialogs && dialogKind(str(message, "kind")))
             return std::nullopt;
+        if (type == "uploaded") { // the inbox path is the owner's; the uploader got it in its own answer
+            json copy = message;
+            copy.erase("path");
+            return copy;
+        }
         return message;
     }
 
@@ -3268,8 +3386,9 @@ private:
                 take(now + std::chrono::seconds(5));
             if (g.expires > 0 && !expiredSeen_.count(fingerprint))
                 take(now + std::chrono::seconds(std::max<long long>(0, g.expires - unixNow())));
-            if (const auto since = missing_.find(g.session); since != missing_.end())
-                take(since->second + shareGrace());
+            if (g.state != "ended")
+                if (const auto since = missing_.find(g.session); since != missing_.end())
+                    take(since->second + shareGrace());
         }
         return next;
     }
@@ -3385,6 +3504,7 @@ private:
     FileSig guestsSig_;
     std::unique_ptr<GuestPrompts> prompts_;
     std::map<std::string, std::deque<json>> daemonEntries_; // per session: dialog answers
+    std::map<int, Clock::time_point> fdPaused_; // listeners that hit the descriptor limit, until
     std::map<std::string, Clock::time_point> missing_;      // a share's session that is not there, since
     std::set<std::string> expiredSeen_;                     // guests whose expiry was logged
     static constexpr std::size_t kMaxDaemonEntries = 100;
