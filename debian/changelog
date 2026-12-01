@@ -1,3 +1,9 @@
+pvai (0.9.0-1) trixie; urgency=medium
+
+  * The daemon announces the host on the local network over mDNS/DNS-SD while direct access listens: service _pvai._tcp on the direct access port, target pvai-HOST.local, TXT txtvers, fp (the TLS fingerprint), host and v. The app can find a host again after its address changed; trust still comes only from the paired key in the TLS handshake. Uses mjansson/mdns (public domain), no avahi.
+
+ -- Marius Schumacher <marius.schumacher@phisys.com>  Tue, 01 Dec 2026 12:22:36 +0100
+
 pvai (0.8.0-1) trixie; urgency=medium
 
   * pvai ships an agent skill (skills/pvai/SKILL.md, embedded in the binary): spoken prompts and the 🔊 line, shell commands for the owner as copyable ! blocks, messages to other sessions and hosts, and a once-only suggestion to hand builds and research to cheaper agents. The daemon installs it on start into ~/.claude/skills/pvai (Claude Code) and ~/.agents/skills/pvai (Codex, Kimi); a file without the managed-by: pvai marker and a symlink are left alone.
