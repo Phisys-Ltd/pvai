@@ -86,6 +86,9 @@ private:
     void checkClaudeQueue();
     bool canSubmit() const override { return !(inFlight_ && queuedInClaude_); }
     void scanSubagents(Clock::time_point now);
+    // Whether the transcript shows a turn that runs, from what the tail has
+    // read (after one more read of the new bytes); see TranscriptTail::turnRunningNow.
+    bool turnRunningNow(long long *runAt = nullptr);
     void catchUp();
     void syncMarks();
     static bool limitAhead(const json &limited);
@@ -244,6 +247,7 @@ private:
     bool quiet() const;
     bool hasRunningSubagent() const;
     std::map<std::string, Subagent> subagents_;
+    std::optional<std::filesystem::file_time_type> subagentsDirTime_; // the folder's mtime at the last full scan
     std::filesystem::file_time_type created_ = std::filesystem::file_time_type::clock::now();
     Clock::time_point nextSubagents_ = Clock::now();
     Clock::time_point lastTail_ = Clock::now(), lastSubagents_ = Clock::now();
