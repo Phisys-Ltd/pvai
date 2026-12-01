@@ -274,7 +274,11 @@ bool isClaudeCommand(const std::string &command)
     const auto slash = command.rfind('/');
     if (command.substr(slash == std::string::npos ? 0 : slash + 1) == "claude")
         return true;
-    const std::string binary = claudeBinary();
+    // The PATH search runs once per process (PVAI_CLAUDE is read each time: it is cheap).
+    static const std::string found = findBinary("claude");
+    std::string binary = found;
+    if (std::getenv("PVAI_CLAUDE"))
+        binary = claudeBinary();
     return !binary.empty() && binary == command;
 }
 
@@ -390,7 +394,10 @@ std::string findBinary(const std::string &name)
 std::string claudeBinary()
 {
     if (const char *chosen = std::getenv("PVAI_CLAUDE"))
-        return *chosen && ::access(chosen, X_OK) == 0 ? chosen : std::string();
+    {
+        struct stat st;
+        return *chosen && ::stat(chosen, &st) == 0 && S_ISREG(st.st_mode) && ::access(chosen, X_OK) == 0 ? chosen : std::string();
+    }
     return findBinary("claude");
 }
 
