@@ -953,7 +953,7 @@ private:
     {
         peer->download = std::make_unique<DownloadState>();
         DownloadState &down = *peer->download;
-        const json ref = message.value("ref", json());
+        const json ref = member(message, "ref");
         const bool goodRequest = message.contains("proposal") && message["proposal"].is_string() && message.contains("file")
             && message["file"].is_string();
         const json proposalId = goodRequest ? message["proposal"] : json();
@@ -1004,7 +1004,7 @@ private:
     {
         peer->download = std::make_unique<DownloadState>();
         DownloadState &down = *peer->download;
-        const json ref = message.value("ref", json());
+        const json ref = member(message, "ref");
         const bool good = message.contains("session") && message["session"].is_string() && message.contains("path")
             && message["path"].is_string();
         const json sessionField = message.contains("session") ? message["session"] : json();
@@ -1077,10 +1077,10 @@ private:
     {
         peer->upload = std::make_unique<UploadState>();
         UploadState &up = *peer->upload;
-        up.ref = message.value("ref", json());
-        up.session = message.contains("session") && message["session"].is_string() ? message["session"].get<std::string>() : "";
-        const std::string name = message.contains("name") && message["name"].is_string() ? message["name"].get<std::string>() : "";
-        std::string sha = message.contains("sha256") && message["sha256"].is_string() ? message["sha256"].get<std::string>() : "";
+        up.ref = member(message, "ref");
+        up.session = str(message, "session");
+        const std::string name = str(message, "name");
+        std::string sha = str(message, "sha256");
         for (char &c : sha)
             c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         const bool sized = message.contains("size") && message["size"].is_number_integer() && message["size"].get<long long>() >= 0;
@@ -1136,11 +1136,8 @@ private:
                     const std::optional<StartRequest> again = found->second->replacement();
                     const std::string gone = found->first;
                     sessionGone(*found->second);
-                    if (!again) { // a replacement takes the session's id and its files
-                        removeInbox(gone);
-                        daemonEntries_.erase(gone);
-                        sessionEndedForShares(gone);
-                    }
+                    if (!again) // a replacement takes the session's id and its files
+                        releaseSession(gone);
                     sessions_.erase(found);
                     sessionsDirty_ = true;
                     if (again) // a restart that replaces the wrapper
@@ -1157,15 +1154,22 @@ private:
         dead_.clear();
     }
 
+    // What a session that ends for good leaves behind: its inbox, its
+    // daemon entries and the shares bound to it.
+    void releaseSession(const std::string &id)
+    {
+        removeInbox(id);
+        daemonEntries_.erase(id);
+        sessionEndedForShares(id);
+    }
+
     void sweepSessions()
     {
         if (std::erase_if(sessions_, [this](const auto &entry) {
                 if (!entry.second->ended())
                     return false;
                 sessionGone(*entry.second);
-                removeInbox(entry.first);
-                daemonEntries_.erase(entry.first);
-                sessionEndedForShares(entry.first);
+                releaseSession(entry.first);
                 return true;
             }))
             sessionsDirty_ = true;
@@ -1341,7 +1345,7 @@ private:
 
     void onInstall(Peer *peer, const json &message)
     {
-        const json ref = message.value("ref", json());
+        const json ref = member(message, "ref");
         Backend *chosen = backend(message.value("assistant", ""));
         std::string reason = !chosen ? "unknown-assistant" : chosen->installedHere() ? "already-installed" : "";
         if (reason.empty())
@@ -1354,7 +1358,7 @@ private:
 
     void onLogin(Peer *peer, const json &message)
     {
-        const json ref = message.value("ref", json());
+        const json ref = member(message, "ref");
         const std::string type = message.value("type", "");
         Backend *chosen = backend(message.value("assistant", ""));
         std::string reason = !chosen ? "unknown-assistant" : "";
@@ -1377,7 +1381,7 @@ private:
     // Keychain); the only check is local. No log line, reply or event holds it.
     void onSetToken(Peer *peer, const json &message)
     {
-        const json ref = message.value("ref", json());
+        const json ref = member(message, "ref");
         Backend *chosen = backend(message.value("assistant", ""));
         const json &value = message.contains("token") ? message["token"] : json();
         std::string reason = !chosen ? "unknown-assistant" : chosen->name() != "claude" ? "not-supported" : "";
@@ -1401,7 +1405,7 @@ private:
 
     void onLogout(Peer *peer, const json &message)
     {
-        const json ref = message.value("ref", json());
+        const json ref = member(message, "ref");
         Backend *chosen = backend(message.value("assistant", ""));
         std::string reason = !chosen ? "unknown-assistant" : !chosen->installedHere() ? "not-installed" : "";
         if (reason.empty() && chosen->name() == "kimi")
@@ -1694,7 +1698,7 @@ private:
     // conversation or, with `resume`, an ended one.
     void onStart(Peer *peer, const json &message)
     {
-        const json ref = message.value("ref", json());
+        const json ref = member(message, "ref");
         StartRequest request;
         request.cwd = message.value("cwd", "");
         request.label = message.value("label", "");
@@ -1749,7 +1753,7 @@ private:
 
     void onForget(Peer *peer, const json &message)
     {
-        const json ref = message.value("ref", json());
+        const json ref = member(message, "ref");
         const std::string assistant = message.value("assistant", "claude");
         const std::string cwd = message.value("cwd", "");
         const std::string id = message.value("id", "");
@@ -1791,7 +1795,7 @@ private:
             if (backend->available())
                 chosen.push_back(backend.get());
         const auto serial = peer->serial;
-        const json ref = message.value("ref", json());
+        const json ref = member(message, "ref");
         auto finish = [this, serial, ref, pending] {
             versionsRead_ = Clock::now();
             if (Peer *peer = peerBySerial(serial))
@@ -1967,7 +1971,7 @@ private:
                  s.interrupt();
                  return std::string();
              }},
-            {"rename", "renamed", [](Session &s, const json &m, const json &) { return s.rename(m.contains("label") && m["label"].is_string() ? m["label"].get<std::string>() : std::string()); }},
+            {"rename", "renamed", [](Session &s, const json &m, const json &) { return s.rename(str(m, "label")); }},
             {"restart", "restarting", [](Session &s, const json &, const json &) { return s.restart(); }},
             {"clearInput", "inputCleared", [](Session &s, const json &, const json &) { return s.clear(); }},
         };
@@ -1976,7 +1980,7 @@ private:
 
     void onSessionCommand(Peer *peer, const json &message, const SessionCommand &command)
     {
-        const json ref = message.value("ref", json());
+        const json ref = member(message, "ref");
         const std::string id = message.value("session", "");
         Session *session = this->session(id);
         if (!session)
@@ -2061,7 +2065,7 @@ private:
 
     void onPrompt(Peer *peer, const json &message)
     {
-        const json ref = message.value("ref", json());
+        const json ref = member(message, "ref");
         const std::string id = message.value("session", "");
         const std::string text = trim(sanitizePrompt(message.value("text", "")));
         Session *session = this->session(id);
@@ -2202,7 +2206,7 @@ private:
 
     void onPropose(Peer *peer, const json &message)
     {
-        const json ref = message.value("ref", json());
+        const json ref = member(message, "ref");
         std::string to = message.value("to", "");
         const std::string replyTo = message.value("replyTo", "");
         const std::string text = trim(message.value("text", ""));
@@ -2301,7 +2305,7 @@ private:
     // not stop unless forced, and then it tells every app which went.
     void onShutdown(Peer *peer, const json &message)
     {
-        const json ref = message.value("ref", json());
+        const json ref = member(message, "ref");
         json waiting = json::array(), dropped = json::array();
         for (const Session *session : sessions()) {
             if (session->queued().empty())
@@ -2377,7 +2381,7 @@ private:
             removeOutbox(id); // a download already streaming goes on from its open descriptor
             broadcast(proposalsMessage());
         }
-        peer->conn->send({{"type", "dismissed"}, {"ref", message.value("ref", json())}, {"proposal", id}});
+        peer->conn->send({{"type", "dismissed"}, {"ref", member(message, "ref")}, {"proposal", id}});
     }
 
     void expireProposals()
@@ -2828,6 +2832,17 @@ private:
     }
 
     // pvai revoke: drops the device and its connections. Local only.
+    // A removed device: its connections end, and its share is no longer remembered as expired.
+    void dropDevice(const std::string &fingerprint)
+    {
+        for (auto &other : peers_)
+            if (other->device == fingerprint) {
+                other->conn->closeAfterFlush();
+                dead_.push_back(other.get());
+            }
+        expiredSeen_.erase(fingerprint);
+    }
+
     void onRevoke(Peer *peer, const json &message)
     {
         bool saved = true;
@@ -2842,12 +2857,7 @@ private:
         for (const auto &device : removed) {
             names.push_back(device.name);
             logLine("revoked \"" + device.name + "\" " + device.fingerprint + (device.guest ? " (guest of " + device.guest->session + ")" : std::string()));
-            for (auto &other : peers_)
-                if (other->device == device.fingerprint) {
-                    other->conn->closeAfterFlush();
-                    dead_.push_back(other.get());
-                }
-            expiredSeen_.erase(device.fingerprint);
+            dropDevice(device.fingerprint);
         }
         refreshGuests(true);
         peer->conn->send({{"type", "revoked"}, {"devices", names}});
@@ -3025,7 +3035,7 @@ private:
     // the scope are checked on every request; `ping` always goes through.
     bool guestAllows(Peer *peer, const std::string &type, const json &message)
     {
-        const json ref = message.contains("ref") ? message["ref"] : json();
+        const json ref = member(message, "ref");
         const json sessionField = message.contains("session") && message["session"].is_string() ? message["session"] : json();
         auto refuse = [&](const std::string &reason) {
             logLine("guest \"" + peer->deviceName + "\": " + type + " refused: " + reason);
@@ -3177,7 +3187,7 @@ private:
     // is not a guest (a guest never gets this far).
     void onShareRequest(Peer *peer, const std::string &type, const json &message)
     {
-        const json ref = message.contains("ref") ? message["ref"] : json();
+        const json ref = member(message, "ref");
         auto answer = [&](const json &reply) {
             peer->conn->send(reply);
             if (peer->kind == Kind::Unknown)
@@ -3188,7 +3198,7 @@ private:
             answer(rejection(ref, reason, text.empty() ? json::object() : json{{"text", text}}));
         };
         auto field = [&](const char *key) {
-            return message.contains(key) && message[key].is_string() ? message[key].get<std::string>() : std::string();
+            return str(message, key);
         };
         refreshGuests();
         if (type == "shares") {
@@ -3272,12 +3282,7 @@ private:
             for (const Device &device : removed) {
                 names.push_back(device.name);
                 logLine("share revoked: \"" + device.name + "\" " + device.fingerprint + " (" + device.guest->session + ")");
-                for (auto &other : peers_)
-                    if (other->device == device.fingerprint) {
-                        other->conn->closeAfterFlush();
-                        dead_.push_back(other.get());
-                    }
-                expiredSeen_.erase(device.fingerprint);
+                dropDevice(device.fingerprint);
             }
             refreshGuests(true);
             for (auto it = invites_.begin(); it != invites_.end();) {
