@@ -69,7 +69,7 @@ for d in /opt/homebrew/bin /usr/local/bin; do
     case ":$PATH:" in *":$d:"*) ;; *) [ -d "$d" ] && PATH="$PATH:$d" ;; esac
 done
 export PATH
-for t in cmake curl shasum tar lipo otool strip pkgbuild productbuild codesign pkgutil xcrun make perl; do
+for t in cmake curl shasum tar lipo otool vtool strip pkgbuild productbuild codesign pkgutil xcrun make perl; do
     command -v "$t" >/dev/null || die "missing tool: $t"
 done
 GENERATOR="Unix Makefiles"
@@ -95,11 +95,18 @@ fetch() { # url sha256 file
 if [ -n "$TAG" ]; then
     case "$TAG" in v[0-9]*.[0-9]*.[0-9]*) ;; *) die "tag must look like vX.Y.Z" ;; esac
     SRC="$WORK/src-$TAG"
-    if [ ! -f "$SRC/CMakeLists.txt" ]; then
+    # The marker is written after a complete extraction: a tree left by an
+    # interrupted download is extracted again.
+    if [ ! -f "$SRC/.pvai-extracted" ] || [ ! -f "$SRC/CMakeLists.txt" ]; then
         say "downloading pvai $TAG"
         rm -rf "$SRC"; mkdir -p "$SRC"
-        curl -fsSL --retry 5 --retry-all-errors "https://github.com/Phisys-Ltd/pvai/archive/refs/tags/$TAG.tar.gz" \
-            | tar -xz -C "$SRC" --strip-components=1
+        curl -fsSL --retry 5 --retry-all-errors -o "$WORK/dl/pvai-$TAG.tar.gz.part" \
+            "https://github.com/Phisys-Ltd/pvai/archive/refs/tags/$TAG.tar.gz" \
+            || { rm -rf "$SRC"; die "cannot download pvai $TAG"; }
+        tar -xzf "$WORK/dl/pvai-$TAG.tar.gz.part" -C "$SRC" --strip-components=1 \
+            || { rm -rf "$SRC"; die "cannot extract pvai $TAG"; }
+        rm -f "$WORK/dl/pvai-$TAG.tar.gz.part"
+        : > "$SRC/.pvai-extracted"
     fi
 else
     SRC="$(cd "$SOURCE" && pwd)"
@@ -107,14 +114,14 @@ else
 fi
 VERSION="$(sed -n '/^project(pvai/,/)/{s/^[[:space:]]*VERSION[[:space:]]*\([0-9][0-9.]*\).*/\1/p;}' "$SRC/CMakeLists.txt" | head -n1)"
 [ -n "$VERSION" ] || die "cannot read the version from $SRC/CMakeLists.txt"
-if [ -n "$TAG" ] && [ "v$VERSION" != "$TAG" ]; then die "tag $TAG but CMakeLists says $VERSION"; fi
+if [ -n "$TAG" ] && [ "v$VERSION" != "$TAG" ]; then rm -rf "$SRC"; die "tag $TAG but CMakeLists says $VERSION"; fi
 say "pvai $VERSION, source $SRC"
 
 # --- OpenSSL, one static build per arch -------------------------------------
 fetch "$OPENSSL_URL" "$OPENSSL_SHA256" "$WORK/dl/openssl-$OPENSSL_VERSION.tar.gz"
 build_openssl() { # arch target
     local arch="$1" target="$2" prefix
-    prefix="$WORK/openssl-$OPENSSL_VERSION-$arch"
+    prefix="$WORK/openssl-$OPENSSL_VERSION-$DEPLOYMENT_TARGET-$arch"
     if [ -f "$prefix/lib/libcrypto.a" ] && [ -f "$prefix/lib/libssl.a" ]; then
         say "OpenSSL $arch cached"; return 0
     fi
@@ -158,7 +165,7 @@ build_pvai() { # arch
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_OSX_ARCHITECTURES="$arch" \
         -DCMAKE_OSX_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET" \
-        -DOPENSSL_ROOT_DIR="$WORK/openssl-$OPENSSL_VERSION-$arch" \
+        -DOPENSSL_ROOT_DIR="$WORK/openssl-$OPENSSL_VERSION-$DEPLOYMENT_TARGET-$arch" \
         -DOPENSSL_USE_STATIC_LIBS=TRUE \
         -Dnlohmann_json_DIR="$JSON_DIR" \
         -DBUILD_TESTING=OFF \
