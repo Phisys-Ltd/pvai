@@ -4,6 +4,10 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -155,40 +159,53 @@ Devices::Devices(std::string path)
 {
 }
 
-std::vector<Device> Devices::load() const
+std::vector<Device> Devices::load(bool *ok) const
 {
     std::vector<Device> out;
+    if (ok)
+        *ok = true;
     std::ifstream in(path_);
     if (!in)
-        return out;
+        return out; // no file: no devices, nothing damaged
     std::stringstream all;
     all << in.rdbuf();
-    const json list = json::parse(all.str(), nullptr, false);
-    if (!list.is_array())
-        return out;
-    for (const auto &entry : list) {
-        if (!entry.is_object() || !entry.contains("fingerprint") || !entry["fingerprint"].is_string())
-            continue;
-        Device device;
-        device.fingerprint = entry["fingerprint"].get<std::string>();
-        device.name = entry.value("name", "");
-        device.added = entry.value("added", 0LL);
-        device.lastSeen = entry.value("lastSeen", 0LL);
-        if (entry.contains("guest") && !entry["guest"].is_null()) {
-            // A guest part that is no object is a damaged guest: no access, never an owner device.
-            const json g = entry["guest"].is_object() ? entry["guest"] : json({{"state", "ended"}});
-            Guest guest;
-            guest.assistant = g.value("assistant", "");
-            guest.session = g.value("session", "");
-            guest.conversation = g.value("conversation", "");
-            guest.expires = g.contains("expires") && g["expires"].is_number_integer() ? g["expires"].get<long long>() : 0LL;
-            guest.dialogs = g.value("dialogs", false);
-            guest.state = g.value("state", "active");
-            if (guest.state != "active" && guest.state != "scope-moved" && guest.state != "ended")
-                guest.state = "ended"; // a state this version does not know: no access
-            device.guest = guest;
+    try {
+        if (trim(all.str()).empty())
+            return out; // an empty file holds no devices either
+        const json list = json::parse(all.str(), nullptr, false);
+        if (!list.is_array()) {
+            if (ok)
+                *ok = false; // damaged: the caller must not write over it
+            return out;
         }
-        out.push_back(device);
+        for (const auto &entry : list) {
+            if (!entry.is_object() || !entry.contains("fingerprint") || !entry["fingerprint"].is_string())
+                continue;
+            Device device;
+            device.fingerprint = entry["fingerprint"].get<std::string>();
+            device.name = str(entry, "name");
+            device.added = integer(entry, "added");
+            device.lastSeen = integer(entry, "lastSeen");
+            if (entry.contains("guest") && !entry["guest"].is_null()) {
+                // A guest part that is no object is a damaged guest: no access, never an owner device.
+                const json g = entry["guest"].is_object() ? entry["guest"] : json({{"state", "ended"}});
+                Guest guest;
+                guest.assistant = str(g, "assistant");
+                guest.session = str(g, "session");
+                guest.conversation = str(g, "conversation");
+                guest.expires = g.contains("expires") && g["expires"].is_number_integer() ? g["expires"].get<long long>() : 0LL;
+                guest.dialogs = flag(g, "dialogs");
+                guest.state = !g.contains("state") ? "active" : g["state"].is_string() ? g["state"].get<std::string>() : "ended";
+                if (guest.state != "active" && guest.state != "scope-moved" && guest.state != "ended")
+                    guest.state = "ended"; // a state this version does not know: no access
+                device.guest = guest;
+            }
+            out.push_back(device);
+        }
+    } catch (const std::exception &) {
+        if (ok)
+            *ok = false;
+        out.clear();
     }
     return out;
 }
@@ -218,7 +235,10 @@ std::optional<Device> Devices::find(const std::string &fingerprint) const
 
 bool Devices::add(const Device &device)
 {
-    auto devices = load();
+    bool readable = true;
+    auto devices = load(&readable);
+    if (!readable)
+        return false; // never write over a file this version cannot read
     std::erase_if(devices, [&](const Device &d) { return d.fingerprint == device.fingerprint; });
     devices.push_back(device);
     return save(devices);
@@ -226,7 +246,13 @@ bool Devices::add(const Device &device)
 
 std::vector<Device> Devices::remove(const std::string &nameOrFingerprint, bool *saved)
 {
-    auto devices = load();
+    bool readable = true;
+    auto devices = load(&readable);
+    if (!readable) {
+        if (saved)
+            *saved = false;
+        return {};
+    }
     std::vector<Device> removed;
     std::erase_if(devices, [&](const Device &d) {
         const bool match = d.fingerprint == nameOrFingerprint || d.name == nameOrFingerprint;
@@ -244,7 +270,13 @@ std::vector<Device> Devices::remove(const std::string &nameOrFingerprint, bool *
 
 std::vector<Device> Devices::removeGuests(const std::string &nameOrFingerprint, bool *saved)
 {
-    auto devices = load();
+    bool readable = true;
+    auto devices = load(&readable);
+    if (!readable) {
+        if (saved)
+            *saved = false;
+        return {};
+    }
     std::vector<Device> removed;
     std::erase_if(devices, [&](const Device &d) {
         const bool match = d.guest && (d.fingerprint == nameOrFingerprint || d.name == nameOrFingerprint);
@@ -262,7 +294,10 @@ std::vector<Device> Devices::removeGuests(const std::string &nameOrFingerprint, 
 
 bool Devices::setGuest(const std::string &fingerprint, const Guest &guest)
 {
-    auto devices = load();
+    bool readable = true;
+    auto devices = load(&readable);
+    if (!readable)
+        return false;
     bool found = false;
     for (auto &d : devices)
         if (d.fingerprint == fingerprint) {
@@ -274,21 +309,57 @@ bool Devices::setGuest(const std::string &fingerprint, const Guest &guest)
 
 void Devices::seen(const std::string &fingerprint, long long when)
 {
-    auto devices = load();
+    bool readable = true;
+    auto devices = load(&readable);
+    bool changed = false;
     for (auto &d : devices)
-        if (d.fingerprint == fingerprint)
+        if (d.fingerprint == fingerprint && d.lastSeen != when) {
             d.lastSeen = when;
-    save(devices);
+            changed = true;
+        }
+    if (readable && changed)
+        save(devices);
 }
 
-bool Lockout::blocked(const std::string &address, Clock::time_point now) const
+namespace {
+
+// What a source is counted as: an IPv4 address as it is, an IPv6 one by its
+// /64 (a host holds a whole /64 of addresses to rotate through).
+std::string lockoutKey(const std::string &address)
 {
-    const auto it = entries_.find(address);
+    in6_addr v6{};
+    if (address.find(':') == std::string::npos || ::inet_pton(AF_INET6, address.c_str(), &v6) != 1)
+        return address;
+    if (IN6_IS_ADDR_V4MAPPED(&v6))
+        return address;
+    std::fill(v6.s6_addr + 8, v6.s6_addr + 16, static_cast<unsigned char>(0));
+    char text[INET6_ADDRSTRLEN] = "";
+    ::inet_ntop(AF_INET6, &v6, text, sizeof text);
+    return std::string(text) + "/64";
+}
+
+} // namespace
+
+bool Lockout::blocked(const std::string &source, Clock::time_point now) const
+{
+    const auto it = entries_.find(lockoutKey(source));
     return it != entries_.end() && now < it->second.until;
 }
 
-bool Lockout::fail(const std::string &address, Clock::time_point now)
+bool Lockout::fail(const std::string &source, Clock::time_point now)
 {
+    const std::string address = lockoutKey(source);
+    if (entries_.size() >= kMaxEntries && !entries_.count(address)) {
+        // Full: the quietest entry that blocks nobody goes (else the quietest).
+        auto drop = entries_.end();
+        for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+            const bool free = now >= it->second.until;
+            const bool dropFree = drop != entries_.end() && now >= drop->second.until;
+            if (drop == entries_.end() || (free && !dropFree) || (free == dropFree && it->second.last < drop->second.last))
+                drop = it;
+        }
+        entries_.erase(drop);
+    }
     Entry &entry = entries_[address];
     entry.last = now;
     entry.failures.push_back(now);
