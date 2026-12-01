@@ -1,3 +1,13 @@
+pvai (0.9.3-1) trixie; urgency=medium
+
+  * Announce switch: pvai listen ADDR --no-announce|--announce and pvai announce on|off; stored as a second token in ~/.config/pvai/listen; the daemon switches without a restart and sends a goodbye.
+  * Performance: the daemon no longer blocks on big files (fetch streams in slices; outbox copies and directory removal run in a helper process); at most 4 downloads/fetches per device, a fifth is rejected with busy; Conn reads lines without quadratic copying and drops a peer after 32 bad messages; transcript state is tracked instead of re-read; the conversation list scans at most 40 new files per call; the Codex handshake has one 2 s deadline.
+  * Session-start hint: when a task needs builds, tests or research and the user's own instructions say nothing about it, load the pvai skill and make its one-time work-style suggestion.
+  * Internal: duplicate code merged (file and hex helpers, reject helpers, binary lookup, prompt normalisation, ANSI stripping).
+  * Tests: cover batched Conn lines, the per-device transfer cap and the bad-message limit; restrict the lost-prompt check to the affected session's dropped message.
+
+ -- Marius Schumacher <marius.schumacher@phisys.com>  Tue, 01 Dec 2026 20:39:10 +0100
+
 pvai (0.9.2-1) trixie; urgency=medium
 
   * Fixes from a code audit. Daemon: prompts are cleaned of control characters before delivery (a guest could end the bracketed paste and type a command); no busy poll after a share ended; pvai pair keeps its window open while it waits; a logged-in device without hello is dropped after the pre-login time; a damaged devices.json no longer throws and is never written over; a failed pairing save answers save-failed; guest fetch protects more secrets (.aws, .gnupg, shell histories, all of .claude/.codex/.kimi and more) and ignores paths only a guest wrote; per-address handshake cap, IPv6 lockout by /64; inbox sweep by age only; guests no longer see user, installed, cwd or inbox paths.
