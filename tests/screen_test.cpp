@@ -422,6 +422,39 @@ int main()
         check(pvai::addDirAction(s, dir) == pvai::AddDirAction::Gone, "dialog gone");
     }
     {
+        // Newer Claude Code, the inbox inside a repository: the note says that
+        // trusting it trusts the whole repository. Never answered by pvai, but
+        // a screen dialog with its two options for the owner.
+        const std::string dir = "/root/.cache/pvai/inbox";
+        const std::string rule = "\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80";
+        pvai::Screen s(16, 80);
+        const std::string frame = "\x1b[2J\x1b[H" + rule + "\r\n Adding a new directory:\r\n\r\n   " + dir
+            + "\r\n\r\n This directory is part of the repository at /root. Trusting it trusts that whole\r\n repository, including its other worktrees and subdirectories.\r\n\r\n";
+        feed(s, frame + " \xE2\x9D\xAF 1. No, exit\r\n   2. Yes, add it\r\n\r\n Enter to confirm \xC2\xB7 Esc to cancel");
+        check(pvai::addDirAction(s, dir) == pvai::AddDirAction::Gone, "repository note: pvai never answers");
+        const std::string shown = pvai::screenDialog(s);
+        check(shown.find("Adding a new directory") != std::string::npos && shown.find("part of the repository") != std::string::npos, "repository note: shown as a screen dialog: " + shown);
+        const auto options = pvai::screenOptions(shown);
+        check(options.size() == 2 && options[0].label == "No, exit" && options[1].label == "Yes, add it", "repository note: both options offered");
+        // A made-up future wording: different title and note, same structure.
+        pvai::Screen f(14, 70);
+        feed(f, "\x1b[2J\x1b[H" + rule + "\r\n Grant workspace access?\r\n\r\n A note nobody wrote yet.\r\n\r\n \xE2\x9D\xAF 1. Deny\r\n   2. Grant\r\n\r\n Press Return to proceed");
+        check(pvai::addDirAction(f, dir) == pvai::AddDirAction::Gone, "unknown wording: never answered");
+        check(pvai::screenDialog(f).find("Grant workspace access?") != std::string::npos, "unknown wording, no known footer: found by the option list");
+        feed(f, "\x1b[2J\x1b[H" + rule + "\r\n Allow new thing?\r\n\r\n \xE2\x9D\xAF 1. A\r\n   2. B\r\n\r\n Hit Esc to bail out");
+        check(pvai::screenDialog(f).find("Allow new thing?") != std::string::npos, "unknown wording with an Esc hint: found by the footer structure");
+        // The plain wording with an extra note line is not the known one either.
+        pvai::Screen x(16, 80);
+        feed(x, "\x1b[2J\x1b[H Adding a new directory:\r\n\r\n   " + dir + "\r\n\r\n This session will be able to read files there.\r\n\r\n \xE2\x9D\xAF 1. No, exit\r\n   2. Yes, add it\r\n\r\n Enter to confirm \xC2\xB7 Esc to cancel");
+        check(pvai::addDirAction(x, dir) == pvai::AddDirAction::Down, "old wording with the arrow on No: Down");
+        feed(x, "\x1b[2J\x1b[H Adding a new directory:\r\n\r\n   " + dir + "\r\n\r\n Something else will happen.\r\n\r\n \xE2\x9D\xAF 1. No, exit\r\n   2. Yes, add it\r\n\r\n Enter to confirm \xC2\xB7 Esc to cancel");
+        check(pvai::addDirAction(x, dir) == pvai::AddDirAction::Gone, "an unknown note: not answered");
+        // The wrapped path (narrow terminal) still counts for the plain wording.
+        pvai::Screen n(18, 20);
+        feed(n, "\x1b[2J\x1b[H Adding a new directory\r\n\r\n /root/.cache/pvai/\r\n inbox\r\n\r\n This session will be\r\n able to read files\r\n\r\n \xE2\x9D\xAF 1. No, exit\r\n   2. Yes, add it\r\n\r\n Enter to confirm \xC2\xB7 Esc to cancel");
+        check(pvai::addDirAction(n, dir) == pvai::AddDirAction::Down, "plain wording, wrapped path: still answered");
+    }
+    {
         // A side-bordered dialog: its blank padded rows ("│   │") are no rules
         // and do not cut the title off.
         pvai::Screen s(12, 50);

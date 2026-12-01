@@ -383,7 +383,17 @@ daemon knows every live one on its host.
   (a new session asks whether to trust its folder; state `waiting` before
   Claude Code has started) or `screen` (since 0.5.13: a dialog no hook
   reports, such as a picker or a notice to confirm, read off the
-  terminal of a `pvai run` of 0.5.13 or later), else `null`.
+  terminal of a `pvai run` of 0.5.13 or later), else `null`. A `screen`
+  dialog also stands while the session is still `starting` (after the trust
+  answer, before the first SessionStart): any screen that takes the prompt
+  box's place before it has shown once (an option list with the selection
+  arrow, or a hint line such as "Enter to confirm"; after 5 s without a
+  prompt box any settled screen) is reported with `dialogInfo.text` and its
+  options. The only one `pvai` answers itself is the known add-dir question
+  for its own inbox ("This session will be able to ..."); one that says the
+  directory is part of a repository, or any unknown wording, is left to the
+  owner, whose keys (`key:down`, `key:enter`, ...) go through as for any
+  `screen` dialog. The wrapper logs such a dialog ("start dialog: ...").
 - `dialogInfo`: while `dialog` is set, what it is about, else `null` (a `screen` dialog of a failed Return also has `reason: "update-installed"` since 0.5.80, see "Delivery"):
   ```json
   {"tool": "Bash", "text": "git push origin main", "description": "Push the branch",

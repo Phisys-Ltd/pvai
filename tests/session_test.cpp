@@ -1689,6 +1689,58 @@ esac
               "trust: answered in the terminal, the next SessionStart makes it idle");
     }
 
+    // Start dialogs after the trust question (add-dir of an inbox inside a
+    // repository, and a made-up future wording): the screen reaches the app
+    // while the session is still starting, the owner's keys go through.
+    {
+        struct Case { const char *id; const char *sid; const char *text; };
+        const Case cases[] = {
+            {"wadd1", "ad-1", "Adding a new directory:\n/root/.cache/pvai/inbox\n\nThis directory is part of the repository at /root. Trusting it trusts that whole repository.\n\n"
+                              "\xE2\x9D\xAF 1. No, exit\n  2. Yes, add it\n\nEnter to confirm \xC2\xB7 Esc to cancel"},
+            {"wadd2", "ad-2", "Grant workspace access?\nA future note nobody wrote yet.\n\n\xE2\x9D\xAF 1. Deny\n  2. Grant\n\nPress Return to proceed"},
+        };
+        for (const Case &c : cases) {
+            LineClient w;
+            w.send({{"type", "register"}, {"version", kVersion}, {"id", c.id}, {"cwd", project}, {"label", "add"}, {"restart", true}, {"verify", true}});
+            w.send({{"type", "dialog"}, {"kind", "trust"}});
+            check(!waitSession(a, c.id, [](const json &s) { return s.value("dialog", "") == "trust"; }).empty(), std::string(c.id) + ": trust shown");
+            a.send({{"type", "answer"}, {"ref", 90}, {"session", c.id}, {"choice", "allow"}});
+            check(w.next("keys").value("data", "") == "\x1b[B\r", std::string(c.id) + ": the trust answer's keys");
+            check(!waitSession(a, c.id, [](const json &s) { return s.value("state", "") == "starting"; }).empty(), std::string(c.id) + ": starting after trust");
+            w.send({{"type", "screen"}, {"dialog", c.text}, {"prompt", false}});
+            const json shown = waitSession(a, c.id, [](const json &s) { return s.value("dialog", json()) == "screen"; });
+            check(!shown.empty() && shown.value("state", "") == "waiting" && sub(shown, "dialogInfo").value("text", "") == c.text
+                      && sub(shown, "dialogInfo").contains("options") && sub(shown, "dialogInfo")["options"].size() == 2,
+                  std::string(c.id) + ": the start dialog reaches the app with its options: " + shown.dump());
+            check(w.next("keys", {}, 300).empty(), std::string(c.id) + ": nothing answered by itself");
+            // Yes: arrow down, Return, through the owner's keys.
+            a.send({{"type", "answer"}, {"ref", 91}, {"session", c.id}, {"choice", "key:down"}});
+            check(w.next("keys").value("data", "") == "\x1b[B", std::string(c.id) + ": the owner's arrow goes through");
+            a.send({{"type", "answer"}, {"ref", 92}, {"session", c.id}, {"choice", "key:enter"}});
+            check(w.next("keys").value("data", "") == "\r", std::string(c.id) + ": the owner's Return goes through");
+            w.send({{"type", "screen"}, {"dialog", nullptr}, {"prompt", false}});
+            check(!waitSession(a, c.id, [](const json &s) { return s.value("state", "") == "starting" && s.value("dialog", json()).is_null(); }).empty(),
+                  std::string(c.id) + ": dialog closed, still starting");
+            hook(c.id, {{"hook_event_name", "SessionStart"}, {"session_id", c.sid}, {"source", "startup"}});
+            check(!waitSession(a, c.id, [](const json &s) { return s.value("state", "") == "idle"; }).empty(), std::string(c.id) + ": ready");
+        }
+        // No, exit: Claude ends, the session ends and says why.
+        LineClient w;
+        w.send({{"type", "register"}, {"version", kVersion}, {"id", "wadd3"}, {"cwd", project}, {"label", "add"}, {"detached", true}, {"restart", true}, {"verify", true}});
+        w.send({{"type", "dialog"}, {"kind", "trust"}});
+        waitSession(a, "wadd3", [](const json &s) { return s.value("dialog", "") == "trust"; });
+        a.send({{"type", "answer"}, {"ref", 93}, {"session", "wadd3"}, {"choice", "allow"}});
+        w.next("keys"); // the trust answer
+        waitSession(a, "wadd3", [](const json &s) { return s.value("state", "") == "starting"; });
+        w.send({{"type", "screen"}, {"dialog", cases[0].text}, {"prompt", false}});
+        waitSession(a, "wadd3", [](const json &s) { return s.value("dialog", json()) == "screen"; });
+        a.send({{"type", "answer"}, {"ref", 94}, {"session", "wadd3"}, {"choice", "key:enter"}});
+        check(w.next("keys").value("data", "") == "\r", "No, exit: Return on the preselected option, the owner's choice");
+        w.send({{"type", "exited"}, {"status", 1}, {"screen", cases[0].text}});
+        const json ended = a.next("attention", [](const json &m) { return m.value("session", "") == "wadd3" && m.value("kind", "") == "ended"; });
+        check(ended.value("kind", "") == "ended", "No, exit: the session ends with an attention: " + ended.dump());
+    }
+
     // clear (0.5.30): empties the prompt box, a draft or a command left in
     // shell mode, and the queue goes on.
     {

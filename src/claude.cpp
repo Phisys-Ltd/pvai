@@ -1263,6 +1263,11 @@ void ClaudeSession::onScreen(const std::string &text, bool prompt, const std::st
             dialogInfo_ = screenInfo(text);
         }
         changed();
+    } else if (!text.empty() && dialog_.empty() && state_ == "starting") {
+        // A dialog before the first SessionStart that no hook reports and the
+        // wrapper does not answer (add-dir of an inbox inside a repository):
+        // the owner decides. The session goes on to idle with its SessionStart.
+        openScreenDialog();
     } else if (!text.empty() && dialog_.empty() && (state_ == "idle" || state_ == "busy")) {
         if (state_ == "idle")
             openScreenDialog();
