@@ -138,10 +138,13 @@ private:
 
     std::string path_;
     off_t offset_ = 0;
+    dev_t dev_ = 0; // the file followed, to tell a replacement from a growth
+    ino_t ino_ = 0; // (0 until the file was seen)
     bool first_ = true;
     std::string partial_;
     std::deque<json> recent_;
     std::map<std::string, std::string> toolNames_; // tool_use id -> name
+    std::deque<std::string> toolOrder_;            // the ids in the order they came, oldest first
     std::size_t localOutputs_ = 0;
     std::size_t compactions_ = 0;
     std::string lastLocalOutput_;

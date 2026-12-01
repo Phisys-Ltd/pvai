@@ -388,5 +388,43 @@ int main()
         std::printf("threw: %s\n", e.what());
     }
     check(!threw, "null fields in a transcript throw nothing");
+    {
+        // A file replaced by one at least as long is read from its start.
+        const std::string file = home.path + "/replaced.jsonl", other = home.path + "/replacement.jsonl";
+        std::ofstream(file) << userLine(90, "old one") << userLine(91, "old two");
+        pvai::TranscriptTail t;
+        t.follow(file);
+        check(t.poll().size() == 2, "the old file");
+        std::ofstream(other) << userLine(92, "new one") << userLine(93, "new two") << userLine(94, "new three");
+        std::rename(other.c_str(), file.c_str());
+        std::string seen;
+        for (const auto &e : t.poll())
+            seen += e.value("text", "") + "|";
+        check(seen == "new one|new two|new three|", "a replaced file starts over: " + seen);
+    }
+    {
+        // The oldest tool id is the one forgotten, not the smallest.
+        auto use = [](const std::string &id) {
+            return pvai::json({{"type", "assistant"}, {"uuid", "a" + id}, {"message", {{"role", "assistant"}, {"content", {{{"type", "tool_use"}, {"id", id}, {"name", "Bash"}, {"input", {{"command", "ls"}}}}}}}}}).dump() + "\n";
+        };
+        auto result = [](const std::string &id) {
+            return pvai::json({{"type", "user"}, {"uuid", "r" + id}, {"message", {{"role", "user"}, {"content", {{{"type", "tool_result"}, {"tool_use_id", id}, {"content", "x"}}}}}}}).dump() + "\n";
+        };
+        const std::string file = home.path + "/tools.jsonl";
+        {
+            std::ofstream out(file);
+            out << use("zzz");
+            for (int n = 1; n <= 2000; ++n)
+                out << use("a" + std::to_string(100000 + n));
+            out << result("a100001") << result("zzz");
+        }
+        pvai::TranscriptTail t;
+        t.follow(file);
+        std::string tools;
+        for (const auto &e : t.poll())
+            if (e.value("kind", "") == "result")
+                tools += "[" + e.value("tool", "") + "]";
+        check(tools == "[Bash][]", "the oldest id is evicted: " + tools);
+    }
     return pvai::test::finish();
 }
