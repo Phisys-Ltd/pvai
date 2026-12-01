@@ -389,19 +389,31 @@ public:
     bool feed(const char *data, std::size_t n)
     {
         strip_.feed(data, n, letters_);
-        static const std::string head = "Addinganewdirectory", tail = "Thissession";
+        // The old wording ends the question with "This session ..."; newer
+        // Claude Code says "This directory is part of the repository at ..."
+        // when the inbox lies inside a repository: trusting it trusts that
+        // whole repository, so that one is never answered here (the owner
+        // decides, the screen dialog goes to the app).
+        static const std::string head = "Addinganewdirectory", tail = "Thissession", repo = "Thisdirectoryispart";
         bool match = false;
         for (;;) {
             const auto at = letters_.find(head);
             if (at == std::string::npos)
                 break;
-            const auto end = letters_.find(tail, at + head.size());
-            if (end == std::string::npos)
+            const auto plain = letters_.find(tail, at + head.size());
+            const auto inRepo = letters_.find(repo, at + head.size());
+            if (plain == std::string::npos && inRepo == std::string::npos)
                 break; // the dialog is not complete yet
+            const bool isRepo = inRepo != std::string::npos && (plain == std::string::npos || inRepo < plain);
+            const auto end = isRepo ? inRepo : plain;
+            if (!isRepo && letters_.size() < end + 21)
+                break; // the wording after it is not complete yet
             // Only the exact inbox path counts; consume the dialog either way.
-            if (letters_.compare(at + head.size(), end - at - head.size(), want_) == 0 && !want_.empty())
+            // and only with the known wording after it ("This session will be able to ...").
+            if (!isRepo && letters_.compare(at + head.size(), end - at - head.size(), want_) == 0 && !want_.empty()
+                && letters_.size() >= end + 21 && letters_.compare(end, 21, "Thissessionwillbeable") == 0)
                 match = true;
-            letters_.erase(0, end + tail.size());
+            letters_.erase(0, end + (isRepo ? repo.size() : tail.size()));
         }
         if (letters_.size() > 400)
             letters_.erase(0, letters_.size() - 200);
@@ -558,6 +570,17 @@ int runWrapper(const WrapperOptions &options)
     auto addDirLog = [&](const std::string &what) {
         if (const int fd = ::open((runtimeDir() + "/daemon.log").c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600); fd >= 0) {
             const std::string line = "pvai: session " + id + ": add-dir dialog: " + what + "\n";
+            writeAll(fd, line.data(), line.size());
+            ::close(fd);
+        }
+    };
+    // Before the prompt box has shown for the first time, any screen that
+    // takes its place is a start dialog for the owner, whatever its words.
+    bool promptEver = false;
+    const auto startedAt = Clock::now();
+    auto startLog = [&](const std::string &what) {
+        if (const int fd = ::open((runtimeDir() + "/daemon.log").c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600); fd >= 0) {
+            const std::string line = "pvai: session " + id + ": start dialog: " + what + "\n";
             writeAll(fd, line.data(), line.size());
             ::close(fd);
         }
@@ -850,6 +873,8 @@ int runWrapper(const WrapperOptions &options)
             soonest(msUntil(*resizeBackAt));
         if (screenCheckAt)
             soonest(msUntil(*screenCheckAt));
+        if (!promptEver && daemon && screenShown.empty() && !screenCheckAt)
+            soonest(std::max<long long>(250, msUntil(startedAt + std::chrono::seconds(5)))); // start watchdog
         if (typing)
             soonest(std::min(msUntil(typing->until), 50LL));
         if (held)
@@ -1129,6 +1154,8 @@ int runWrapper(const WrapperOptions &options)
                 clearBox();
             }
         }
+        if (!promptEver && daemon && screenShown.empty() && !screenCheckAt && Clock::now() - startedAt > std::chrono::seconds(5))
+            screenCheckAt = Clock::now(); // start watchdog
         if (screenCheckAt && Clock::now() >= *screenCheckAt && screen.syncOpen() && !screenSettled()) {
             // A frame is half drawn: its dialog (or lack of one) is not yet
             // what the screen shows.
@@ -1139,6 +1166,11 @@ int runWrapper(const WrapperOptions &options)
             std::string box;
             bool shell = false;
             std::string shown = screenDialog(screen);
+            // Start watchdog: no prompt box yet after 5 s and a settled screen
+            // with text on it (a wording the structure rules do not know).
+            if (shown.empty() && !promptEver && Clock::now() - startedAt > std::chrono::seconds(5) && !screen.syncOpen()
+                && !promptBox(screen, box, &shell))
+                shown = screenSnapshot(screen);
             if (shown.empty()) {
                 dialogSince.reset();
             } else if (screenShown.empty()) {
@@ -1151,6 +1183,10 @@ int runWrapper(const WrapperOptions &options)
                 }
             }
             const bool prompt = shown.empty() && promptBox(screen, box, &shell);
+            if (prompt)
+                promptEver = true;
+            if (!shown.empty() && !promptEver && shown != screenShown)
+                startLog("reported to the app, not answered: " + shown.substr(0, 300));
             const std::string mode = shown.empty() ? screenMode(screen) : modeShown;
             if (prompt && shell != shellShown) {
                 shellShown = shell;

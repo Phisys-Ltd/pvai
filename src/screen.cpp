@@ -630,6 +630,11 @@ bool footerRow(const std::string &row)
     for (const char *marker : kFooters)
         if (row.find(marker) != std::string::npos)
             return true;
+    // By structure, for wordings not listed: a hint line that names a key and
+    // what it does ("Enter to ...", "Esc to ...", "... to confirm").
+    for (const char *marker : {"Enter to ", "Esc to ", "esc to ", "enter to ", " to confirm", " to cancel", " to select", " to go back"})
+        if (row.find(marker) != std::string::npos)
+            return true;
     return false;
 }
 
@@ -852,12 +857,22 @@ AddDirAction addDirAction(const Screen &screen, const std::string &dir)
         if (row.find("Yes, add it") != std::string::npos)
             yesRow = r;
     }
-    static const std::string head = "Addinganewdirectory", tail = "Thissession";
+    static const std::string head = "Addinganewdirectory", tail = "Thissession", repo = "Thisdirectoryispart";
     const auto at = all.find(head);
     if (want.empty() || at == std::string::npos)
         return AddDirAction::Gone;
-    const auto end = all.find(tail, at + head.size());
-    if (end == std::string::npos || all.compare(at + head.size(), end - at - head.size(), want) != 0)
+    const auto plain = all.find(tail, at + head.size());
+    const auto inRepo = all.find(repo, at + head.size());
+    // The variant that says the directory is part of a repository would
+    // trust the whole repository: never answered by pvai (Gone), the owner
+    // sees it as a screen dialog.
+    if (plain == std::string::npos || (inRepo != std::string::npos && inRepo < plain))
+        return AddDirAction::Gone;
+    const auto end = plain;
+    if (all.compare(at + head.size(), end - at - head.size(), want) != 0)
+        return AddDirAction::Gone;
+    // Only the known old wording: no other note between the question and the options.
+    if (all.compare(end, 21, "Thissessionwillbeable") != 0)
         return AddDirAction::Gone;
     if (yesRow >= 0 && screen.row(yesRow).find(kPromptMark) != std::string::npos)
         return AddDirAction::Enter;
@@ -892,6 +907,23 @@ std::string screenDialog(const Screen &screen)
         }
         if (footerRow(row))
             footer = r;
+    }
+    if (footer < 0) {
+        // No footer line either: a list with the selection arrow on a
+        // numbered row, in the last rows, is a dialog all the same.
+        for (int r = screen.rows() - 1, seen2 = 0; r >= 0 && seen2 < 12; --r) {
+            const std::string row = screen.row(r);
+            if (trim(row, " ").empty())
+                continue;
+            ++seen2;
+            const std::string t = trim(row, " ");
+            if (t.compare(0, kPromptMark.size(), kPromptMark) == 0 && numberedRow(row)) {
+                footer = screen.rows() - 1;
+                while (footer > r && trim(screen.row(footer), " ").empty())
+                    --footer;
+                break;
+            }
+        }
     }
     if (footer < 0)
         return {};
