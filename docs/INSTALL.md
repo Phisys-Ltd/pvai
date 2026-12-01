@@ -120,13 +120,15 @@ pvai install-hooks
 ```
 
 or just start the first session with `pvai run -- claude`, which does the
-same when something is missing. That adds an entry `<path>/pvai hook` to
+same when something is missing. That adds an entry `'<path>/pvai' hook` (the path quoted for the shell; the stable one,
+e.g. `/opt/homebrew/bin/pvai`, when that links to this very file, so a Homebrew
+upgrade does not break it) to
 the hook events `SessionStart`, `UserPromptSubmit`, `Stop`,
-`Notification` and `PermissionRequest`, and sets `statusLine` to `<path>/pvai statusline`. A status
+`Notification` and `PermissionRequest`, and sets `statusLine` to `'<path>/pvai' statusline`. A status
 line you already had keeps printing: pvai calls it through
 `pvai statusline --chain '<your command>'`. Nothing else in the file
-changes. Before each change the previous file is kept as
-`~/.claude/settings.json.pvai-bak`. `pvai uninstall-hooks` takes the
+changes. A symlinked `settings.json` is written at its target. The first original is kept as
+`~/.claude/settings.json.pvai-bak` (an existing backup is not overwritten). `pvai uninstall-hooks` takes the
 entries out again.
 
 **The daemon after a reboot.** On its own the daemon starts when something
