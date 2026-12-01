@@ -138,6 +138,47 @@ minutes) and pairs at once, without the owner typing.
 - Every login, pairing, revoke and failure goes to the daemon's log with the
   peer address.
 
+## Local discovery (since 0.9.0)
+
+While direct access listens, the daemon announces itself on the local
+network over mDNS/DNS-SD (RFC 6762, 6763), so the app can find the host
+again after its address changed. There is no setting: it is on exactly when
+direct access listens (`pvai listen`).
+
+- Service type `_pvai._tcp.local.`, port the direct access port.
+- Instance name: the host name (short, without the domain);
+  when the port is not `7471`, `HOST (PORT)`, so two users' daemons on one
+  host do not collide.
+- SRV target: `pvai-HOST.local.`, the daemon's own name, never the
+  system's `HOST.local`: the host records of avahi or mDNSResponder are not
+  touched. A and AAAA records for it carry the addresses of the interface
+  the packet goes out on (IPv6 link-local addresses are left out, they are
+  unusable without a scope).
+- TXT: `txtvers=1`, `fp=` the TLS fingerprint exactly as pairing shows it
+  (base32), `host=` the host name, `v=` the daemon's version.
+- Interfaces: when direct access is bound to `0.0.0.0` (IPv4 addresses) or
+  `::` (all), every interface that is up, multicast-capable, not loopback
+  and not point-to-point (VPN and tunnels are left out); when it is bound to
+  one address, only the interface holding it and only that address. Link-local
+  multicast only (`224.0.0.251`, `ff02::fb`, port 5353, shared with avahi or
+  mDNSResponder); nothing is routed.
+- The daemon answers queries for the type, `_services._dns-sd._udp.local`,
+  the instance and the target, always by multicast, at most once a second
+  per kind. Records have a TTL of 120 s.
+- When listening starts, three unsolicited announcements: at once, after
+  1 s, after 2 s more. When listening is switched off, the setting changes
+  or the daemon stops, a goodbye (TTL 0). The interfaces are looked at every
+  30 s; when an address appears, changes or goes, the sockets are opened
+  again and the announcements start over. The cache-flush bit on the unique
+  records (SRV, TXT, A, AAAA) replaces what neighbours cached.
+- The daemon's log has one line `mdns: announcing NAME._pvai._tcp on
+  IFACES` per start or change, and one per error.
+
+A client treats what it finds as a hint where to dial and nothing more: a
+host is accepted only if the key it presents in the TLS handshake is the one
+the app paired with. The name and the TXT keys, `fp` included, create no
+trust.
+
 ## Sessions
 
 A session is one Claude Code process under `pvai run`: started by the owner

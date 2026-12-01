@@ -87,5 +87,7 @@ pvai peers                           # the sessions it can go to, also on other 
 ## Licence
 
 Apache License 2.0, see `LICENSE`. `third_party/qrcodegen` is Nayuki's QR
-Code generator under the MIT licence (its own `LICENSE` there). The
+Code generator under the MIT licence (its own `LICENSE` there);
+`third_party/mdns` is mjansson's mDNS/DNS-SD header, public domain (its
+own `LICENSE` there). The
 PhiVoice AI app for macOS is a separate, proprietary product of Phisys Ltd.

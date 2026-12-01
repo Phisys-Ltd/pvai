@@ -12,6 +12,7 @@
 #include "claude.h"
 #include "codex_backend.h"
 #include "kimi_backend.h"
+#include "mdns.h"
 #include "common.h"
 #include "skill.h"
 #include "inbox.h"
@@ -459,6 +460,9 @@ public:
             for (const auto &peer : peers_)
                 fds.push_back({peer->conn->fd(),
                                static_cast<short>(POLLIN | (peer->conn->wantsWrite() || (peer->download && peer->download->remaining > 0) ? POLLOUT : 0)), 0});
+            const std::size_t firstMdns = fds.size();
+            for (const int fd : mdns_.fds())
+                fds.push_back({fd, POLLIN, 0});
             if (::poll(fds.data(), fds.size(), nextTimeout()) < 0 && errno != EINTR)
                 return 1;
             refreshGuests();
@@ -476,10 +480,15 @@ public:
                 acceptDirect();
             if (appFd_ >= 0 && fds[3].fd == appFd_ && (fds[3].revents & POLLIN))
                 accept(appFd_, true, false);
+            for (std::size_t i = firstMdns; i < fds.size(); ++i)
+                if (fds[i].revents) {
+                    mdns_.service();
+                    break;
+                }
             // Peers, jobs and handshakes may be added or dropped while
             // handling; walk snapshots.
             std::vector<Peer *> ready;
-            for (std::size_t i = firstPeer; i < fds.size(); ++i)
+            for (std::size_t i = firstPeer; i < firstMdns; ++i)
                 if (fds[i].revents)
                     ready.push_back(peers_[i - firstPeer].get());
             std::vector<pid_t> readable;
@@ -505,6 +514,7 @@ public:
             for (const auto &backend : backends_)
                 guarded(backend->name() + " tick", [&] { backend->tick(Clock::now()); });
             directTick();
+            mdns_.tick(Clock::now());
             expireProposals();
             expireKept();
             sweepSessions();
@@ -528,6 +538,7 @@ public:
                     if (pending)
                         ::poll(nullptr, 0, 20);
                 }
+                mdns_.stop();
                 logLine("stopped");
                 return 0;
             }
@@ -2298,6 +2309,9 @@ private:
     }
 
 
+    // Announces the host on the local network while direct access listens.
+    mdns::Announcer mdns_{[](const std::string &text) { logLine(text); }};
+
     int nextTimeout() const
     {
         std::optional<Clock::time_point> next;
@@ -2313,6 +2327,7 @@ private:
             take(job.ended ? Clock::now() + std::chrono::milliseconds(20) : job.deadline);
         take(setup_->deadline());
         take(directDeadline());
+        take(mdns_.deadline());
         take(shareDeadline());
         if (!kept_.empty())
             take(kept_.front().expires);
@@ -2370,6 +2385,7 @@ private:
         if (direct_.fd >= 0) {
             ::close(direct_.fd);
             direct_.fd = -1;
+            mdns_.stop();
             logLine("direct access off" + (listenSpec_.empty() ? "" : " (was " + listenSpec_ + ")"));
         }
         listenSpec_ = spec;
@@ -2408,6 +2424,7 @@ private:
         direct_.address = address;
         direct_.port = port;
         logLine("direct access on " + spec + ", fingerprint " + tls_->fingerprint());
+        mdns_.start(mdns::makeService(hostName(), port, tls_->fingerprint(), kVersion), address);
     }
 
     static bool parseListen(const std::string &spec, std::string &address, int &port)
