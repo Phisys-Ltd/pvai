@@ -107,8 +107,10 @@ step check
 // Without escape sequences and carriage returns.
 std::string plain(const std::string &text)
 {
-    static const std::regex escapes("\x1b\\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\\][^\x07\x1b]*(\x07|\x1b\\\\)|\x1b[@-Z\\\\-_]|\r");
-    return std::regex_replace(text, escapes, "");
+    std::string out;
+    out.reserve(text.size());
+    AnsiStripper().feed(text.data(), text.size(), [&](char c) { out += c; });
+    return out;
 }
 
 std::string lastLine(const std::string &text)
