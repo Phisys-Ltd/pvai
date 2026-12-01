@@ -589,20 +589,29 @@ public:
 
     // ---- Host ----
 
-    void broadcast(const json &message) override
+    // `message` to every peer `wanted` selects: the serialised line once for
+    // the owners' peers, a guest's own view for a guest.
+    template <class Wanted>
+    void deliver(const json &message, Wanted wanted)
     {
         std::string wire;
-        for (auto &peer : peers_)
-            if (peer->kind == Kind::App && !peer->detached()) {
-                if (peer->guest) {
-                    if (const auto view = guestView(*peer, message))
-                        peer->conn->send(*view);
-                    continue;
-                }
-                if (wire.empty())
-                    wire = Conn::line(message);
-                peer->conn->sendRaw(wire);
+        for (auto &peer : peers_) {
+            if (!wanted(*peer))
+                continue;
+            if (peer->guest) {
+                if (const auto view = guestView(*peer, message))
+                    peer->conn->send(*view);
+                continue;
             }
+            if (wire.empty())
+                wire = Conn::line(message);
+            peer->conn->sendRaw(wire);
+        }
+    }
+
+    void broadcast(const json &message) override
+    {
+        deliver(message, [](const Peer &peer) { return peer.kind == Kind::App && !peer.detached(); });
     }
 
     void sessionsChanged() override { sessionsDirty_ = true; }
@@ -610,18 +619,7 @@ public:
 
     void toSubscribers(const std::string &id, const json &message) override
     {
-        std::string wire;
-        for (auto &peer : peers_)
-            if (peer->subscriptions.count(id)) {
-                if (peer->guest) {
-                    if (const auto view = guestView(*peer, message))
-                        peer->conn->send(*view);
-                    continue;
-                }
-                if (wire.empty())
-                    wire = Conn::line(message);
-                peer->conn->sendRaw(wire);
-            }
+        deliver(message, [&](const Peer &peer) { return peer.subscriptions.count(id) > 0; });
     }
 
     Session *session(const std::string &id) override
@@ -830,7 +828,7 @@ private:
         UploadState &up = *peer->upload;
         logLine("upload to " + (up.session.empty() ? std::string("?") : up.session) + " rejected: " + reason);
         up.file.reset(); // the .part goes
-        peer->conn->send({{"type", "rejected"}, {"ref", up.ref}, {"session", up.session}, {"reason", reason}});
+        rejectWith(peer, up.ref, reason, {{"session", up.session}});
         up.drain = std::min(drain, kMaxDrain);
         if (up.drain == 0)
             peer->conn->closeAfterFlush();
@@ -962,7 +960,7 @@ private:
         const json fileId = goodRequest ? message["file"] : json();
         auto fail = [&](const char *reason) {
             logLine(std::string("download rejected: ") + reason);
-            peer->conn->send({{"type", "rejected"}, {"ref", ref}, {"proposal", proposalId}, {"file", fileId}, {"reason", reason}});
+            rejectWith(peer, ref, reason, {{"proposal", proposalId}, {"file", fileId}});
             peer->conn->closeAfterFlush();
         };
         if (!goodRequest)
@@ -1015,7 +1013,7 @@ private:
         auto fail = [&](const char *reason) {
             logLine("fetch of " + (sessionField.is_string() ? sessionField.get<std::string>() : std::string("?")) + " " + shown
                     + " rejected: " + reason);
-            peer->conn->send({{"type", "rejected"}, {"ref", ref}, {"session", sessionField}, {"reason", reason}});
+            rejectWith(peer, ref, reason, {{"session", sessionField}});
             peer->conn->closeAfterFlush();
         };
         Session *target = sessionField.is_string() ? session(sessionField.get<std::string>()) : nullptr;
@@ -1349,7 +1347,7 @@ private:
         if (reason.empty())
             reason = setup_->install(chosen->name(), ref);
         if (!reason.empty())
-            peer->conn->send({{"type", "rejected"}, {"ref", ref}, {"reason", reason}});
+            rejectWith(peer, ref, reason);
         else
             logLine("install of " + chosen->name() + " started");
     }
@@ -1369,7 +1367,7 @@ private:
         else if (reason.empty())
             reason = chosen->ownAuth() ? chosen->loginCancel() : setup_->loginCancel(chosen->name());
         if (!reason.empty())
-            peer->conn->send({{"type", "rejected"}, {"ref", ref}, {"reason", reason}});
+            rejectWith(peer, ref, reason);
         else if (type == "login")
             logLine("login of " + chosen->name() + (message.value("method", "") == "token" ? " (token)" : "") + " started");
     }
@@ -1390,7 +1388,7 @@ private:
         if (reason.empty() && !storeClaudeToken(value.get<std::string>()))
             reason = "cannot-store-token";
         if (!reason.empty()) {
-            peer->conn->send({{"type", "rejected"}, {"ref", ref}, {"reason", reason}});
+            rejectWith(peer, ref, reason);
             return;
         }
         logLine("token of " + chosen->name() + " stored");
@@ -1419,7 +1417,7 @@ private:
             reason = chosen->ownAuth() ? (setup_->busy(chosen->name()) ? "busy" : chosen->logout(ref))
                                        : setup_->logout(chosen->name(), chosen->program(), ref);
         if (!reason.empty())
-            peer->conn->send({{"type", "rejected"}, {"ref", ref}, {"reason", reason}});
+            rejectWith(peer, ref, reason);
         else
             logLine("logout of " + chosen->name() + " started");
     }
@@ -1707,16 +1705,16 @@ private:
                     request.args.push_back(arg.get<std::string>());
         struct stat st;
         if (request.cwd.empty() || request.cwd[0] != '/' || ::stat(request.cwd.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
-            peer->conn->send({{"type", "rejected"}, {"ref", ref}, {"reason", "bad-cwd"}});
+            rejectWith(peer, ref, "bad-cwd");
             return;
         }
         Backend *chosen = backend(message.value("assistant", "claude"));
         if (!chosen) {
-            peer->conn->send({{"type", "rejected"}, {"ref", ref}, {"reason", "unknown-assistant"}});
+            rejectWith(peer, ref, "unknown-assistant");
             return;
         }
         if (!chosen->installedHere()) {
-            peer->conn->send({{"type", "rejected"}, {"ref", ref}, {"reason", "not-installed"}});
+            rejectWith(peer, ref, "not-installed");
             return;
         }
         const auto serial = peer->serial;
@@ -1725,7 +1723,7 @@ private:
             if (!peer)
                 return;
             if (!reason.empty())
-                peer->conn->send({{"type", "rejected"}, {"ref", ref}, {"reason", reason}});
+                rejectWith(peer, ref, reason);
             else
                 peer->conn->send({{"type", "started"}, {"ref", ref}, {"session", id}});
         });
@@ -1769,7 +1767,7 @@ private:
             if (reason.empty())
                 peer->conn->send({{"type", "forgotten"}, {"ref", ref}, {"assistant", assistant}, {"cwd", cwd}, {"id", id}});
             else
-                peer->conn->send({{"type", "rejected"}, {"ref", ref}, {"assistant", assistant}, {"cwd", cwd}, {"id", id}, {"reason", reason}});
+                rejectWith(peer, ref, reason, {{"assistant", assistant}, {"cwd", cwd}, {"id", id}});
         };
         Backend *chosen = backend(assistant);
         if (!chosen)
@@ -1896,9 +1894,30 @@ private:
         return {{"type", "browse"}, {"path", path}, {"dirs", dirs}, {"ok", !ec}};
     }
 
-    void reject(Peer *peer, const json &ref, const std::string &id, const std::string &reason)
+    // A `rejected` answer to the request `ref`; `extra`: more members (the
+    // session, the proposal, ...) the app matches it by.
+    static json rejection(const json &ref, const std::string &reason, const json &extra = json::object())
     {
-        peer->conn->send({{"type", "rejected"}, {"ref", ref}, {"session", id}, {"reason", reason}});
+        json answer = {{"type", "rejected"}, {"ref", ref}, {"reason", reason}};
+        for (const auto &[key, value] : extra.items())
+            answer[key] = value;
+        return answer;
+    }
+
+    static void rejectWith(Peer *peer, const json &ref, const std::string &reason, const json &extra = json::object())
+    {
+        peer->conn->send(rejection(ref, reason, extra));
+    }
+
+    // The same for a request that has no ref: a client still in the pairing handshake.
+    static void rejectUnnumbered(Peer *peer, const std::string &reason)
+    {
+        peer->conn->send({{"type", "rejected"}, {"reason", reason}});
+    }
+
+    static void reject(Peer *peer, const json &ref, const std::string &id, const std::string &reason)
+    {
+        rejectWith(peer, ref, reason, {{"session", id}});
     }
 
     // What a client asks of one session: `run` answers a reason to reject,
@@ -2188,9 +2207,7 @@ private:
         const std::string replyTo = message.value("replyTo", "");
         const std::string text = trim(message.value("text", ""));
         const std::string from = oneLine(message.value("from", ""), 64);
-        auto reject = [&](const char *reason) {
-            peer->conn->send({{"type", "rejected"}, {"ref", ref}, {"reason", reason}});
-        };
+        auto reject = [&](const char *reason) { rejectWith(peer, ref, reason); };
         // `files`: absolute paths, checked here; the copies come after the other checks.
         std::vector<std::string> sources;
         if (message.contains("files") && !message["files"].is_null()) {
@@ -2294,7 +2311,7 @@ private:
                 dropped.push_back({{"session", session->id()}, {"ref", p.ref}, {"text", p.text}});
         }
         if (!dropped.empty() && !message.value("force", false)) {
-            peer->conn->send({{"type", "rejected"}, {"ref", ref}, {"reason", "queued"}, {"waiting", waiting}});
+            rejectWith(peer, ref, "queued", {{"waiting", waiting}});
             return;
         }
         if (!dropped.empty()) {
@@ -2704,9 +2721,7 @@ private:
     void onPair(Peer *peer, const json &message)
     {
         peer->conn->closeAfterFlush();
-        auto reject = [&](const char *reason) {
-            peer->conn->send({{"type", "rejected"}, {"reason", reason}});
-        };
+        auto reject = [&](const char *reason) { rejectUnnumbered(peer, reason); };
         const bool windowOpen = window_ && Clock::now() < window_->until;
         if (!windowOpen && !invitesOpen()) {
             reject("no-window");
@@ -3014,7 +3029,7 @@ private:
         const json sessionField = message.contains("session") && message["session"].is_string() ? message["session"] : json();
         auto refuse = [&](const std::string &reason) {
             logLine("guest \"" + peer->deviceName + "\": " + type + " refused: " + reason);
-            peer->conn->send({{"type", "rejected"}, {"ref", ref}, {"session", sessionField}, {"reason", reason}});
+            rejectWith(peer, ref, reason, {{"session", sessionField}});
             if (type == "upload" || type == "download" || type == "fetch")
                 peer->conn->closeAfterFlush(); // what follows is not lines, or not for it
             return false;
@@ -3099,7 +3114,7 @@ private:
     // The device that proved an invitation's code becomes a guest of its session.
     void pairGuest(Peer *peer, const PairRequest &request, const Invite &invite)
     {
-        auto reject = [&](const char *reason) { peer->conn->send({{"type", "rejected"}, {"reason", reason}}); };
+        auto reject = [&](const char *reason) { rejectUnnumbered(peer, reason); };
         Session *target = session(invite.session);
         if (!target) {
             reject("no-window");
@@ -3169,11 +3184,8 @@ private:
                 peer->conn->closeAfterFlush();
         };
         auto reject = [&](const std::string &reason, const std::string &text = {}) {
-            json reply = {{"type", "rejected"}, {"ref", ref}, {"reason", reason}};
-            if (!text.empty())
-                reply["text"] = text;
             logLine(type + " refused: " + reason);
-            answer(reply);
+            answer(rejection(ref, reason, text.empty() ? json::object() : json{{"text", text}}));
         };
         auto field = [&](const char *key) {
             return message.contains(key) && message[key].is_string() ? message[key].get<std::string>() : std::string();
