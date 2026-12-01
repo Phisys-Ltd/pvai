@@ -10,6 +10,7 @@
 
 #include <deque>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <map>
 #include <string>
@@ -37,6 +38,22 @@ bool isAgentMessage(const std::string &text);
 // </pasted_content id="...">, also around only a part of the text) and
 // without the whitespace around it. Unchanged when there is no frame.
 std::string stripPasteFrame(const std::string &text);
+// The text of a prompt as the owner wrote it: `text` without the paste
+// frame, trimmed, and without the mic mark (a spoken prompt). The one form
+// to compare a typed prompt with what a transcript or a hook reports.
+std::string plainPrompt(const std::string &text);
+// Whether `text` starts with the mic mark (a spoken prompt).
+bool hasMicMark(const std::string &text);
+// `text` without a leading mic mark.
+std::string dropMicMark(const std::string &text);
+// The last `maxBytes` of a file, from the start of its first whole line
+// (`dropPartial`) or from the byte they start at. `truncated` says that
+// the file goes on before the window. Empty when it cannot be read.
+std::string readTailWindow(const std::string &path, std::size_t maxBytes, bool dropPartial = true, bool *truncated = nullptr);
+// Calls `line` with each line of the file's first `maxBytes` bytes, until it
+// returns false. Reads in chunks; a line longer than `maxLine` is skipped
+// without being held whole.
+void forEachLine(const std::string &path, std::size_t maxBytes, std::size_t maxLine, const std::function<bool(const std::string &)> &line);
 // A line Claude Code keeps for itself: meta lines, and the summary a
 // compaction leaves as a user line (isCompactSummary).
 bool isBookkeeping(const json &line);
@@ -64,6 +81,11 @@ public:
     // Reads what was appended and returns the new entries.
     std::vector<json> poll();
     const std::deque<json> &recent() const { return recent_; }
+    // Whether a turn runs as far as the lines read so far say (the same
+    // answer as turnRunning() on the file, without reading it again; poll()
+    // first for the newest). runAt: the unix time of the last line that
+    // said running (left alone without one).
+    bool turnRunningNow(long long *runAt = nullptr) const;
     // How many local slash commands (/compact, /context, /model...) have
     // finished: each ends with an output entry, even an empty one. No hook
     // fires for them.
@@ -158,10 +180,12 @@ private:
     std::size_t authFailures_ = 0, replies_ = 0;
     std::string authFailedAt_;
     bool turnRunning_ = false, turnEnds_ = false, windowed_ = false;
+    long long runAt_ = 0;  // the last line that said running was written then
     long long noteAt_ = 0; // an unanswered task notification, written then
     std::deque<std::string> queued_;
     std::vector<std::string> absorbed_;
     std::map<std::string, std::filesystem::file_time_type> endedTasks_;
+    static constexpr std::size_t kMaxEndedTasks = 256;
 };
 
 } // namespace pvai

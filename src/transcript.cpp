@@ -1,5 +1,6 @@
 #include "transcript.h"
 #include "text.h"
+#include "session.h"
 
 #include <sys/stat.h>
 
@@ -131,6 +132,85 @@ std::string stripPasteFrame(const std::string &text)
     return out.substr(first, out.find_last_not_of(" \t\r\n") - first + 1);
 }
 
+bool hasMicMark(const std::string &text)
+{
+    return text.rfind(kMicMark, 0) == 0;
+}
+
+std::string dropMicMark(const std::string &text)
+{
+    return hasMicMark(text) ? text.substr(std::strlen(kMicMark)) : text;
+}
+
+std::string plainPrompt(const std::string &text)
+{
+    const std::string trimmed = trim(stripPasteFrame(text), " \t\r\n");
+    return hasMicMark(trimmed) ? trim(trimmed.substr(std::strlen(kMicMark)), " \t\r\n") : trimmed;
+}
+
+std::string readTailWindow(const std::string &path, std::size_t maxBytes, bool dropPartial, bool *truncated)
+{
+    if (truncated)
+        *truncated = false;
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        return {};
+    in.seekg(0, std::ios::end);
+    const std::streamoff size = in.tellg();
+    if (size <= 0)
+        return {};
+    const std::streamoff from = std::max<std::streamoff>(0, size - static_cast<std::streamoff>(maxBytes));
+    in.seekg(from);
+    std::string data(static_cast<std::size_t>(size - from), '\0');
+    in.read(data.data(), static_cast<std::streamsize>(data.size()));
+    data.resize(static_cast<std::size_t>(in.gcount()));
+    if (from > 0) {
+        if (truncated)
+            *truncated = true;
+        if (dropPartial) {
+            const auto nl = data.find('\n');
+            data.erase(0, nl == std::string::npos ? data.size() : nl + 1);
+        }
+    }
+    return data;
+}
+
+void forEachLine(const std::string &path, std::size_t maxBytes, std::size_t maxLine, const std::function<bool(const std::string &)> &line)
+{
+    std::ifstream in(path, std::ios::binary);
+    std::string chunk(64 * 1024, '\0'), current;
+    bool skipping = false; // inside a line that is too long
+    std::size_t read = 0;
+    while (in && read < maxBytes) {
+        in.read(chunk.data(), static_cast<std::streamsize>(std::min(chunk.size(), maxBytes - read)));
+        const auto got = static_cast<std::size_t>(in.gcount());
+        if (got == 0)
+            break;
+        read += got;
+        std::size_t start = 0;
+        while (start < got) {
+            const auto nl = static_cast<const char *>(std::memchr(chunk.data() + start, '\n', got - start));
+            const std::size_t end = nl ? static_cast<std::size_t>(nl - chunk.data()) : got;
+            if (!skipping) {
+                current.append(chunk.data() + start, end - start);
+                if (current.size() > maxLine) {
+                    skipping = true;
+                    current.clear();
+                }
+            }
+            if (!nl)
+                break;
+            if (!skipping && !line(current))
+                return;
+            skipping = false;
+            current.clear();
+            start = end + 1;
+        }
+    }
+    if (!skipping && !current.empty())
+        line(current);
+}
+
 std::string commandFile(const std::string &command)
 {
     std::string found;
@@ -245,21 +325,17 @@ bool skippable(const char *line, std::size_t n)
 
 bool turnRunning(const std::string &path, long long *runAt)
 {
-    std::ifstream in(path, std::ios::binary);
-    if (!in)
-        return false;
-    in.seekg(0, std::ios::end);
-    const std::streamoff size = in.tellg();
-    in.seekg(std::max<std::streamoff>(0, size - 4 * 1024 * 1024));
-    std::string line;
+    const std::string data = readTailWindow(path, 4 * 1024 * 1024);
     bool running = false, ends = false;
     long long noteAt = 0;
-    if (size > 4 * 1024 * 1024)
-        std::getline(in, line); // a partial first line
-    while (std::getline(in, line)) {
-        if (skippable(line.data(), line.size()))
+    std::size_t start = 0;
+    for (std::size_t end; (end = data.find('\n', start)) != std::string::npos || start < data.size(); start = end + 1) {
+        if (end == std::string::npos)
+            end = data.size();
+        if (skippable(data.data() + start, end - start))
             continue;
-        turnStep(json::parse(line, nullptr, false), running, ends, noteAt, runAt);
+        turnStep(json::parse(data.begin() + static_cast<long>(start), data.begin() + static_cast<long>(end), nullptr, false),
+                 running, ends, noteAt, runAt);
     }
     // A turn end is not needed: an answer after the last one (or none at
     // all, in a window that holds no end) is a turn that goes on.
@@ -285,24 +361,20 @@ static bool queuedPrompt(const json &line, std::string &text)
 
 bool lastPromptSpoken(const std::string &path)
 {
-    std::ifstream in(path, std::ios::binary);
-    if (!in)
-        return false;
-    in.seekg(0, std::ios::end);
-    const std::streamoff size = in.tellg();
-    in.seekg(std::max<std::streamoff>(0, size - 4 * 1024 * 1024));
-    std::string line;
-    if (size > 4 * 1024 * 1024)
-        std::getline(in, line); // a partial first line
+    const std::string data = readTailWindow(path, 4 * 1024 * 1024);
     bool spoken = false;
-    while (std::getline(in, line)) {
+    std::size_t start = 0;
+    for (std::size_t end; (end = data.find('\n', start)) != std::string::npos || start < data.size(); start = end + 1) {
+        if (end == std::string::npos)
+            end = data.size();
+        const std::string line = data.substr(start, end - start);
         if (skippable(line.data(), line.size())
             || (line.find("\"user\"") == std::string::npos && line.find("queued_command") == std::string::npos))
             continue;
         const json entry = json::parse(line, nullptr, false);
         if (std::string queued; entry.is_object() && queuedPrompt(entry, queued)) {
             if (queued[0] != '/')
-                spoken = queued.rfind("\xF0\x9F\x8E\x99 ", 0) == 0;
+                spoken = hasMicMark(queued);
             continue;
         }
         if (!entry.is_object() || str(entry, "type") != "user" || flag(entry, "isSidechain") || isBookkeeping(entry)
@@ -314,9 +386,16 @@ bool lastPromptSpoken(const std::string &path)
         const std::string text = stripPasteFrame(content.get<std::string>());
         if (isMachinePrompt(text) || text.empty() || text[0] == '/')
             continue;
-        spoken = text.rfind("\xF0\x9F\x8E\x99 ", 0) == 0;
+        spoken = hasMicMark(text);
     }
     return spoken;
+}
+
+bool TranscriptTail::turnRunningNow(long long *runAt) const
+{
+    if (runAt && runAt_ > 0)
+        *runAt = runAt_;
+    return turnRunning_ || freshNote(noteAt_);
 }
 
 std::optional<bool> TranscriptTail::turnRunningSeen() const
@@ -362,7 +441,7 @@ void TranscriptTail::resetState()
     authFailures_ = replies_ = 0;
     authFailedAt_.clear();
     turnRunning_ = turnEnds_ = windowed_ = false;
-    noteAt_ = 0;
+    noteAt_ = runAt_ = 0;
     queued_.clear();
     absorbed_.clear();
     endedTasks_.clear();
@@ -413,7 +492,7 @@ std::vector<json> TranscriptTail::poll()
         if (!line.is_object())
             continue;
         try {
-            turnStep(line, turnRunning_, turnEnds_, noteAt_);
+            turnStep(line, turnRunning_, turnEnds_, noteAt_, &runAt_);
             take(line, out);
         } catch (const json::exception &) {
             // A line of the wrong shape: skipped.
@@ -493,8 +572,14 @@ void TranscriptTail::take(const json &line, std::vector<json> &out)
     if (!flag(line, "isSidechain")) {
         if (const std::string text = notificationText(line); text.find("<task-notification>") != std::string::npos) {
             const std::string id = tagValue(text, "task-id"), status = tagValue(text, "status");
-            if (!id.empty() && (status == "killed" || status == "failed" || status == "completed"))
+            if (!id.empty() && (status == "killed" || status == "failed" || status == "completed")) {
                 endedTasks_[id] = std::filesystem::file_time_type::clock::now();
+                if (endedTasks_.size() > kMaxEndedTasks) { // the oldest go
+                    const auto oldest = std::min_element(endedTasks_.begin(), endedTasks_.end(),
+                                                         [](const auto &x, const auto &y) { return x.second < y.second; });
+                    endedTasks_.erase(oldest);
+                }
+            }
         }
     }
     // A hand-back is taken up like a task notification, with no hook.
