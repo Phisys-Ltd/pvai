@@ -350,7 +350,7 @@ void ClaudeSession::submit(const Prompt &original)
     const bool pasteChecked = verify_ && !verify && typedUnchecked_;
     sendUnchecked_ = false;
     {
-        std::string shown = prompt.text.substr(0, 40);
+        std::string shown = cut(prompt.text, 40);
         std::replace(shown.begin(), shown.end(), '\n', ' ');
         host_.log(id_ + ": types " + shown + (verify ? " (verify)" : " (unchecked)"));
     }
@@ -393,7 +393,7 @@ std::string ClaudeSession::answer(const std::string &choice)
 {
     if (state_ != "waiting" || dialog_.empty())
         return "no-dialog";
-    host_.log(id_ + ": answer " + choice.substr(0, 40));
+    host_.log(id_ + ": answer " + cut(choice, 40));
     if (dialog_ == "question" && dialogInfo_.is_object() && dialogInfo_.contains("questions")
         && (choice.rfind("option:", 0) == 0 || choice.rfind("text:", 0) == 0 || choice == "next"))
         return answerQuestion(choice);
@@ -1274,7 +1274,7 @@ void ClaudeSession::onTyped(bool ok, const std::string &screen, const std::strin
         // box never showed the paste): not typed again by itself, the owner
         // looks at the screen.
         host_.log(id_ + ": typed anyway, the box did not show the paste");
-        const std::string text = inFlight_->text.substr(0, 40);
+        const std::string text = cut(inFlight_->text, 40);
         notDelivered(screen, false);
         attention("stuck", text);
         return;
@@ -1288,7 +1288,7 @@ void ClaudeSession::onTyped(bool ok, const std::string &screen, const std::strin
         // times in 3 minutes.
         if (++inFlight_->typedFailures >= kTypedTries) {
             host_.log(id_ + ": typed check failed " + std::to_string(kTypedTries) + " times, waits for the owner");
-            const std::string text = inFlight_->text.substr(0, 40);
+            const std::string text = cut(inFlight_->text, 40);
             inFlight_->typedFailures = 0;
             notDelivered(screen, false);
             attention("stuck", text);
@@ -1558,7 +1558,7 @@ void ClaudeSession::onSubmitted(bool ok, const std::string &why, const std::stri
     if (ok || !submitCheck_)
         return;
     if (slashPending_) {
-        host_.log(id_ + ": " + slashText_.substr(0, 40) + " stayed in the prompt box, cleared" + boxAndFooter(screen));
+        host_.log(id_ + ": " + cut(slashText_, 40) + " stayed in the prompt box, cleared" + boxAndFooter(screen));
         slashPending_ = false;
         if (slashModel_)
             modelDone("failed", "did not run");
@@ -1569,14 +1569,14 @@ void ClaudeSession::onSubmitted(bool ok, const std::string &why, const std::stri
             turnOver();
             deliver();
         }
-        attention("stuck", slashText_.substr(0, 40));
+        attention("stuck", cut(slashText_, 40));
         changed();
         return;
     }
     if (!inFlight_ || state_ != "busy")
         return;
     const std::string text = inFlight_->text;
-    std::string shown = text.substr(0, 40);
+    std::string shown = cut(text, 40);
     std::replace(shown.begin(), shown.end(), '\n', ' ');
     // Never typed again by itself: Claude Code may have taken it after all
     // (a compaction it started first), and a second copy would be a second
@@ -1599,12 +1599,12 @@ void ClaudeSession::onSubmitted(bool ok, const std::string &why, const std::stri
         turnOver();
         lost(prompt, "the Return did not take twice");
         dropStuck("", false);
-        attention("stuck", text.substr(0, 40));
+        attention("stuck", cut(text, 40));
         return;
     }
     returnFailed_ = true;
     notDelivered("Claude Code did not take the Return for:\n" + shown, false, false, reason);
-    attention("stuck", text.substr(0, 40));
+    attention("stuck", cut(text, 40));
 }
 
 void ClaudeSession::tick(Clock::time_point now)
@@ -1643,7 +1643,7 @@ void ClaudeSession::tick(Clock::time_point now)
         // dropped (the app would offer a resend and it would arrive twice),
         // not typed again: it counts as delivered, the owner is told.
         if (inFlight_ && queuedInClaude_ && state_ == "idle") {
-            const std::string text = inFlight_->text.substr(0, 40);
+            const std::string text = cut(inFlight_->text, 40);
             host_.log(id_ + ": the prompt is still in Claude Code's own queue, counted as delivered");
             delivered();
             attention("stuck", "In Claude Code's queue: " + text);
@@ -1663,7 +1663,7 @@ void ClaudeSession::tick(Clock::time_point now)
     if (modeDeadline_ && now >= *modeDeadline_)
         modeDone("failed", "no change on the screen");
     if (slashAbandoned(now)) {
-        host_.log(id_ + ": " + slashText_.substr(0, 40) + " wrote no output and the screen shows no work: taken as done");
+        host_.log(id_ + ": " + cut(slashText_, 40) + " wrote no output and the screen shows no work: taken as done");
         slashPending_ = false;
         state_ = "idle";
         turnOver();
@@ -1676,7 +1676,7 @@ void ClaudeSession::tick(Clock::time_point now)
         modelAt_.reset();
         if (slashPending_ && (slashModel_ || slashEffort_)) {
             slashPending_ = false;
-            host_.log(id_ + ": " + slashText_.substr(0, 40) + " output: no answer");
+            host_.log(id_ + ": " + cut(slashText_, 40) + " output: no answer");
             if (slashModel_)
                 modelDone("failed", "no answer");
             if (slashEffort_)
