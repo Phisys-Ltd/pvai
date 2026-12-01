@@ -1700,7 +1700,7 @@ private:
                     loadListen();
                     peer->conn->send({{"type", "listening"}, {"spec", listenSpec_}, {"ok", direct_.fd >= 0 || listenSpec_.empty()},
                                       {"error", listenSpec_.empty() || direct_.fd >= 0 ? "" : listenError_},
-                                      {"fingerprint", tls_ ? tls_->fingerprint() : ""}});
+                                      {"fingerprint", tls_ ? tls_->fingerprint() : ""}, {"announce", announce_}});
                     peer->conn->closeAfterFlush();
                 }
                 return;
@@ -2683,15 +2683,18 @@ private:
         return static_cast<long long>(std::time(nullptr));
     }
 
-    // ~/.config/pvai/listen: "ADDR:PORT" (IPv6 as [ADDR]:PORT), or absent.
+    // ~/.config/pvai/listen: "ADDR:PORT" (IPv6 as [ADDR]:PORT) or off, and
+    // no-announce (see ListenSetting); absent: off, announce. Read again on
+    // every `listen` request, so a change needs no restart.
     void loadListen()
     {
-        std::string spec;
-        std::ifstream in(configDir() + "/listen");
-        std::getline(in, spec);
-        spec = trim(spec);
-        if (spec == listenSpec_ && (spec.empty() || direct_.fd >= 0))
+        const ListenSetting setting = readListenSetting(configDir() + "/listen");
+        const std::string &spec = setting.spec;
+        announce_ = setting.announce;
+        if (spec == listenSpec_ && (spec.empty() || direct_.fd >= 0)) {
+            announceNow(); // only the announce flag may have changed
             return;
+        }
         listenError_.clear();
         if (direct_.fd >= 0) {
             ::close(direct_.fd);
@@ -2735,7 +2738,21 @@ private:
         direct_.address = address;
         direct_.port = port;
         logLine("direct access on " + spec + ", fingerprint " + tls_->fingerprint());
-        mdns_.start(mdns::makeService(hostName(), port, tls_->fingerprint(), kVersion), address);
+        announceNow();
+    }
+
+    // The announcement follows the setting: on while direct access listens and
+    // announcing is on; off (with the goodbye) otherwise. Already running stays as it is.
+    void announceNow()
+    {
+        if (direct_.fd < 0 || !announce_) {
+            if (mdns_.active())
+                logLine("mdns: announcing off");
+            mdns_.stop();
+        } else if (!mdns_.active()) {
+            logLine("announcing on the local network");
+            mdns_.start(mdns::makeService(hostName(), direct_.port, tls_->fingerprint(), kVersion), direct_.address);
+        }
     }
 
     static bool parseListen(const std::string &spec, std::string &address, int &port)
@@ -3711,6 +3728,7 @@ private:
 
     // Direct access
     std::string listenSpec_;
+    bool announce_ = true; // the stored setting: announce on the local network while direct access listens
     DirectListener direct_;
     std::unique_ptr<TlsServer> tls_;
     std::vector<Handshake> handshakes_;

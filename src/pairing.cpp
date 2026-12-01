@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 
@@ -356,6 +357,50 @@ void Lockout::prune(Clock::time_point now)
     std::erase_if(entries_, [&](const auto &item) {
         return now - item.second.last > std::chrono::hours(1) && now >= item.second.until;
     });
+}
+
+ListenSetting parseListenSetting(std::string_view text)
+{
+    ListenSetting setting;
+    const std::string line = trim(std::string(text.substr(0, text.find('\n'))));
+    std::size_t at = 0;
+    while (at < line.size()) {
+        const auto end = std::min(line.find_first_of(" \t", at), line.size());
+        const std::string word = line.substr(at, end - at);
+        if (word == "no-announce")
+            setting.announce = false;
+        else if (word != "off" && setting.spec.empty())
+            setting.spec = word;
+        at = line.find_first_not_of(" \t", end);
+        if (at == std::string::npos)
+            break;
+    }
+    return setting;
+}
+
+std::string formatListenSetting(const ListenSetting &setting)
+{
+    if (setting.spec.empty() && setting.announce)
+        return {};
+    return (setting.spec.empty() ? "off" : setting.spec) + (setting.announce ? "" : " no-announce") + "\n";
+}
+
+ListenSetting readListenSetting(const std::string &path)
+{
+    std::string text;
+    readWholeFile(path, text);
+    return parseListenSetting(text);
+}
+
+bool writeListenSetting(const std::string &path, const ListenSetting &setting)
+{
+    const std::string text = formatListenSetting(setting);
+    if (text.empty()) {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        return !ec;
+    }
+    return writeAtomically(path, text) == Written::Ok;
 }
 
 } // namespace pvai

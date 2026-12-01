@@ -238,6 +238,21 @@ Scan the code or open the link in the app. Only paired devices get past the
 TLS handshake; `pvai devices` lists them, `pvai revoke NAME` removes one,
 `pvai listen off` turns it off.
 
+While it is on, the host announces itself on the local network (mDNS), so
+the app finds it again when its address changes. To stay invisible, switch the
+announcement off (since 0.9.3); direct access works as before, the app then
+needs the address from the pairing link:
+
+```
+pvai listen 192.168.1.10 --no-announce   # listen without announcing (--announce: with)
+pvai announce off                        # change only the announcement; "on" turns it back on
+pvai announce                            # show it; "pvai listen" shows it too
+```
+
+Without `--announce` or `--no-announce`, `pvai listen ADDR` keeps the
+announcement setting as it is. Both are stored in `~/.config/pvai/listen` and
+take effect at once, without a restart.
+
 To let someone else work with **one** session, with their own app and device
 (since 0.7.0), invite them to it:
 

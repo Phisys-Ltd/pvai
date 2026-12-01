@@ -9,6 +9,7 @@
 // usage: pvai-direct-test /path/to/pvai
 #include "pairing.h"
 #include "support.h"
+#include "files.h"
 #include "tls.h"
 
 #include <cctype>
@@ -44,6 +45,17 @@ std::string g_pvai;
 int g_port = 0;
 bool g_aliases = true; // 127.0.0.2 and up can be bound
 DaemonProcess g_daemon;
+std::string g_daemonLog;
+
+// How often the daemon's log (stderr of the test) holds `text`.
+int logCount(const std::string &text)
+{
+    const std::string log = readWholeFile(g_daemonLog);
+    int count = 0;
+    for (auto at = log.find(text); at != std::string::npos; at = log.find(text, at + 1))
+        ++count;
+    return count;
+}
 
 // PVAI_PREAUTH_MS: the time before a hello is 2 s here, to test it without waiting 10.
 void startDaemon() { g_daemon.start(g_pvai, g_port + 1, 500, false, {{"PVAI_PREAUTH_MS", "2000"}}); }
@@ -259,10 +271,32 @@ int main(int argc, char **argv)
     const std::string home = testHome.path;
     ::setenv("PVAI_CODEX", "", 1); // no Codex app server in the test's home
     g_port = 20000 + static_cast<int>(::getpid() % 20000);
+    // What the daemon says goes to a file: some cases read it.
+    g_daemonLog = home + "/daemon-stderr.log";
+    std::freopen(g_daemonLog.c_str(), "a", stderr);
     // PVAI_TEST_NO_ALIASES=1 takes the macOS way on Linux too.
     g_aliases = canBind(2) && !std::getenv("PVAI_TEST_NO_ALIASES");
     if (!g_aliases)
         std::printf("note: no 127.0.0.N aliases; the daemon is restarted between cases\n");
+
+    // The listen file: SPEC [no-announce], or off [no-announce].
+    {
+        auto parsed = [](const std::string &text) { return parseListenSetting(text); };
+        check(parsed("").spec.empty() && parsed("").announce, "listen file: empty is off, announce");
+        check(parsed("0.0.0.0:7471\n").spec == "0.0.0.0:7471" && parsed("0.0.0.0:7471\n").announce, "listen file: a spec alone announces");
+        check(parsed("0.0.0.0:7471 no-announce\n").spec == "0.0.0.0:7471" && !parsed("0.0.0.0:7471 no-announce\n").announce,
+              "listen file: spec and no-announce");
+        check(parsed("[::1]:7471\tno-announce  \nsecond line\n").spec == "[::1]:7471" && !parsed("[::1]:7471\tno-announce  \n").announce,
+              "listen file: tabs, spaces and later lines");
+        check(parsed("off no-announce\n").spec.empty() && !parsed("off no-announce\n").announce, "listen file: off no-announce");
+        check(parsed("off\n").spec.empty() && parsed("off\n").announce, "listen file: off");
+        check(parsed("1.2.3.4:7471 whatever\n").spec == "1.2.3.4:7471" && parsed("1.2.3.4:7471 whatever\n").announce,
+              "listen file: an unknown word is ignored");
+        check(formatListenSetting({"", true}).empty() && formatListenSetting({"", false}) == "off no-announce\n"
+                  && formatListenSetting({"1.2.3.4:7471", false}) == "1.2.3.4:7471 no-announce\n"
+                  && formatListenSetting({"1.2.3.4:7471", true}) == "1.2.3.4:7471\n",
+              "listen file: what is written");
+    }
 
     // Lockout and the device list, in process.
     {
@@ -304,6 +338,41 @@ int main(int argc, char **argv)
 
     const std::string listen = run("listen 127.0.0.1:" + std::to_string(g_port));
     check(listen.find("direct access on") != std::string::npos, "listen: " + listen.substr(0, 40));
+
+    // The announce switch: one stored setting, two ways to change it.
+    {
+        const std::string spec = "127.0.0.1:" + std::to_string(g_port), file = configDir() + "/listen";
+        auto answer = [] {
+            LineClient c;
+            c.send({{"type", "listen"}});
+            return c.next("listening");
+        };
+        check(listen.find("announce on") != std::string::npos && answer().value("announce", false), "listen announces by default: " + listen);
+        check(logCount("announcing on the local network") == 1, "and the daemon starts the announcer");
+        std::string out = run("announce off");
+        check(out.find("announce off") != std::string::npos && readWholeFile(file) == spec + " no-announce\n", "announce off: " + out);
+        check(logCount("mdns: announcing off") == 1 && answer().value("announce", true) == false, "the announcer stops (goodbye), the daemon says announce false");
+        check(run("announce").find("announce off") != std::string::npos && run("listen").find("announce off") != std::string::npos
+                  && run("listen").find("direct access on") != std::string::npos,
+              "announce and listen show it");
+        out = run("listen " + spec);
+        check(out.find("announce off") != std::string::npos && readWholeFile(file) == spec + " no-announce\n" && logCount("announcing on the local network") == 1,
+              "listen ADDR keeps the announce setting and does not announce: " + out);
+        out = run("listen " + spec + " --announce");
+        check(out.find("announce on") != std::string::npos && readWholeFile(file) == spec + "\n" && logCount("announcing on the local network") == 2,
+              "listen ADDR --announce turns it on again: " + out);
+        out = run("listen " + spec + " --no-announce");
+        check(readWholeFile(file) == spec + " no-announce\n" && answer().value("announce", true) == false, "listen ADDR --no-announce: " + out);
+        out = run("listen off");
+        check(readWholeFile(file) == "off no-announce\n" && out.find("direct access is off") != std::string::npos && out.find("announce off") != std::string::npos,
+              "listen off keeps no-announce in the file: " + out);
+        check(run("announce on").find("announce on") != std::string::npos && !std::filesystem::exists(file), "announce on while off removes the file");
+        check(run("announce off").find("announce off") != std::string::npos && readWholeFile(file) == "off no-announce\n", "announce off while off is stored");
+        check(runPvai(g_pvai, "announce maybe").status == 2 && runPvai(g_pvai, "listen --bogus").status == 2, "bad arguments are refused");
+        out = run("listen " + spec + " --announce");
+        check(out.find("direct access on") != std::string::npos && out.find("announce on") != std::string::npos && logCount("announcing on the local network") == 3,
+              "listening again with --announce: " + out);
+    }
 
     // A device pairs; the link's fingerprint is the server's.
     const TestDevice a = newDevice("phone-a"), b = newDevice("phone-b"), c = newDevice("phone-c");
