@@ -807,6 +807,7 @@ void ClaudeSession::onHook(const json &event)
     if (name == "UserPromptSubmit" || name == "Stop" || name == "SessionStart")
         held_ = false; // Claude Code works again: a queue held back after refused Returns may go on
     std::optional<Prompt> confirmed; // the prompt this hook confirms, when the daemon typed it
+    const bool refused = blocked_; // a check said no to a typed prompt, and the retry is pending
     if (name == "UserPromptSubmit" || name == "Stop" || name == "SessionStart") {
         blocked_ = false; // the prompt is Claude's again
         blockedByReturn_ = false;
@@ -821,7 +822,7 @@ void ClaudeSession::onHook(const json &event)
                 lost(*inFlight_, "Claude Code ran a command instead");
                 inFlight_.reset();
             }
-            if (!inFlight_)
+            if (!inFlight_ && refused) // else a prompt typed in the terminal is not ours
                 dropQueued(str(event, "prompt"));
             confirmed = inFlight_;
             if (!confirmed)
@@ -1335,7 +1336,7 @@ void ClaudeSession::onSnapshot(const std::string &screen)
 
 // A prompt Claude Code took after the check had said no (a screen read
 // between two frames): UserPromptSubmit names it, and it leaves the queue
-// instead of going in a second time.
+// instead of going in a second time. Called only while such a refusal stands.
 void ClaudeSession::dropQueued(const std::string &text)
 {
     std::string sent = trim(stripPasteFrame(text), " \t\r\n");
