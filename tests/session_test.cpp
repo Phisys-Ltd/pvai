@@ -1317,6 +1317,26 @@ esac
         check(noClear.value("reason", "") == "not-supported", "an older wrapper cannot clear: " + noClear.dump());
     }
 
+    // A `!` line in the wrapper's hands (typed, the answer not here yet) when
+    // a late Stop of an earlier turn arrives: it is not put back and typed a
+    // second time (the wrapper answered the second type with a failed check,
+    // the retry then ran the line twice).
+    {
+        LineClient bw;
+        bw.send({{"type", "register"}, {"version", kVersion}, {"id", "wbang"}, {"cwd", project}, {"label", "bang"}, {"restart", true}, {"verify", true}});
+        hook("wbang", {{"hook_event_name", "SessionStart"}, {"session_id", "b-1"}, {"source", "startup"}});
+        check(!waitSession(a, "wbang", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "bang: the session is idle");
+        a.send({{"type", "prompt"}, {"ref", 90}, {"session", "wbang"}, {"text", "! echo once"}});
+        check(bw.next("type").value("text", "") == "! echo once", "bang: the line is typed");
+        hook("wbang", {{"hook_event_name", "Stop"}, {"session_id", "b-1"}, {"last_assistant_message", "Late."}});
+        check(bw.next("type", {}, 800).empty(), "bang: a Stop while it is typed does not type it again");
+        bw.send({{"type", "typed"}, {"ok", true}, {"how", "shown"}});
+        check(bw.next("type", {}, 800).empty(), "bang: delivered once, no second copy typed");
+        check(a.next("delivered", [](const json &m) { return m.value("ref", 0) == 90; }, 2000).value("ref", 0) == 90, "bang: delivered");
+        bw.send({{"type", "typed"}, {"ok", false}, {"screen", "x"}});
+        check(bw.next("type", {}, 800).empty(), "bang: a stray failed answer types nothing");
+    }
+
     // 0.5.60: a paste the check did not see in time stays in the box; the
     // wrapper empties it before the retry, else the prompt goes in twice.
     // A fake Claude Code draws the box, shows the first paste only after
