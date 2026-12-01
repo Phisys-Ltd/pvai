@@ -2143,8 +2143,9 @@ void ClaudeSession::scanSubagents(Clock::time_point)
         subagents_[id] = {mtime, entry, base};
     }
     // Agents whose files are gone (and finished ones of a vanished folder)
-    // are dropped; a running one that vanished ends.
-    if (!ec) {
+    // are dropped; a running one that vanished ends. (A folder that is gone
+    // leaves nothing behind either.)
+    if (!ec || ec == std::errc::no_such_file_or_directory) {
         for (auto it = subagents_.begin(); it != subagents_.end();) {
             if (seen.count(it->first)) {
                 ++it;
