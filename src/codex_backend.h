@@ -53,11 +53,15 @@ public:
 
 protected:
     bool canSubmit() const override;
+    void promptAccepted(const Prompt &prompt) override;
     void submit(const Prompt &prompt) override;
 
 private:
     std::vector<json> entries(const json &item, long long ms);
     void reply(bool allow);
+    std::string answerQuestion(const std::string &choice);
+    std::string answerAsync(const std::string &choice);
+    void showAsync(const json &questions);
     void show(const json &request);
     void nextRequest();
     // A turn failed (turn/completed with an error, an `error` that is not a
@@ -74,6 +78,9 @@ private:
     bool turnPending_ = false; // turn/start sent, turn/started not seen yet
     bool turnStartAnswered_ = false; // ... and turn/start has been answered: an idle status settles it
     json request_;             // the approval the thread waits on: id, method, params
+    json collected_ = json::object(); // a blocking question's answers so far, by question id
+    json async_;                      // the open async question's dialogInfo, null when none
+    std::vector<std::string> asyncAnswers_; // its answered questions as prompt lines
     std::deque<json> queued_;  // approvals that came while one is shown, shown in turn
     std::map<std::string, std::string> outputs_; // command output by item id, while it runs
     std::map<std::string, std::string> files_;   // a file change's paths by item id, while it runs

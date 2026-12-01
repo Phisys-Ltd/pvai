@@ -987,6 +987,118 @@ esac
           }).empty(), "a patch's dialogInfo names its files");
     a.send({{"type", "answer"}, {"ref", 41}, {"session", "t-new"}, {"choice", "allow"}});
     check(!a.next("answered").empty(), "answered too");
+
+    // Questions of the model. Blocking: option picks and own text by question id.
+    {
+        auto asked = [](const json &q) {
+            return json{{"threadId", "t-new"}, {"itemId", "q1"}, {"isBlocking", true}, {"turnId", "u1"}, {"questions", q}};
+        };
+        const json two = {{{"id", "city"}, {"header", "City"}, {"question", "Which city?"}, {"isOther", false},
+                           {"options", {{{"label", "Bern"}, {"description", "capital"}}, {{"label", "Zurich"}, {"description", ""}}}}},
+                          {{"id", "fruit"}, {"header", "Fruit"}, {"question", "Which fruit?"}, {"isOther", true},
+                           {"options", {{{"label", "Apple"}, {"description", "red"}}, {{"label", "Kiwi"}, {"description", "green"}}}}}};
+        auto answered = [&](int id) {
+            return codex.received([id](const json &m) { return m.value("id", json()) == id && m.contains("result"); });
+        };
+        codex.send({{"id", 201}, {"method", "item/tool/requestUserInput"}, {"params", asked(two)}});
+        check(a.next("attention").value("kind", "") == "question", "a blocking question raises attention");
+        json card = waitSession(a, "t-new", [](const json &s) { return s.value("dialog", json()) == "question" && s.value("state", "") == "waiting"; });
+        const json info = card.value("dialogInfo", json());
+        check(!card.empty() && info.value("current", -1) == 0 && info["questions"].size() == 2 && !info.contains("async")
+                  && info["questions"][0]["question"] == "Which city?" && info["questions"][0]["header"] == "City"
+                  && info["questions"][0]["multiSelect"] == false
+                  && info["questions"][0]["options"][0] == json({{"label", "Bern"}, {"description", "capital"}}),
+              "a blocking question's dialogInfo has Claude's shape: " + info.dump());
+        a.send({{"type", "answer"}, {"ref", 210}, {"session", "t-new"}, {"choice", "option:3"}});
+        check(a.next("rejected").value("reason", "") == "bad-choice", "an option out of range is bad-choice");
+        a.send({{"type", "answer"}, {"ref", 211}, {"session", "t-new"}, {"choice", "text:Basel"}});
+        check(a.next("rejected").value("reason", "") == "not-supported", "own text where the schema has no isOther is not-supported");
+        a.send({{"type", "answer"}, {"ref", 212}, {"session", "t-new"}, {"choice", "option:2"}});
+        check(waitSession(a, "t-new", [](const json &s) { return s.value("dialogInfo", json()).value("current", -1) == 1; }).size() > 0,
+              "the next question comes up");
+        check(answered(201).is_null() == true, "nothing is sent before the last answer");
+        a.send({{"type", "answer"}, {"ref", 213}, {"session", "t-new"}, {"choice", "option:1"}});
+        const json reply = answered(201);
+        check(!reply.is_null() && reply["result"] == json({{"answers", {{"city", {{"answers", {"Zurich"}}}}, {"fruit", {{"answers", {"Apple"}}}}}}}),
+              "both answers by id: " + reply.dump());
+        a.drain();
+
+        codex.send({{"id", 202}, {"method", "item/tool/requestUserInput"}, {"params", asked(two)}});
+        a.next("attention");
+        a.send({{"type", "answer"}, {"ref", 214}, {"session", "t-new"}, {"choice", "option:1"}});
+        a.send({{"type", "answer"}, {"ref", 215}, {"session", "t-new"}, {"choice", "text:Mango"}});
+        const json own = answered(202);
+        check(!own.is_null() && own["result"] == json({{"answers", {{"city", {{"answers", {"Bern"}}}}, {"fruit", {{"answers", {"Mango"}}}}}}}),
+              "own text answers an isOther question: " + own.dump());
+        a.drain();
+
+        codex.send({{"id", 203}, {"method", "item/tool/requestUserInput"}, {"params", asked(two)}});
+        a.next("attention");
+        a.send({{"type", "answer"}, {"ref", 216}, {"session", "t-new"}, {"choice", "allow"}});
+        const json first = answered(203);
+        check(!first.is_null() && first["result"] == json({{"answers", {{"city", {{"answers", {"Bern"}}}}, {"fruit", {{"answers", {"Apple"}}}}}}}),
+              "allow is the first option of each: " + first.dump());
+        a.drain();
+    }
+
+    // An async question: Codex does not wait. A card with async: true, no
+    // waiting state; the answer goes to the thread as a prompt.
+    {
+        auto settle = [&](const std::string &turn) {
+            codex.send({{"method", "turn/started"}, {"params", {{"threadId", "t-new"}, {"turn", {{"id", turn}}}}}});
+            codex.send({{"method", "turn/completed"}, {"params", {{"threadId", "t-new"}, {"turn", {{"id", turn}, {"status", "completed"}}}}}});
+            codex.send({{"method", "thread/status/changed"}, {"params", {{"threadId", "t-new"}, {"status", {{"type", "idle"}}}}}});
+        };
+        // Prompts queued by the tests above go in as the turns end: settle until the queue is empty.
+        bool idle = false;
+        for (int i = 0; i < 8 && !idle; ++i) {
+            settle("u30-" + std::to_string(i));
+            idle = !waitSession(a, "t-new", [](const json &s) { return s.value("state", "") == "idle" && s.value("queued", 1) == 0; }, 700).empty();
+        }
+        check(idle, "async: idle first");
+        a.drain();
+        auto ask = [&](const std::string &title) {
+            codex.send({{"method", "item/completed"},
+                        {"params", {{"threadId", "t-new"}, {"item", {{"type", "agentMessage"}, {"id", "m" + title}, {"phase", "final_answer"}, {"delivery", "async"},
+                                                                       {"text", title + "\n- Yes, go\n- No"},
+                                                                       {"questions", {{{"title", title}, {"options", {"Yes, go", "No"}}}}}}}}}});
+        };
+        ask("Use cheap agents?");
+        check(a.next("attention").value("kind", "") == "question", "an async question raises the question attention");
+        json card = waitSession(a, "t-new", [](const json &s) { return s.value("dialog", json()) == "question"; });
+        check(!card.empty() && card.value("state", "") == "idle" && card["dialogInfo"].value("async", false)
+                  && card["dialogInfo"]["questions"][0]["question"] == "Use cheap agents?"
+                  && card["dialogInfo"]["questions"][0]["options"][1] == json({{"label", "No"}, {"description", ""}}),
+              "async card, state not waiting: " + card.dump());
+        ask("Translate everything?");
+        card = waitSession(a, "t-new", [](const json &s) { return s.value("dialogInfo", json()).value("text", "") == "Translate everything?"; });
+        check(!card.empty(), "a new async question replaces the open one");
+        a.send({{"type", "answer"}, {"ref", 220}, {"session", "t-new"}, {"choice", "option:1"}});
+        json turn = codex.call("turn/start", [](const json &p) {
+            return p.contains("input") && p["input"][0].value("text", "") == "Antwort auf deine Frage \"Translate everything?\": Yes, go";
+        });
+        check(!turn.is_null(), "option:1 starts a user turn with the label");
+        check(!waitSession(a, "t-new", [](const json &s) { return s.value("dialog", json()).is_null(); }).empty(), "the card is closed");
+        settle("u31");
+        waitSession(a, "t-new", [](const json &s) { return s.value("state", "") == "idle"; });
+        a.drain();
+        ask("Third?");
+        a.next("attention");
+        settle("u32");
+        check(!waitSession(a, "t-new", [](const json &s) { return s.value("dialog", json()) == "question" && s.value("state", "") == "idle"; }).empty(),
+              "a turn end does not close it");
+        a.send({{"type", "answer"}, {"ref", 221}, {"session", "t-new"}, {"choice", "deny"}});
+        check(!waitSession(a, "t-new", [](const json &s) { return s.value("dialog", json()).is_null(); }).empty(), "deny closes it");
+        a.drain();
+        ask("Fourth?");
+        a.next("attention");
+        a.send({{"type", "answer"}, {"ref", 222}, {"session", "t-new"}, {"choice", "text:later"}});
+        check(!codex.call("turn/start", [](const json &p) { return p["input"][0].value("text", "") == "Antwort auf deine Frage \"Fourth?\": later"; }).is_null(),
+              "own text goes back as a prompt");
+        settle("u33");
+        waitSession(a, "t-new", [](const json &s) { return s.value("state", "") == "idle"; });
+        a.drain();
+    }
     codex.send({{"method", "turn/started"}, {"params", {{"threadId", "t-new"}, {"turn", {{"id", "u2"}}}}}});
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     a.send({{"type", "interrupt"}, {"ref", 5}, {"session", "t-new"}});

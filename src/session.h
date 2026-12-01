@@ -171,6 +171,9 @@ protected:
     bool held_ = false; // a prompt was dropped after refused Returns: the queue is not typed until the owner acts or a hook shows work
     virtual bool canSubmit() const { return true; }
     virtual void submit(const Prompt &prompt) = 0;
+    // The owner's prompt came in (queued or typed at once): a dialog that
+    // does not block may close.
+    virtual void promptAccepted(const Prompt &) {}
 
     // A turn ended: what to speak, to every app.
     // `exact`: `answer` is the whole text to speak (an error message), not an
