@@ -91,7 +91,7 @@ void removeInbox(const std::string &session)
     fs::remove_all(dir, ec);
 }
 
-void cleanInbox(const std::set<std::string> *live, std::chrono::seconds maxAge)
+void cleanInbox(std::chrono::seconds maxAge)
 {
     std::error_code ec;
     const auto now = fs::file_time_type::clock::now();
@@ -100,10 +100,6 @@ void cleanInbox(const std::set<std::string> *live, std::chrono::seconds maxAge)
         if (it->symlink_status(ec).type() == fs::file_type::directory)
             dirs.push_back(it->path());
     for (const auto &dir : dirs) {
-        if (live && !live->count(dir.filename().string())) {
-            fs::remove_all(dir, ec);
-            continue;
-        }
         for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
             const auto written = fs::last_write_time(it->path(), ec);
             if (!ec && now - written >= maxAge)

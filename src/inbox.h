@@ -38,9 +38,9 @@ std::string inboxFile(const std::string &session, const std::string &path);
 
 // Removes the session's inbox directory.
 void removeInbox(const std::string &session);
-// Files older than `maxAge` and empty session directories go; with `live`,
-// the directories of sessions that are not in it too.
-void cleanInbox(const std::set<std::string> *live, std::chrono::seconds maxAge);
+// Files older than `maxAge` and empty session directories go (so the
+// directory of a session that is gone leaves once its files are old).
+void cleanInbox(std::chrono::seconds maxAge);
 
 // One upload: bytes go to NAME.part as they come, the size and the SHA-256
 // are checked at the end and the file takes its name by one rename. Whatever

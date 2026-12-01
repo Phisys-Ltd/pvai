@@ -28,7 +28,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <map>
+#include <sstream>
 #include <string>
 #include <thread>
 
@@ -42,7 +44,8 @@ int g_port = 0;
 bool g_aliases = true; // 127.0.0.2 and up can be bound
 DaemonProcess g_daemon;
 
-void startDaemon() { g_daemon.start(g_pvai, g_port + 1); }
+// PVAI_PREAUTH_MS: the time before a hello is 2 s here, to test it without waiting 10.
+void startDaemon() { g_daemon.start(g_pvai, g_port + 1, 500, false, {{"PVAI_PREAUTH_MS", "2000"}}); }
 
 void stopDaemon() { g_daemon.stop(); }
 
@@ -234,6 +237,43 @@ int main(int argc, char **argv)
     g_aliases = canBind(2) && !std::getenv("PVAI_TEST_NO_ALIASES");
     if (!g_aliases)
         std::printf("note: no 127.0.0.N aliases; the daemon is restarted between cases\n");
+
+    // Lockout and the device list, in process.
+    {
+        Lockout lockout;
+        const auto now = Lockout::Clock::now();
+        for (int i = 0; i < Lockout::kFailures; ++i)
+            lockout.fail("2001:db8:1:2:" + std::to_string(i + 1) + "::7", now);
+        check(lockout.blocked("2001:db8:1:2:ffff::1", now), "IPv6 failures count per /64");
+        check(!lockout.blocked("2001:db8:1:3::1", now), "another /64 is not blocked");
+        for (int i = 0; i < 6000; ++i)
+            lockout.fail("10." + std::to_string(i / 250) + "." + std::to_string(i % 250) + ".1", now);
+        check(lockout.size() <= Lockout::kMaxEntries, "the lockout map is capped: " + std::to_string(lockout.size()));
+        check(lockout.blocked("2001:db8:1:2::9", now), "an entry that blocks stays when the map is full");
+
+        const std::string path = home + "/devices-unit.json";
+        {
+            std::ofstream out(path);
+            out << R"([{"fingerprint":"aa","name":null,"added":"x","lastSeen":null,"guest":{"session":5,"dialogs":"yes","state":null}},{"fingerprint":"bb","name":"B"}])";
+        }
+        bool ok = false;
+        const auto loaded = Devices(path).load(&ok);
+        check(ok && loaded.size() == 2 && loaded[0].name.empty() && loaded[0].guest && loaded[0].guest->state == "ended" && loaded[1].name == "B",
+              "wrong types in devices.json do not throw: no name, a damaged guest has no access");
+        {
+            std::ofstream out(path);
+            out << "{ not a list";
+        }
+        Devices(path).load(&ok);
+        check(!ok, "an unparsable devices.json is reported");
+        check(!Devices(path).add({"cc", "C", 1, 0, std::nullopt}), "add refuses to overwrite an unparsable file");
+        Devices(path).seen("cc", 5);
+        std::ifstream in(path);
+        std::stringstream all;
+        all << in.rdbuf();
+        check(all.str() == "{ not a list", "and seen leaves it alone");
+        std::filesystem::remove(path);
+    }
     startDaemon();
 
     const std::string listen = run("listen 127.0.0.1:" + std::to_string(g_port));
@@ -366,6 +406,45 @@ int main(int argc, char **argv)
             const std::string again = typeOf(later.pair(link.code, "B"));
             check(again != "paired", std::string("the window is closed after: ") + line + " (" + again + ")");
         }
+    }
+
+    // A device list that cannot be written: the pairing is no pairing.
+    {
+        freshAddress();
+        link = parseLink(run("pair --link"));
+        const std::string blocker = home + "/.config/pvai/devices.json.new";
+        std::filesystem::create_directories(blocker);
+        const TestDevice unlucky = newDevice("unlucky");
+        Client client(unlucky, 97);
+        const std::string answer = client.pair(link.code, "Unlucky");
+        std::filesystem::remove(blocker);
+        check(typeOf(answer) == "error" && answer.find("save-failed") != std::string::npos, "pairing answers save-failed, not paired: " + answer);
+        Client later(unlucky, 98);
+        check(!later.login(), "and the device is not paired");
+    }
+    // `pvai pair` waits for its device longer than the time before a hello (2 s here).
+    {
+        freshAddress();
+        LineClient waiter;
+        waiter.send({{"type", "pair-open"}, {"wait", true}, {"ttl", 30}});
+        const json window = waiter.next("pair-window");
+        check(!window.empty(), "pair-open with wait is answered: " + window.dump());
+        std::this_thread::sleep_for(std::chrono::milliseconds(3500));
+        check(!waiter.atEnd(), "the waiting `pvai pair` is still connected after the pre-login time");
+        link = parseLink(window.value("link", ""));
+        const TestDevice waited = newDevice("waited");
+        Client client(waited, 95);
+        check(typeOf(client.pair(link.code, "Waited")) == "paired", "the window is still open: the device pairs");
+        check(waiter.next("pair-done").value("device", "") == "Waited", "and the waiter is told");
+    }
+    // A logged-in device that sends no hello is dropped after that time too.
+    {
+        freshAddress();
+        Client idle(c, 96);
+        const auto start = std::chrono::steady_clock::now();
+        const std::string line = idle.readLine();
+        const auto waited = std::chrono::steady_clock::now() - start;
+        check(line.empty() && waited < std::chrono::milliseconds(2800), "a logged-in device without a hello is dropped in time");
     }
 
     stopDaemon();
