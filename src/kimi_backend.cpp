@@ -1,5 +1,6 @@
 #include "kimi_backend.h"
 
+#include "backend_util.h"
 #include "transcript.h"
 
 #include <fcntl.h>
@@ -33,9 +34,7 @@ constexpr std::size_t kMaxAgentLine = 16 * 1024 * 1024; // session/load plays a 
 
 std::string kimiBinary()
 {
-    if (const char *chosen = std::getenv("PVAI_KIMI")) // an empty value: none
-        return *chosen && ::access(chosen, X_OK) == 0 ? chosen : std::string();
-    return findBinary("kimi");
+    return binaryFromEnv("PVAI_KIMI", "kimi"); // an empty value: none
 }
 
 // ACP's updatedAt: an ISO 8601 string (or, to be safe, Unix seconds or ms).
@@ -158,7 +157,7 @@ void KimiSession::submit(const Prompt &prompt)
     Host &host = host_;
     const std::string id = id_;
     backend_.call("session/prompt", {{"sessionId", id_}, {"prompt", blocks}}, [&host, id](const json &result, const json &error) {
-        if (auto *self = dynamic_cast<KimiSession *>(host.session(id)))
+        if (auto *self = sessionAs<KimiSession>(host, id))
             self->turnEnded(result, error);
     });
 }
@@ -356,7 +355,7 @@ std::string KimiSession::setMode(const std::string &mode, const json &ref)
     Host &host = host_;
     const std::string id = id_;
     backend_.call("session/set_mode", {{"sessionId", id_}, {"modeId", mode}}, [&host, id, mode, ref](const json &, const json &error) {
-        auto *self = dynamic_cast<KimiSession *>(host.session(id));
+        auto *self = sessionAs<KimiSession>(host, id);
         if (!self)
             return;
         if (!error.is_null())
@@ -376,7 +375,7 @@ std::string KimiSession::setModel(const std::string &model, const json &ref)
     const std::string id = id_;
     backend_.call("session/set_config_option", {{"sessionId", id_}, {"configId", "model"}, {"value", model}},
                   [&host, id, model, ref](const json &result, const json &error) {
-                      auto *self = dynamic_cast<KimiSession *>(host.session(id));
+                      auto *self = sessionAs<KimiSession>(host, id);
                       if (!self)
                           return;
                       if (!error.is_null())
@@ -622,7 +621,7 @@ void KimiBackend::service()
                 onRequest(message["id"], method, object("params"));
             } else if (method == "session/update") {
                 const json &params = object("params");
-                if (auto *session = dynamic_cast<KimiSession *>(host_.session(str(params, "sessionId"))))
+                if (auto *session = sessionAs<KimiSession>(host_, str(params, "sessionId")))
                     session->onUpdate(member(params, "update"));
             }
         } catch (const json::exception &e) {
@@ -640,7 +639,7 @@ void KimiBackend::service()
 void KimiBackend::onRequest(const json &id, const std::string &method, const json &params)
 {
     if (method == "session/request_permission") {
-        if (auto *session = dynamic_cast<KimiSession *>(host_.session(str(params, "sessionId")))) {
+        if (auto *session = sessionAs<KimiSession>(host_, str(params, "sessionId"))) {
             session->onPermission(id, params);
             return;
         }
@@ -652,7 +651,7 @@ void KimiBackend::onRequest(const json &id, const std::string &method, const jso
 
 KimiSession *KimiBackend::addSession(const std::string &id, const std::string &cwd)
 {
-    if (auto *existing = dynamic_cast<KimiSession *>(host_.session(id)))
+    if (auto *existing = sessionAs<KimiSession>(host_, id))
         return existing;
     auto owned = std::make_unique<KimiSession>(host_, *this, id, cwd);
     KimiSession *session = owned.get();
@@ -709,11 +708,7 @@ void KimiBackend::conversations(const std::string &cwd, std::function<void(std::
                 const std::string id = str(s, "sessionId");
                 if (id.empty() || host_.session(id))
                     continue;
-                std::string title = str(s, "title");
-                title = conversationTitle(std::move(title));
-                if (title.empty())
-                    continue;
-                out.push_back({id, title, unixTimeOf(member(s, "updatedAt"))});
+                addConversation(out, id, conversationTitle(str(s, "title")), unixTimeOf(member(s, "updatedAt")));
             }
         trimConversations(out);
         done(std::move(out));
@@ -739,7 +734,7 @@ void KimiBackend::start(const StartRequest &request, Started done)
         const std::string id = session->id();
         call("session/set_config_option", {{"sessionId", id}, {"configId", "model"}, {"value", model}},
              [&host, id](const json &result, const json &) {
-                 if (auto *self = dynamic_cast<KimiSession *>(host.session(id)))
+                 if (auto *self = sessionAs<KimiSession>(host, id))
                      self->setConfig(result);
              });
     };
@@ -773,7 +768,7 @@ void KimiBackend::start(const StartRequest &request, Started done)
     Host &host = host_;
     call("session/load", {{"sessionId", id}, {"cwd", cwd}, {"mcpServers", json::array()}},
          [this, &host, id, done, failed, withModel](const json &result, const json &error) {
-             auto *self = dynamic_cast<KimiSession *>(host.session(id));
+             auto *self = sessionAs<KimiSession>(host, id);
              if (!error.is_null()) {
                  if (self)
                      self->end();

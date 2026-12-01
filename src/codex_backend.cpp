@@ -1,5 +1,6 @@
 #include "codex_backend.h"
 
+#include "backend_util.h"
 #include "transcript.h"
 
 #include <algorithm>
@@ -21,32 +22,24 @@ constexpr std::size_t kMaxQueuedRequests = 16;
 // in its rollout file (Codex's own format, read from the end), or null.
 json rolloutContext(const std::string &path)
 {
-    std::ifstream in(path, std::ios::binary);
-    if (path.empty() || !in)
+    if (path.empty())
         return nullptr;
-    in.seekg(0, std::ios::end);
-    const std::streamoff size = in.tellg();
     // From the end, in growing steps: the last token count is usually near it.
     std::string found;
-    for (std::streamoff window = 256 * 1024; window <= 16 * 1024 * 1024 && found.empty(); window *= 4) {
-        const std::streamoff want = std::min<std::streamoff>(window, 4 * 1024 * 1024);
-        const std::streamoff from = std::max<std::streamoff>(0, size - want);
-        std::string data(static_cast<std::size_t>(size - from), '\0');
-        in.clear();
-        in.seekg(from);
-        in.read(data.data(), static_cast<std::streamsize>(data.size()));
-        data.resize(static_cast<std::size_t>(in.gcount()));
+    for (std::size_t window = 256 * 1024; window <= 4 * 1024 * 1024 && found.empty(); window *= 4) {
+        bool truncated = false;
+        const std::string data = readTailWindow(path, window, false, &truncated);
         const auto hit = data.rfind("\"token_count\"");
         if (hit != std::string::npos) {
             const auto begin = data.rfind('\n', hit);
             // A line cut by the window's start is read from a longer one.
-            if (begin != std::string::npos || from == 0) {
+            if (begin != std::string::npos || !truncated) {
                 const auto end = data.find('\n', hit);
                 const auto lineStart = begin == std::string::npos ? 0 : begin + 1;
                 found = data.substr(lineStart, end == std::string::npos ? std::string::npos : end - lineStart);
             }
         }
-        if (from == 0 || want >= 4 * 1024 * 1024)
+        if (!truncated)
             break;
     }
     const json event = json::parse(found, nullptr, false);
@@ -245,7 +238,7 @@ void CodexSession::submit(const Prompt &prompt)
     }
     backend_.call(compact ? "thread/compact/start" : "turn/start", params,
                   [&host, id, text](const json &result, const json &error) {
-                      auto *self = dynamic_cast<CodexSession *>(host.session(id));
+                      auto *self = sessionAs<CodexSession>(host, id);
                       if (!self)
                           return;
                       if (error.is_null()) {
@@ -1180,7 +1173,7 @@ void CodexBackend::service()
                 std::string thread = str(params, "threadId");
                 if (const auto sub = subagents_.find(thread); sub != subagents_.end())
                     thread = sub->second.parent;
-                if (auto *session = dynamic_cast<CodexSession *>(host_.session(thread)))
+                if (auto *session = sessionAs<CodexSession>(host_, thread))
                     session->onRequest(message["id"], method, params);
                 else // no thread, or one no session handles: Codex must not wait for a reply
                     respondError(message["id"], -32601, "not supported by pvai");
@@ -1198,7 +1191,7 @@ void CodexBackend::service()
                 } else if (method == "thread/archived" || method == "thread/deleted") {
                     forgetOwn(str(params, "threadId"));
                     if (subagentEvent(method, params)) {
-                    } else if (auto *session = dynamic_cast<CodexSession *>(host_.session(str(params, "threadId")))) {
+                    } else if (auto *session = sessionAs<CodexSession>(host_, str(params, "threadId"))) {
                         session->onNotification(method, params);
                     }
                 } else if (method == "thread/started") {
@@ -1208,7 +1201,7 @@ void CodexBackend::service()
                     else
                         noteSubagent(thread);
                 } else if (subagentEvent(method, params)) {
-                } else if (auto *session = dynamic_cast<CodexSession *>(host_.session(str(params, "threadId")))) {
+                } else if (auto *session = sessionAs<CodexSession>(host_, str(params, "threadId"))) {
                     session->onNotification(method, params);
                 }
             }
@@ -1359,7 +1352,7 @@ void CodexBackend::processEnded(unsigned long long id)
     if (it == tuis_.end())
         return;
     for (const auto &thread : it->threads) {
-        auto *session = dynamic_cast<CodexSession *>(host_.session(thread));
+        auto *session = sessionAs<CodexSession>(host_, thread);
         if (!session || session->detached())
             continue;
         release(thread);
@@ -1397,7 +1390,7 @@ CodexSession *CodexBackend::addSession(const json &thread, bool detached)
         return nullptr;
     if (detached)
         rememberOwn(id);
-    if (auto *existing = dynamic_cast<CodexSession *>(host_.session(id))) {
+    if (auto *existing = sessionAs<CodexSession>(host_, id)) {
         if (detached)
             existing->setDetached();
         return existing;
@@ -1419,7 +1412,7 @@ CodexSession *CodexBackend::addSession(const json &thread, bool detached)
     host_.addSession(std::move(owned));
     Host &host = host_;
     call("thread/items/list", {{"threadId", id}, {"limit", 200}, {"sortDirection", "desc"}}, [&host, id](const json &result, const json &) {
-        auto *session = dynamic_cast<CodexSession *>(host.session(id));
+        auto *session = sessionAs<CodexSession>(host, id);
         if (session && result.contains("data") && result["data"].is_array())
             session->setOlderItems(result["data"]);
     });
@@ -1471,10 +1464,7 @@ void CodexBackend::conversations(const std::string &cwd, std::function<void(std:
                     std::string title = str(thread, "name");
                     if (title.empty())
                         title = str(thread, "preview");
-                    title = conversationTitle(std::move(title));
-                    if (title.empty())
-                        continue;
-                    out.push_back({id, title, integer(thread, "updatedAt")});
+                    addConversation(out, id, conversationTitle(std::move(title)), integer(thread, "updatedAt"));
                 }
             trimConversations(out);
             done(std::move(out));
@@ -1519,7 +1509,7 @@ void CodexBackend::start(const StartRequest &request, Started done)
         return;
     }
     const std::string id = request.resume;
-    if (auto *running = dynamic_cast<CodexSession *>(host_.session(id))) {
+    if (auto *running = sessionAs<CodexSession>(host_, id)) {
         rememberOwn(id);
         running->setDetached();
         running->setLabel(label);
