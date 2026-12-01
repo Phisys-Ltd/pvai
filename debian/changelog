@@ -1,3 +1,12 @@
+pvai (0.9.4-1) trixie; urgency=medium
+
+  * Dialogs that stand before the first SessionStart (state starting) reach the app as screen dialogs; they were dropped, so a second start question left the session hanging in starting.
+  * The inbox add-dir question is answered automatically only for the known wording; the repository note ("part of the repository at ...") and unknown wordings go to the owner.
+  * Start dialogs are recognised by structure (option list with arrow, generic key-hint footer), plus a 5 s start watchdog; unknown start dialogs are logged.
+  * A prompt whose Return went in while a turn was still running is no longer typed again after each Stop (a peer message arrived four times).
+
+ -- Marius Schumacher <marius.schumacher@phisys.com>  Tue, 01 Dec 2026 22:12:15 +0100
+
 pvai (0.9.3-1) trixie; urgency=medium
 
   * Announce switch: pvai listen ADDR --no-announce|--announce and pvai announce on|off; stored as a second token in ~/.config/pvai/listen; the daemon switches without a restart and sends a goodbye.
