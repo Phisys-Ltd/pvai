@@ -43,7 +43,7 @@ int main(int argc, char **argv)
     ::unsetenv(kEnvId);
 
     // Another user's daemon holds the TCP port: here, a listener of the test.
-    const int port = 20000 + static_cast<int>(::getpid() % 20000);
+    const int port = freePortPair();
     const int blocker = cloexecSocket(AF_INET); // not inherited by the daemon and its helpers
     const int one = 1;
     ::setsockopt(blocker, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);

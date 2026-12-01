@@ -428,7 +428,7 @@ esac
     ::unsetenv(kEnvId);
     ::setenv("PVAI_QUIET_DIV", "40", 1); // the screen-quiet times of the daemon: 10 s -> 0.25 s ...
     ::unsetenv(kEnvClaudeToken); // the daemon must not inherit a login from the machine running this test
-    const int appPort = 20000 + static_cast<int>(::getpid() % 20000);
+    const int appPort = freePortPair();
 
     // Ended Claude conversations in a project folder.
     const std::string project = home + "/proj";

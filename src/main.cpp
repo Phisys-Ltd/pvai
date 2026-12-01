@@ -1,4 +1,5 @@
 #include "codex.h"
+#include "files.h"
 #include "common.h"
 #include "inbox.h"
 #include "pairing.h"
@@ -273,8 +274,7 @@ Rewrite rewriteJsonFile(std::string &path, bool create, const std::function<json
         struct stat st;
         const bool exists = ::stat(path.c_str(), &st) == 0;
         if (exists) {
-            std::ifstream in(path, std::ios::binary);
-            raw.assign(std::istreambuf_iterator<char>(in), {});
+            raw = readWholeFile(path);
             settings = json::parse(raw, nullptr, false);
             if (settings.is_discarded() || !settings.is_object())
                 return Rewrite::NotObject;

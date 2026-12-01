@@ -1,4 +1,5 @@
 #include "service.h"
+#include "files.h"
 
 #include "common.h"
 
@@ -430,12 +431,8 @@ void refreshServiceBinary()
     const bool plist = false;
 #endif
     std::string text;
-    {
-        std::ifstream in(path, std::ios::binary);
-        if (!in)
-            return;
-        text.assign(std::istreambuf_iterator<char>(in), {});
-    }
+    if (!readWholeFile(path, text))
+        return;
     const std::string self = selfExe();
     const std::string stable = stableExe(self);
     std::string old;

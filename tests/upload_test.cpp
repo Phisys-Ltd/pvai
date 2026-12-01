@@ -191,7 +191,7 @@ int main(int argc, char **argv)
     fs::create_directories(inbox + "/wempty");
     writeFile(inbox + "/wghost/new.txt", "new");
 
-    const int port = 20000 + static_cast<int>(::getpid() % 20000);
+    const int port = freePortPair();
     DaemonProcess daemon;
     daemon.start(g_pvai, port, 500, false, {{"PVAI_UPLOAD_IDLE", "2"}, {"PVAI_INBOX_SWEEP", "3"}, {"PVAI_CODEX", ""}});
     check(!fs::exists(inbox + "/wold") && !fs::exists(inbox + "/wempty"), "at the start: old files and empty directories are gone");

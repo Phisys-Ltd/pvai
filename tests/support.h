@@ -5,7 +5,9 @@
 
 #include "common.h"
 
+#include <arpa/inet.h>
 #include <fcntl.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
 #ifdef __linux__
@@ -30,6 +32,35 @@
 #include <vector>
 
 namespace pvai::test {
+
+// A port P where P and P + 1 are both free on 127.0.0.1 now (the kernel
+// picks P; tests running side by side get different ones, unlike a number
+// derived from the pid).
+inline int freePortPair()
+{
+    for (int attempt = 0; attempt < 50; ++attempt) {
+        int first = socket(AF_INET, SOCK_STREAM, 0), second = socket(AF_INET, SOCK_STREAM, 0);
+        int port = 0;
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t len = sizeof addr;
+        if (first >= 0 && ::bind(first, reinterpret_cast<sockaddr *>(&addr), sizeof addr) == 0
+            && ::getsockname(first, reinterpret_cast<sockaddr *>(&addr), &len) == 0) {
+            port = ntohs(addr.sin_port);
+            addr.sin_port = htons(static_cast<uint16_t>(port + 1));
+            if (port >= 65535 || second < 0 || ::bind(second, reinterpret_cast<sockaddr *>(&addr), sizeof addr) != 0)
+                port = 0;
+        }
+        if (first >= 0)
+            ::close(first);
+        if (second >= 0)
+            ::close(second);
+        if (port)
+            return port;
+    }
+    return 20000 + static_cast<int>(::getpid() % 20000);
+}
 
 // ---- check() and the summary
 

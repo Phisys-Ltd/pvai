@@ -270,7 +270,7 @@ int main(int argc, char **argv)
     const TestHome testHome;
     const std::string home = testHome.path;
     ::setenv("PVAI_CODEX", "", 1); // no Codex app server in the test's home
-    g_port = 20000 + static_cast<int>(::getpid() % 20000);
+    g_port = freePortPair();
     // What the daemon says goes to a file: some cases read it.
     g_daemonLog = home + "/daemon-stderr.log";
     std::freopen(g_daemonLog.c_str(), "a", stderr);

@@ -1,4 +1,5 @@
 #include "common.h"
+#include "files.h"
 #include "text.h"
 
 #include <filesystem>
@@ -391,14 +392,22 @@ std::string findBinary(const std::string &name)
     return {};
 }
 
+bool executableFile(const std::string &path)
+{
+    struct stat st;
+    return ::stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode) && ::access(path.c_str(), X_OK) == 0;
+}
+
+std::string binaryFromEnv(const char *envName, const std::string &name)
+{
+    if (const char *chosen = std::getenv(envName))
+        return *chosen && executableFile(chosen) ? chosen : std::string();
+    return findBinary(name);
+}
+
 std::string claudeBinary()
 {
-    if (const char *chosen = std::getenv("PVAI_CLAUDE"))
-    {
-        struct stat st;
-        return *chosen && ::stat(chosen, &st) == 0 && S_ISREG(st.st_mode) && ::access(chosen, X_OK) == 0 ? chosen : std::string();
-    }
-    return findBinary("claude");
+    return binaryFromEnv("PVAI_CLAUDE", "claude");
 }
 
 std::string randomHex(std::size_t bytes)
@@ -424,13 +433,7 @@ std::string randomHex(std::size_t bytes)
             throw std::runtime_error("cannot read /dev/urandom");
     }
 #endif
-    static const char digits[] = "0123456789abcdef";
-    std::string hex;
-    for (const unsigned char c : raw) {
-        hex += digits[c >> 4];
-        hex += digits[c & 15];
-    }
-    return hex;
+    return hexEncode(reinterpret_cast<const unsigned char *>(raw.data()), raw.size());
 }
 
 void dropClaudeEnvironment()

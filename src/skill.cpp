@@ -1,4 +1,5 @@
 #include "skill.h"
+#include "files.h"
 
 #include "common.h"
 
@@ -49,10 +50,7 @@ bool inspect(const std::string &path, const std::string &content, SkillResult &o
             out = result(path, "symlink");
             return false;
         }
-        std::ifstream in(path, std::ios::binary);
-        std::stringstream buf;
-        buf << in.rdbuf();
-        const std::string old = buf.str();
+        const std::string old = readWholeFile(path);
         if (!isManaged(old)) {
             out = result(path, "user file");
             return false;

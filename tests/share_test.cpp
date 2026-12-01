@@ -400,7 +400,7 @@ int main(int argc, char **argv)
     const std::string home = ::realpath(testHome.path.c_str(), realBuf) ? realBuf : testHome.path;
     ::setenv("PVAI_CODEX", "", 1);
     ::unsetenv(kEnvId);
-    g_port = 20000 + static_cast<int>(::getpid() % 20000);
+    g_port = freePortPair();
     g_aliases = canBind(2) && !std::getenv("PVAI_TEST_NO_ALIASES");
 
     const std::string proj = home + "/proj";

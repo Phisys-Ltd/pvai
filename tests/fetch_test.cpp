@@ -117,7 +117,7 @@ int main(int argc, char **argv)
               "{\"type\":\"assistant\",\"uuid\":\"u1\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"See [Secret](" + outside
                   + "/secret.txt:3) and " + outside + "/oth for more.\"}]}}\n");
 
-    const int port = 20000 + static_cast<int>(::getpid() % 20000);
+    const int port = freePortPair();
     DaemonProcess daemon;
     daemon.start(pvai, port, 500, false, {{"PVAI_CODEX", ""}});
 

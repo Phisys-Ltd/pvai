@@ -130,11 +130,6 @@ std::string lastLine(const std::string &text)
     return cut(out, 300);
 }
 
-bool urlSafe(unsigned char c)
-{
-    return std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~';
-}
-
 bool hasSpace(const std::string &text)
 {
     return std::any_of(text.begin(), text.end(), [](unsigned char c) { return std::isspace(c) || c == '\'' || c == '"' || c == '<' || c == '>'; });

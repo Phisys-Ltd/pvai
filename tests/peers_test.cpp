@@ -48,7 +48,7 @@ int main(int argc, char **argv)
     const TestHome home;
     ::setenv("PVAI_CODEX", "", 1);
     ::unsetenv(kEnvId);
-    const int appPort = 20000 + static_cast<int>(::getpid() % 20000);
+    const int appPort = freePortPair();
 
     DaemonProcess daemon;
     daemon.start(g_pvai, appPort);
