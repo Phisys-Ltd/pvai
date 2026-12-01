@@ -427,18 +427,24 @@ Talk talkToDaemon(bool startDaemon, bool hello, const json &first, int timeoutMs
     }
 }
 
+// What the daemon answers a request that went through.
+bool isDone(const std::string &type)
+{
+    static const std::set<std::string> done = {"accepted", "answered", "inputCleared", "forgotten", "started", "stopping", "interrupting"};
+    return done.count(type) > 0;
+}
+
 int localClient(const json &first, bool follow, bool startDaemon = false, int waitMs = 3000)
 {
     int status = 1;
     const Talk talk = talkToDaemon(startDaemon, true, first, follow ? -1 : waitMs, [&](Conn &, const json &message) {
         const std::string type = message.is_object() ? message.value("type", "") : "";
-        const bool result = type == "accepted" || type == "answered" || type == "inputCleared" || type == "forgotten" || type == "started"
-                         || type == "stopping" || type == "interrupting" || type == "rejected" || type == "effort";
+        const bool result = type == "rejected" || type == "effort" || isDone(type);
         // A request prints its result only, not the welcome, sessions and
         // proposals the daemon sends every client first.
         if (follow || first.is_null() || result)
             std::cout << message.dump() << std::endl;
-        if (!follow && (type == "accepted" || type == "answered" || type == "inputCleared" || type == "forgotten" || type == "started" || type == "stopping" || type == "interrupting")) {
+        if (!follow && isDone(type)) {
             status = 0;
             return true;
         }
@@ -900,6 +906,14 @@ int runPair(const std::vector<std::string> &args)
 std::string when(long long time);
 
 // "expires in 6 days", "expired", "never expires".
+// "claude session ID (LABEL)" of a share or an invitation in a list.
+static std::string shareSubject(const json &share)
+{
+    const json label = member(share, "label");
+    return share.value("assistant", "") + " session " + share.value("session", "") + " ("
+           + (label.is_string() ? label.get<std::string>() : std::string("not running")) + ")";
+}
+
 static std::string expiryText(const json &expires)
 {
     if (!expires.is_number())
@@ -982,15 +996,12 @@ int runShare(const std::vector<std::string> &args)
             if (member(answer, "shares").empty() && member(answer, "invites").empty())
                 std::printf("no shares\n");
             for (const auto &g : member(answer, "shares"))
-                std::printf("%-24s  %s session %s (%s)  %s  %s%s  last seen %s\n  %s\n", g.value("name", "").c_str(),
-                            g.value("assistant", "").c_str(), g.value("session", "").c_str(),
-                            member(g, "label").is_string() ? member(g, "label").get<std::string>().c_str() : "not running", g.value("state", "").c_str(),
-                            expiryText(member(g, "expires")).c_str(), g.value("dialogs", false) ? ", dialogs on" : "",
-                            when(g.value("lastSeen", 0LL)).c_str(), g.value("fingerprint", "").c_str());
+                std::printf("%-24s  %s  %s  %s%s  last seen %s\n  %s\n", g.value("name", "").c_str(), shareSubject(g).c_str(),
+                            g.value("state", "").c_str(), expiryText(member(g, "expires")).c_str(),
+                            g.value("dialogs", false) ? ", dialogs on" : "", when(g.value("lastSeen", 0LL)).c_str(),
+                            g.value("fingerprint", "").c_str());
             for (const auto &i : member(answer, "invites"))
-                std::printf("invitation %-8s  %s session %s (%s)  %s%s  not used yet\n", i.value("id", "").c_str(),
-                            i.value("assistant", "").c_str(), i.value("session", "").c_str(),
-                            member(i, "label").is_string() ? member(i, "label").get<std::string>().c_str() : "not running",
+                std::printf("invitation %-8s  %s  %s%s  not used yet\n", i.value("id", "").c_str(), shareSubject(i).c_str(),
                             expiryText(member(i, "expires")).c_str(), i.value("dialogs", false) ? ", dialogs on" : "");
             result = 0;
         } else if (type == "share-revoked") {
@@ -1113,6 +1124,27 @@ void addInboxDir(std::vector<std::string> &command)
     command.insert(separator, {"--add-dir", inboxRoot()});
 }
 
+// Reads lines from `fd` into `buffer` (what follows the last line stays in it)
+// until `handler` takes one (returns true). False: no line came within 70 s,
+// or the daemon closed the connection.
+bool awaitMessage(int fd, std::string &buffer, const std::function<bool(const json &)> &handler)
+{
+    char chunk[65536];
+    for (;;) {
+        for (auto end = buffer.find('\n'); end != std::string::npos; end = buffer.find('\n')) {
+            const json message = json::parse(buffer.substr(0, end), nullptr, false);
+            buffer.erase(0, end + 1);
+            if (handler(message))
+                return true;
+        }
+        pollfd p{fd, POLLIN, 0};
+        ssize_t n = 0;
+        if (::poll(&p, 1, 70000) <= 0 || (n = ::read(fd, chunk, sizeof chunk)) <= 0)
+            return false;
+        buffer.append(chunk, static_cast<std::size_t>(n));
+    }
+}
+
 // pvai upload: the app's upload connection (PROTOCOL.md, "Files") on the
 // daemon's Unix socket; prints the answer line, 0 for `uploaded`.
 int runUpload(const std::string &session, const std::string &file)
@@ -1145,26 +1177,19 @@ int runUpload(const std::string &session, const std::string &file)
     ::close(in);
     // The answer: the first `uploaded` or `rejected` (the welcome comes first).
     std::string buffer;
-    for (;;) {
-        for (auto end = buffer.find('\n'); end != std::string::npos; end = buffer.find('\n')) {
-            const json message = json::parse(buffer.substr(0, end), nullptr, false);
-            buffer.erase(0, end + 1);
-            const std::string type = message.is_object() ? message.value("type", "") : "";
-            if (type == "uploaded" || type == "rejected") {
-                std::cout << message.dump() << std::endl;
-                ::close(fd);
-                return type == "uploaded" ? 0 : 1;
-            }
-        }
-        pollfd p{fd, POLLIN, 0};
-        ssize_t n = 0;
-        if (::poll(&p, 1, 70000) <= 0 || (n = ::read(fd, chunk, sizeof chunk)) <= 0) {
-            std::fprintf(stderr, "pvai: no answer from the daemon%s\n", sent ? "" : " (it closed the connection)");
-            ::close(fd);
-            return 1;
-        }
-        buffer.append(chunk, static_cast<std::size_t>(n));
-    }
+    int status = 1;
+    const bool answered = awaitMessage(fd, buffer, [&](const json &message) {
+        const std::string type = message.is_object() ? message.value("type", "") : "";
+        if (type != "uploaded" && type != "rejected")
+            return false;
+        std::cout << message.dump() << std::endl;
+        status = type == "uploaded" ? 0 : 1;
+        return true;
+    });
+    ::close(fd);
+    if (!answered)
+        std::fprintf(stderr, "pvai: no answer from the daemon%s\n", sent ? "" : " (it closed the connection)");
+    return status;
 }
 
 // pvai download: the app's download connection (PROTOCOL.md, "Files") on the
@@ -1184,33 +1209,25 @@ int runDownload(const std::string &proposal, const std::string &file, const std:
     std::string buffer;
     char chunk[65536];
     json header;
+    bool rejected = false;
     // The header: the first `download` or `rejected` (the welcome comes first).
-    for (;;) {
-        bool found = false;
-        for (auto end = buffer.find('\n'); end != std::string::npos && !found; end = buffer.find('\n')) {
-            const json message = json::parse(buffer.substr(0, end), nullptr, false);
-            buffer.erase(0, end + 1);
-            const std::string type = message.is_object() ? message.value("type", "") : "";
-            if (type == "rejected") {
-                std::cout << message.dump() << std::endl;
-                ::close(fd);
-                return 1;
-            }
-            if (type == "download") {
-                header = message;
-                found = true;
-            }
+    const bool answered = awaitMessage(fd, buffer, [&](const json &message) {
+        const std::string type = message.is_object() ? message.value("type", "") : "";
+        if (type == "rejected") {
+            std::cout << message.dump() << std::endl;
+            rejected = true;
+            return true;
         }
-        if (found)
-            break;
-        pollfd p{fd, POLLIN, 0};
-        ssize_t n = 0;
-        if (::poll(&p, 1, 70000) <= 0 || (n = ::read(fd, chunk, sizeof chunk)) <= 0) {
+        if (type != "download")
+            return false;
+        header = message;
+        return true;
+    });
+    if (!answered || rejected) {
+        ::close(fd);
+        if (!answered)
             std::fprintf(stderr, "pvai: no answer from the daemon\n");
-            ::close(fd);
-            return 1;
-        }
-        buffer.append(chunk, static_cast<std::size_t>(n));
+        return 1;
     }
     const unsigned long long size = header.value("size", 0ull);
     const int out = ::open(outPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);

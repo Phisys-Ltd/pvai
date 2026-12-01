@@ -235,8 +235,9 @@ int installLaunchAgent()
     std::error_code error;
     std::filesystem::create_directories(std::filesystem::path(path).parent_path(), error);
     {
-        std::ofstream out(path, std::ios::trunc);
-        if (!(out << launchAgentPlist(stableExe(), homeDir(), runtimeDir() + "/daemon.log"))) {
+        AtomicOptions options;
+        options.mode = 0644;
+        if (writeAtomically(path, launchAgentPlist(stableExe(), homeDir(), runtimeDir() + "/daemon.log"), options) != Written::Ok) {
             std::fprintf(stderr, "pvai install-service: cannot write %s\n", path.c_str());
             return 1;
         }
@@ -315,8 +316,9 @@ int installService()
     std::error_code error;
     std::filesystem::create_directories(std::filesystem::path(path).parent_path(), error);
     {
-        std::ofstream out(path, std::ios::trunc);
-        if (!(out << unitText())) {
+        AtomicOptions options;
+        options.mode = 0644;
+        if (writeAtomically(path, unitText(), options) != Written::Ok) {
             std::fprintf(stderr, "pvai install-service: cannot write %s\n", path.c_str());
             return 1;
         }

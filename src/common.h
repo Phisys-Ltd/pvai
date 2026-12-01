@@ -6,6 +6,7 @@
 
 #include <sys/types.h>
 
+#include <cctype>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -247,6 +248,60 @@ private:
     std::size_t inStart_ = 0; // the first byte of in_ next() has not taken
     std::string out_;
     bool closing_ = false;
+};
+
+// Walks terminal output and hands the text outside escape sequences (CSI,
+// OSC, two-byte escapes) to a callback; the state carries across chunks.
+// Carriage returns are dropped.
+class AnsiStripper {
+public:
+    template <class Emit>
+    void feed(const char *data, std::size_t n, Emit &&emit)
+    {
+        for (std::size_t i = 0; i < n; ++i) {
+            const unsigned char c = static_cast<unsigned char>(data[i]);
+            switch (state_) {
+            case State::Text:
+                if (c == 0x1b)
+                    state_ = State::Escape;
+                else if (c != '\r')
+                    emit(static_cast<char>(c));
+                break;
+            case State::Escape:
+                state_ = c == '[' ? State::Csi : c == ']' ? State::Osc : State::Text;
+                break;
+            case State::Csi:
+                if (c >= 0x40 && c <= 0x7e)
+                    state_ = State::Text;
+                break;
+            case State::Osc:
+                if (c == 0x07)
+                    state_ = State::Text;
+                else if (c == 0x1b)
+                    state_ = State::Escape; // ESC \ ends it
+                break;
+            }
+        }
+    }
+
+private:
+    enum class State { Text, Escape, Csi, Osc };
+    State state_ = State::Text;
+};
+
+// Appends only the letters outside escape sequences to `letters`.
+class LetterStripper {
+public:
+    void feed(const char *data, std::size_t n, std::string &letters)
+    {
+        strip_.feed(data, n, [&](char c) {
+            if (std::isalpha(static_cast<unsigned char>(c)))
+                letters += c;
+        });
+    }
+
+private:
+    AnsiStripper strip_;
 };
 
 } // namespace pvai

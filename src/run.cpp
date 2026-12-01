@@ -263,18 +263,27 @@ class ModeTracker {
 public:
     void feed(const char *data, std::size_t n)
     {
+        constexpr std::size_t keep = 24;
         // A sequence cut by the chunk's start: the kept tail and the first bytes of the chunk.
         if (!tail_.empty()) {
-            const std::string joined = tail_ + std::string(data, std::min<std::size_t>(n, 24));
-            scan(joined, tail_.size());
+            joined_.assign(tail_);
+            joined_.append(data, std::min(n, keep));
+            scan(joined_, tail_.size());
         }
         scan(std::string_view(data, n), n);
         // What may still become a sequence: the stream's last bytes from an ESC on.
-        std::string last = tail_ + std::string(data + (n > 24 ? n - 24 : 0), std::min<std::size_t>(n, 24));
-        if (last.size() > 24)
-            last.erase(0, last.size() - 24);
-        const auto esc = last.find('\x1b');
-        tail_ = esc == std::string::npos ? std::string() : last.substr(esc);
+        if (n >= keep) {
+            tail_.assign(data + (n - keep), keep);
+        } else {
+            tail_.append(data, n);
+            if (tail_.size() > keep)
+                tail_.erase(0, tail_.size() - keep);
+        }
+        const auto esc = tail_.find('\x1b');
+        if (esc == std::string::npos)
+            tail_.clear();
+        else
+            tail_.erase(0, esc);
     }
     bool on(const std::string &mode) const
     {
@@ -336,7 +345,7 @@ private:
         }
     }
 
-    std::string tail_;
+    std::string tail_, joined_;
     std::map<std::string, char> modes_;
     int kitty_ = 0; // pushed and not popped
 };
@@ -350,28 +359,7 @@ public:
     {
         if (seen_)
             return false; // asked once; no more scanning
-        for (std::size_t i = 0; i < n; ++i) {
-            const unsigned char c = static_cast<unsigned char>(data[i]);
-            switch (state_) {
-            case State::Text:
-                if (c == 0x1b)
-                    state_ = State::Escape;
-                else if (std::isalpha(c))
-                    letters_ += static_cast<char>(c);
-                break;
-            case State::Escape:
-                state_ = c == '[' ? State::Csi : c == ']' ? State::Osc : State::Text;
-                break;
-            case State::Csi:
-                if (c >= 0x40 && c <= 0x7e)
-                    state_ = State::Text;
-                break;
-            case State::Osc:
-                if (c == 0x07 || c == 0x1b)
-                    state_ = State::Text;
-                break;
-            }
-        }
+        strip_.feed(data, n, letters_);
         if (letters_.size() > 400)
             letters_.erase(0, letters_.size() - 200);
         if (letters_.find("Itrustthisfolder") == std::string::npos)
@@ -381,8 +369,7 @@ public:
     }
 
 private:
-    enum class State { Text, Escape, Csi, Osc };
-    State state_ = State::Text;
+    LetterStripper strip_;
     std::string letters_;
     bool seen_ = false;
 };
@@ -401,28 +388,7 @@ public:
 
     bool feed(const char *data, std::size_t n)
     {
-        for (std::size_t i = 0; i < n; ++i) {
-            const unsigned char c = static_cast<unsigned char>(data[i]);
-            switch (state_) {
-            case State::Text:
-                if (c == 0x1b)
-                    state_ = State::Escape;
-                else if (std::isalpha(c))
-                    letters_ += static_cast<char>(c);
-                break;
-            case State::Escape:
-                state_ = c == '[' ? State::Csi : c == ']' ? State::Osc : State::Text;
-                break;
-            case State::Csi:
-                if (c >= 0x40 && c <= 0x7e)
-                    state_ = State::Text;
-                break;
-            case State::Osc:
-                if (c == 0x07 || c == 0x1b)
-                    state_ = State::Text;
-                break;
-            }
-        }
+        strip_.feed(data, n, letters_);
         static const std::string head = "Addinganewdirectory", tail = "Thissession";
         bool match = false;
         for (;;) {
@@ -443,8 +409,7 @@ public:
     }
 
 private:
-    enum class State { Text, Escape, Csi, Osc };
-    State state_ = State::Text;
+    LetterStripper strip_;
     std::string letters_, want_;
 };
 
@@ -586,6 +551,10 @@ int runWrapper(const WrapperOptions &options)
     std::optional<Clock::time_point> addDirAt; // next step while an answer is pending
     int addDirSteps = 0;
     bool addDirLatch = false; // gave up: no new answer until the dialog has left the screen
+    // The dialog comes right at the start: once it was answered, or after
+    // this window, the output is no longer scanned for it.
+    bool addDirDone = false;
+    auto addDirUntil = Clock::now() + std::chrono::minutes(10);
     auto addDirLog = [&](const std::string &what) {
         if (const int fd = ::open((runtimeDir() + "/daemon.log").c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600); fd >= 0) {
             const std::string line = "pvai: session " + id + ": add-dir dialog: " + what + "\n";
@@ -787,6 +756,8 @@ int runWrapper(const WrapperOptions &options)
         addDirAt.reset();
         addDirSteps = 0;
         addDirLatch = false;
+        addDirDone = false;
+        addDirUntil = Clock::now() + std::chrono::minutes(10);
         screen.reset();
         screenCheckAt.reset();
         if (daemon && !screenShown.empty()) {
@@ -909,7 +880,9 @@ int runWrapper(const WrapperOptions &options)
                 screen.feed(buffer, static_cast<std::size_t>(n));
                 lastOutputAt = Clock::now();
                 screenCheckAt = Clock::now() + std::chrono::milliseconds(250);
-                if (addDir.feed(buffer, static_cast<std::size_t>(n))) {
+                if (!addDirDone && Clock::now() > addDirUntil && !addDirAt)
+                    addDirDone = true;
+                if (!addDirDone && addDir.feed(buffer, static_cast<std::size_t>(n))) {
                     if (!addDirAt && !addDirLatch) {
                         addDirAt = Clock::now() + std::chrono::milliseconds(700);
                         addDirSteps = 0;
@@ -1214,6 +1187,7 @@ int runWrapper(const WrapperOptions &options)
                 if (action == AddDirAction::Gone) {
                     addDirLog("answered after " + std::to_string(addDirSteps) + " keys");
                     addDirAt.reset();
+                    addDirDone = true;
                 } else if (addDirSteps >= 8) {
                     addDirLog("gave up after 8 keys, the dialog is still shown");
                     addDirAt.reset();
