@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(pvai
-    VERSION 0.9.0
+    VERSION 0.9.1
     DESCRIPTION "pvai: Claude Code and Codex sessions reachable by voice from the PhiVoice AI app"
     LANGUAGES CXX
 )
@@ -96,6 +96,8 @@ if(BUILD_TESTING)
     add_test(NAME skill COMMAND pvai-skill-test)
     pvai_test(pvai-mdns-test tests/mdns_test.cpp)
     add_test(NAME mdns COMMAND pvai-mdns-test)
+    pvai_test(pvai-service-test tests/service_test.cpp)
+    add_test(NAME service-plist COMMAND pvai-service-test)
     pvai_test(pvai-transcript-test tests/transcript_test.cpp)
     add_test(NAME transcript COMMAND pvai-transcript-test)
 endif()

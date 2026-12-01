@@ -75,8 +75,11 @@ builds the release tarball from
 The `.pkg` installs `/usr/local/bin/pvai` as one universal binary (Apple
 silicon and Intel, macOS 13 or newer) with a static OpenSSL. It carries the
 same version as the Homebrew formula and refuses to install when Homebrew
-already has pvai (update that one with `brew upgrade pvai`). It sets up no
-service yet; see "Set up per user". Build it with
+already has pvai (update that one with `brew upgrade pvai`). For the user
+logged in at the Mac it also runs `pvai install-service` (a LaunchAgent, see
+"The daemon after a reboot"); an agent that already runs is restarted with the
+new binary, and a failing service step never fails the installation. Other
+users run `pvai install-service` themselves; see "Set up per user". Build it with
 `scripts/macos-pkg.sh --source . --out dist` (or `--tag vX.Y.Z`; `--help`
 lists the signing options).
 
@@ -144,6 +147,22 @@ moves in with `pvai daemon restart`. The direct-access address may come
 up after the daemon starts; it binds to it anyway. `pvai uninstall-service`
 removes the unit again and leaves lingering on. Logs: `journalctl --user
 -u pvai`.
+
+On macOS the same command writes a LaunchAgent
+`~/Library/LaunchAgents/com.phisys.pvai.plist` (the pvai binary, a `PATH`
+with `~/.local/bin`, `/usr/local/bin` and `/opt/homebrew/bin`, `KeepAlive`
+on failure) and loads it into your GUI session with `launchctl bootstrap
+gui/UID`, so the daemon starts at every login and can read the Keychain.
+Run it in Terminal on the Mac, not over ssh: a daemon started from an ssh
+login runs outside the GUI session, and the Claude sessions it starts show
+"not logged in" (the command refuses over ssh). The `.pkg` does this for the
+logged-in user; with Homebrew you run it once yourself, and again after
+moving pvai to another path. Running it again reloads the agent, so a new
+binary takes effect. `pvai daemon restart` goes through the agent
+(`launchctl kickstart -k`); a daemon that already runs outside it moves in
+with `pvai daemon restart`. `pvai uninstall-service` boots the agent out and
+deletes the plist. Log: `daemon.log` in the pvai runtime directory
+(`$TMPDIR/pvai-UID`).
 
 Then start Claude Code through pvai. With an alias in `~/.bashrc` or
 `~/.zshrc` nothing else changes for you:

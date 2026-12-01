@@ -61,7 +61,7 @@ const char *kUsage =
     "       pvai install-hooks                         add the hooks and the status line to ~/.claude/settings.json\n"
     "                                                  (pvai run does that itself when they are missing)\n"
     "       pvai uninstall-hooks                       remove them again (a chained status line comes back)\n"
-    "       pvai install-service                       run the daemon as a systemd user service, also after a reboot\n"
+    "       pvai install-service                       run the daemon as a systemd user service / macOS LaunchAgent, also after a reboot\n"
     "       pvai uninstall-service                     remove that service again (the running daemon stays)\n"
     "       pvai token                                 print the token the app needs (and start the daemon)\n"
     "       pvai endpoint                              JSON: token, app socket and port apps reach this daemon on\n"

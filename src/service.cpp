@@ -16,6 +16,66 @@
 
 namespace pvai {
 
+constexpr const char *kLaunchLabel = "com.phisys.pvai";
+
+std::string launchAgentPlist(const std::string &exe, const std::string &home, const std::string &log)
+{
+    auto esc = [](const std::string &text) {
+        std::string out;
+        for (char c : text) {
+            switch (c) {
+            case '&': out += "&amp;"; break;
+            case '<': out += "&lt;"; break;
+            case '>': out += "&gt;"; break;
+            case '"': out += "&quot;"; break;
+            case '\'': out += "&apos;"; break;
+            default: out += c;
+            }
+        }
+        return out;
+    };
+    // Sessions the daemon starts need claude and codex on the PATH; a
+    // LaunchAgent gets only the system default.
+    const std::string path = home + "/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin";
+    return
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+        "<!-- Written by pvai install-service; pvai uninstall-service removes it. -->\n"
+        "<plist version=\"1.0\">\n"
+        "<dict>\n"
+        "    <key>Label</key>\n"
+        "    <string>" + std::string(kLaunchLabel) + "</string>\n"
+        "    <key>ProgramArguments</key>\n"
+        "    <array>\n"
+        "        <string>" + esc(exe) + "</string>\n"
+        "        <string>daemon</string>\n"
+        "    </array>\n"
+        "    <key>RunAtLoad</key>\n"
+        "    <true/>\n"
+        "    <key>KeepAlive</key>\n"
+        "    <dict>\n"
+        "        <key>SuccessfulExit</key>\n"
+        "        <false/>\n"
+        "    </dict>\n"
+        "    <key>ThrottleInterval</key>\n"
+        "    <integer>3</integer>\n"
+        "    <key>ProcessType</key>\n"
+        "    <string>Interactive</string>\n"
+        "    <key>AbandonProcessGroup</key>\n"
+        "    <true/>\n"
+        "    <key>EnvironmentVariables</key>\n"
+        "    <dict>\n"
+        "        <key>PATH</key>\n"
+        "        <string>" + esc(path) + "</string>\n"
+        "    </dict>\n"
+        "    <key>StandardOutPath</key>\n"
+        "    <string>" + esc(log) + "</string>\n"
+        "    <key>StandardErrorPath</key>\n"
+        "    <string>" + esc(log) + "</string>\n"
+        "</dict>\n"
+        "</plist>\n";
+}
+
 namespace {
 
 constexpr const char *kUnit = "pvai.service";
@@ -95,12 +155,121 @@ bool haveSystemd()
 #endif
 }
 
+#ifdef __APPLE__
+std::string agentPath()
+{
+    return homeDir() + "/Library/LaunchAgents/" + kLaunchLabel + ".plist";
+}
+
+std::string guiDomain()
+{
+    return "gui/" + std::to_string(::getuid());
+}
+
+std::string agentTarget()
+{
+    return guiDomain() + "/" + kLaunchLabel;
+}
+
+// The GUI domain exists only while the owner is logged in at the Mac.
+bool haveGuiDomain()
+{
+    return !findBinary("launchctl").empty() && runQuiet({"launchctl", "print", guiDomain()}, true) == 0;
+}
+
+bool agentLoaded()
+{
+    return runQuiet({"launchctl", "print", agentTarget()}, true) == 0;
+}
+
+int installLaunchAgent()
+{
+    // A daemon started from an ssh login lives outside the GUI security
+    // session: it cannot read the Keychain and Claude shows "not logged in".
+    const char *ssh = std::getenv("SSH_CONNECTION");
+    if ((ssh && *ssh) || !haveGuiDomain()) {
+        std::fputs("pvai install-service: run this in Terminal on the Mac, not over ssh: "
+                   "the agent must be loaded into your GUI session (the Keychain needs it)\n", stderr);
+        return 1;
+    }
+    const std::string path = agentPath();
+    std::error_code error;
+    std::filesystem::create_directories(std::filesystem::path(path).parent_path(), error);
+    {
+        std::ofstream out(path, std::ios::trunc);
+        if (!(out << launchAgentPlist(selfExe(), homeDir(), runtimeDir() + "/daemon.log"))) {
+            std::fprintf(stderr, "pvai install-service: cannot write %s\n", path.c_str());
+            return 1;
+        }
+    }
+    std::printf("wrote %s\n", path.c_str());
+    const bool loaded = agentLoaded();
+    if (!loaded) {
+        const int fd = connectUnix(daemonSocket());
+        if (fd >= 0) {
+            ::close(fd);
+            std::puts("installed; a daemon already runs outside launchd: pvai daemon restart moves it in");
+            return 0;
+        }
+    } else {
+        // A new binary path or plist takes effect only after a reload.
+        runQuiet({"launchctl", "bootout", agentTarget()}, true);
+        for (int i = 0; i < 50 && agentLoaded(); ++i)
+            ::usleep(100 * 1000);
+    }
+    int status = -1;
+    for (int i = 0; i < 20 && status != 0; ++i) {
+        status = runQuiet({"launchctl", "bootstrap", guiDomain(), path}, i < 19);
+        if (status != 0)
+            ::usleep(250 * 1000);
+    }
+    if (status != 0) {
+        std::fputs("pvai install-service: launchctl bootstrap failed\n", stderr);
+        return 1;
+    }
+    std::puts(loaded ? "reloaded and started; it starts again at every login"
+                     : "loaded and started; it starts again at every login");
+    return 0;
+}
+
+int removeLaunchAgent()
+{
+    const std::string path = agentPath();
+    if (::access(path.c_str(), F_OK) != 0) {
+        std::puts("no service installed");
+        return 0;
+    }
+    // bootout ends the daemon it supervises; sessions stay.
+    if (haveGuiDomain())
+        runQuiet({"launchctl", "bootout", agentTarget()}, true);
+    if (::unlink(path.c_str()) != 0) {
+        std::fprintf(stderr, "pvai uninstall-service: cannot remove %s\n", path.c_str());
+        return 1;
+    }
+    std::printf("removed %s\n", path.c_str());
+    return 0;
+}
+
+bool startLaunchAgent()
+{
+    if (::access(agentPath().c_str(), F_OK) != 0 || !haveGuiDomain())
+        return false;
+    if (agentLoaded())
+        return runQuiet({"launchctl", "kickstart", "-k", agentTarget()}, true) == 0;
+    // Installed but unloaded (a daemon ran outside it, or the agent was booted out).
+    return runQuiet({"launchctl", "bootstrap", guiDomain(), agentPath()}, true) == 0;
+}
+#endif
+
 } // namespace
 
 int installService()
 {
+#ifdef __APPLE__
+    return installLaunchAgent();
+#endif
     if (!haveSystemd()) {
-        std::fputs("pvai install-service: needs Linux with systemd; the daemon still starts on demand\n", stderr);
+        std::fputs("pvai install-service: needs Linux with systemd or macOS; the daemon still starts on demand\n", stderr);
         return 1;
     }
     const std::string path = unitPath();
@@ -138,6 +307,9 @@ int installService()
 
 int uninstallService()
 {
+#ifdef __APPLE__
+    return removeLaunchAgent();
+#endif
     const std::string path = unitPath();
     if (::access(path.c_str(), F_OK) != 0) {
         std::puts("no service installed");
@@ -156,6 +328,9 @@ int uninstallService()
 
 bool startServiceDaemon()
 {
+#ifdef __APPLE__
+    return startLaunchAgent();
+#endif
     if (!haveSystemd() || ::access(unitPath().c_str(), F_OK) != 0)
         return false;
     return runQuiet({"systemctl", "--user", "start", kUnit}, true) == 0;

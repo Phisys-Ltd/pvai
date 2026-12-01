@@ -240,6 +240,43 @@ exit 0
 PREINSTALL
 chmod 0755 "$PK/scripts/preinstall"
 
+cat > "$PK/scripts/postinstall" <<'POSTINSTALL'
+#!/bin/sh
+# Sets up the LaunchAgent for the user logged in at the Mac, in their GUI
+# session (the Keychain needs it). Never fails the installation: the service
+# can be set up later with `pvai install-service` in Terminal.
+note() { echo "pvai postinstall: $*" >&2; logger -t pvai-installer "$*" 2>/dev/null || true; }
+PVAI="${PVAI_PKG_ROOT:-}/usr/local/bin/pvai"
+user="$(stat -f %Su /dev/console 2>/dev/null)"
+case "$user" in
+    ""|root|loginwindow|_mbsetupuser) note "no user logged in; run 'pvai install-service' in Terminal"; exit 0 ;;
+esac
+uid="$(id -u "$user" 2>/dev/null)"
+if [ -z "$uid" ] || [ "$uid" = 0 ]; then
+    note "cannot resolve user $user; run 'pvai install-service' in Terminal"
+    exit 0
+fi
+# pvai reads HOME and TMPDIR, and sudo from root may keep root's values, so
+# both are set explicitly. DARWIN_USER_TEMP_DIR is the per-user temp dir
+# (/var/folders/..../T/) that launchd also gives the daemon as TMPDIR, so the
+# log path in the plist matches the daemon's own runtime directory.
+home="$(dscl . -read "/Users/$user" NFSHomeDirectory 2>/dev/null | sed -n 's/^NFSHomeDirectory: //p')"
+[ -d "$home" ] || home="$(eval echo "~$user" 2>/dev/null)"
+if [ ! -d "$home" ]; then
+    note "no home directory for $user; run 'pvai install-service' in Terminal"
+    exit 0
+fi
+tmp="$(sudo -u "$user" getconf DARWIN_USER_TEMP_DIR 2>/dev/null)"
+if launchctl asuser "$uid" sudo -H -u "$user" /usr/bin/env -i HOME="$home" USER="$user" LOGNAME="$user" \
+        PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$tmp" "$PVAI" install-service; then
+    note "LaunchAgent set up for $user"
+else
+    note "install-service failed for $user; run 'pvai install-service' in Terminal"
+fi
+exit 0
+POSTINSTALL
+chmod 0755 "$PK/scripts/postinstall"
+
 COMPONENT="$PK/pvai-component.pkg"
 pkgbuild --root "$PK/root" --identifier "$PKG_ID" --version "$VERSION" \
     --install-location / --scripts "$PK/scripts" "$COMPONENT" >/dev/null

@@ -1,14 +1,22 @@
-// pvai install-service: the daemon as a systemd user service, so it runs
-// after every boot (with lingering) instead of only on demand.
+// pvai install-service: the daemon as a systemd user service (Linux) or a
+// LaunchAgent in the owner's GUI domain (macOS), so it runs after every boot
+// or login instead of only on demand.
 #pragma once
+
+#include <string>
 
 namespace pvai {
 
 int installService();
 int uninstallService();
+// The LaunchAgent property list for the daemon: exe is the absolute path of
+// pvai, home the owner's home directory, log the file launchd appends the
+// daemon's output to. Pure; written by installService() on macOS.
+std::string launchAgentPlist(const std::string &exe, const std::string &home, const std::string &log);
 // When the user service is installed, starts the daemon through it; false
 // when there is none or systemd would not start it (the caller then starts
-// the daemon itself).
+// the daemon itself). On macOS the agent is kickstarted, or bootstrapped
+// into the GUI domain when it is installed but not loaded.
 bool startServiceDaemon();
 
 } // namespace pvai
