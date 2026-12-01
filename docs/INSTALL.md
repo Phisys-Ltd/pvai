@@ -70,6 +70,16 @@ The formula lives in
 builds the release tarball from
 [Releases](https://github.com/Phisys-Ltd/pvai/releases).
 
+### macOS installer package
+
+The `.pkg` installs `/usr/local/bin/pvai` as one universal binary (Apple
+silicon and Intel, macOS 13 or newer) with a static OpenSSL. It carries the
+same version as the Homebrew formula and refuses to install when Homebrew
+already has pvai (update that one with `brew upgrade pvai`). It sets up no
+service yet; see "Set up per user". Build it with
+`scripts/macos-pkg.sh --source . --out dist` (or `--tag vX.Y.Z`; `--help`
+lists the signing options).
+
 ### From source
 
 Dependencies: a C++20 compiler, CMake 3.21 or newer, Ninja, nlohmann-json
