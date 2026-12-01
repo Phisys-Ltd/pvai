@@ -1,5 +1,7 @@
 #include "skill.h"
 
+#include "common.h"
+
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -81,20 +83,15 @@ SkillResult installOne(const std::string &dir, const std::string &content)
     fs::create_directories(dir, ec);
     if (ec)
         return result(path, "error", ec.message());
-    const std::string tmp = dir + "/.SKILL.md.pvai-" + std::to_string(::getpid());
-    {
-        std::ofstream o(tmp, std::ios::binary | std::ios::trunc);
-        o << content;
-        o.flush();
-        if (!o) {
-            fs::remove(tmp, ec);
-            return result(path, "error", "cannot write");
-        }
-    }
-    if (::rename(tmp.c_str(), path.c_str()) != 0) {
-        const int saved = errno;
-        fs::remove(tmp, ec);
-        return result(path, "error", std::strerror(saved));
+    AtomicOptions options;
+    options.mode = 0644;
+    switch (writeAtomically(path, content, options)) {
+    case Written::Ok:
+        break;
+    case Written::RenameFailed:
+        return result(path, "error", std::strerror(errno));
+    default:
+        return result(path, "error", "cannot write");
     }
     return result(path, "written");
 }
