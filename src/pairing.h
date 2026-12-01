@@ -7,6 +7,7 @@
 
 #include <chrono>
 #include <deque>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -98,6 +99,9 @@ public:
     std::vector<Device> removeGuests(const std::string &nameOrFingerprint, bool *saved = nullptr);
 
 private:
+    // Removes the devices `match` selects and saves; the result and `saved` as in remove().
+    std::vector<Device> removeIf(const std::function<bool(const Device &)> &match, bool *saved);
+
     std::string path_;
 };
 

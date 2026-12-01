@@ -1,4 +1,5 @@
 #include "share.h"
+#include "files.h"
 
 #include "inbox.h"
 #include "session.h"
@@ -85,12 +86,10 @@ std::string textHash(const std::string &normalised)
 GuestPrompts::GuestPrompts(std::string path)
     : path_(std::move(path))
 {
-    std::ifstream in(path_);
-    if (!in)
+    std::string text;
+    if (!readWholeFile(path_, text))
         return;
-    std::stringstream all;
-    all << in.rdbuf();
-    const json file = json::parse(all.str(), nullptr, false);
+    const json file = json::parse(text, nullptr, false);
     if (!file.is_object())
         return;
     for (const auto &[conversation, list] : file.items()) {

@@ -1,6 +1,7 @@
 #include "inbox.h"
 
 #include "common.h"
+#include "files.h"
 #include "text.h"
 
 #include <fcntl.h>
@@ -146,17 +147,6 @@ std::string stamp()
 
 } // namespace
 
-static std::string hexOf(const unsigned char *digest, unsigned int length)
-{
-    static const char hex[] = "0123456789abcdef";
-    std::string sum;
-    for (unsigned int i = 0; i < length; ++i) {
-        sum += hex[digest[i] >> 4];
-        sum += hex[digest[i] & 15];
-    }
-    return sum;
-}
-
 std::string fileSha256(const std::string &path)
 {
     const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
@@ -172,7 +162,7 @@ std::string fileSha256(const std::string &path)
     unsigned int length = 0;
     EVP_DigestFinal_ex(md, digest, &length);
     EVP_MD_CTX_free(md);
-    return hexOf(digest, length);
+    return hexEncode(digest, length);
 }
 
 std::string bytesSha256(const std::string &data)
@@ -180,7 +170,7 @@ std::string bytesSha256(const std::string &data)
     unsigned char digest[EVP_MAX_MD_SIZE];
     unsigned int length = 0;
     EVP_Digest(data.data(), data.size(), digest, &length, EVP_sha256(), nullptr);
-    return hexOf(digest, length);
+    return hexEncode(digest, length);
 }
 
 InboxUpload::InboxUpload(std::string session, std::string name, unsigned long long size, std::string sha256)
@@ -249,7 +239,7 @@ std::string InboxUpload::finish()
     unsigned char digest[EVP_MAX_MD_SIZE];
     unsigned int length = 0;
     EVP_DigestFinal_ex(md_, digest, &length);
-    if (hexOf(digest, length) != sha_) {
+    if (hexEncode(digest, length) != sha_) {
         abort();
         return "checksum";
     }
@@ -403,7 +393,7 @@ std::string copyToOutbox(const std::string &proposal, std::size_t index, const s
     }
     out.name = name;
     out.size = total;
-    out.sha256 = hexOf(digest, length);
+    out.sha256 = hexEncode(digest, length);
     out.path = path;
     return {};
 }

@@ -14,6 +14,7 @@
 #include "kimi_backend.h"
 #include "mdns.h"
 #include "common.h"
+#include "files.h"
 #include "skill.h"
 #include "inbox.h"
 #include "pairing.h"
@@ -401,8 +402,7 @@ constexpr auto kVersionAge = std::chrono::minutes(10);
 // A proposal's id as the daemon makes them: "p" and hex digits.
 bool goodProposalId(const std::string &id)
 {
-    return id.size() >= 2 && id.size() <= 33 && id[0] == 'p'
-        && std::all_of(id.begin() + 1, id.end(), [](char c) { return std::isxdigit(static_cast<unsigned char>(c)); });
+    return id.size() >= 2 && id.size() <= 33 && id[0] == 'p' && isLowerHex(std::string_view(id).substr(1));
 }
 
 bool goodTarget(const std::string &to)
@@ -1088,7 +1088,7 @@ private:
         const bool sized = message.contains("size") && message["size"].is_number_integer() && message["size"].get<long long>() >= 0;
         if (sized)
             up.size = message["size"].get<unsigned long long>();
-        if (!sized || sha.size() != 64 || sha.find_first_not_of("0123456789abcdef") != std::string::npos)
+        if (!sized || !isLowerHex(sha, 64))
             return uploadFail(peer, "bad-request", 0);
         const unsigned long long drain = up.size;
         if (!session(up.session))
@@ -2017,14 +2017,9 @@ private:
 
     void saveLabels()
     {
-        const std::string path = labelsPath(), temp = path + ".tmp";
-        {
-            std::ofstream out(temp, std::ios::trunc);
-            out << savedLabels_.dump(1) << "\n";
-        }
-        ::chmod(temp.c_str(), 0600);
-        std::error_code ec;
-        std::filesystem::rename(temp, path, ec);
+        AtomicOptions options;
+        options.sync = false;
+        writeAtomically(labelsPath(), savedLabels_.dump(1) + "\n", options);
     }
 
     void forgetLabel(const std::string &assistant, const std::string &id)

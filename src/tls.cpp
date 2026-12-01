@@ -1,5 +1,6 @@
 #include "tls.h"
 
+#include "files.h"
 #include "pairing.h"
 
 #include <openssl/err.h>
@@ -34,14 +35,6 @@ std::string lastError()
     ERR_error_string_n(code, text, sizeof text);
     ERR_clear_error();
     return text;
-}
-
-std::string readFile(const std::string &path)
-{
-    std::ifstream in(path, std::ios::binary);
-    std::ostringstream all;
-    all << in.rdbuf();
-    return all.str();
 }
 
 bool writeSecret(const std::string &path, const std::string &data, mode_t mode)
@@ -135,7 +128,7 @@ Identity serverIdentity()
             || !writeSecret(identity.certPath, cert, 0644))
             return identity;
     }
-    X509 *cert = certFromPem(readFile(identity.certPath));
+    X509 *cert = certFromPem(readWholeFile(identity.certPath));
     identity.fingerprint = fingerprint(cert);
     X509_free(cert);
     return identity;
@@ -303,13 +296,7 @@ std::string hmacHex(const std::string &key, const std::string &message)
     if (!EVP_Q_mac(nullptr, "HMAC", nullptr, "SHA256", nullptr, key.data(), key.size(),
                    reinterpret_cast<const unsigned char *>(message.data()), message.size(), out, sizeof out, &length))
         return {};
-    static const char *hex = "0123456789abcdef";
-    std::string text;
-    for (std::size_t i = 0; i < length; ++i) {
-        text += hex[out[i] >> 4];
-        text += hex[out[i] & 15];
-    }
-    return text;
+    return hexEncode(out, length);
 }
 
 } // namespace pvai
