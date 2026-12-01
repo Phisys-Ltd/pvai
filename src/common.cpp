@@ -25,6 +25,7 @@
 #include <cerrno>
 #include <climits>
 #include <cstdio>
+#include <csignal>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -83,8 +84,18 @@ std::string runtimeDir()
     } else if (::stat(userRun.c_str(), &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == ::getuid()) {
         dir = userRun + "/pvai";
     } else {
-        const char *tmp = std::getenv("TMPDIR");
-        std::string base = tmp && *tmp ? tmp : "/tmp";
+        std::string base;
+#ifdef __APPLE__
+        // The per-user temp directory of the system: TMPDIR differs between a
+        // terminal, launchd and a sandboxed program, and the socket path must not.
+        char user[PATH_MAX];
+        if (const std::size_t n = ::confstr(_CS_DARWIN_USER_TEMP_DIR, user, sizeof user); n > 0 && n <= sizeof user)
+            base = user;
+#endif
+        if (base.empty()) {
+            const char *tmp = std::getenv("TMPDIR");
+            base = tmp && *tmp ? tmp : "/tmp";
+        }
         while (base.size() > 1 && base.back() == '/')
             base.pop_back();
         dir = base + "/pvai-" + std::to_string(::getuid());
@@ -118,17 +129,42 @@ std::string configDir()
 std::string token()
 {
     const std::string path = configDir() + "/token";
-    {
+    const auto readExisting = [&path]() {
         std::ifstream in(path);
         std::string existing;
         if (in && std::getline(in, existing) && !existing.empty())
             return existing;
-    }
+        return std::string();
+    };
+    if (std::string existing = readExisting(); !existing.empty())
+        return existing;
+    // Two processes may get here together: only the one that creates the file
+    // writes it, and everybody returns what the file holds.
     const std::string fresh = randomHex(16);
-    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    if (fd < 0 || !writeAll(fd, fresh + "\n"))
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd >= 0) {
+        const bool ok = writeAll(fd, fresh + "\n");
+        ::close(fd);
+        if (!ok) {
+            ::unlink(path.c_str());
+            throw std::runtime_error("cannot write " + path);
+        }
+    } else if (errno != EEXIST) {
         throw std::runtime_error("cannot write " + path);
-    ::close(fd);
+    }
+    // The creator may not have written yet, or an empty file was left behind.
+    for (int tries = 0; tries < 50; ++tries) {
+        if (std::string existing = readExisting(); !existing.empty())
+            return existing;
+        if (fd >= 0)
+            break;
+        ::usleep(20 * 1000);
+    }
+    if (fd >= 0)
+        return fresh;
+    // An empty file nobody fills: replace it.
+    if (writeAtomically(path, fresh + "\n") != Written::Ok)
+        throw std::runtime_error("cannot write " + path);
     return fresh;
 }
 
@@ -266,6 +302,38 @@ std::string selfExe()
         path.resize(path.size() - deleted.size());
     return path;
 #endif
+}
+
+std::string stableExe(const std::string &exe)
+{
+    struct stat self;
+    if (::stat(exe.c_str(), &self) != 0)
+        return exe;
+    const std::string home = homeDir();
+    // The package manager's link first: it survives an upgrade that moves the
+    // real file (a Homebrew Cellar path carries the version).
+    std::vector<std::string> candidates = {"/opt/homebrew/bin/pvai", "/usr/local/bin/pvai", home + "/.local/bin/pvai"};
+    if (const std::string found = findBinary("pvai"); !found.empty())
+        candidates.push_back(found);
+    for (const auto &candidate : candidates) {
+        struct stat st;
+        if (::stat(candidate.c_str(), &st) == 0 && st.st_dev == self.st_dev && st.st_ino == self.st_ino)
+            return candidate;
+    }
+    return exe;
+}
+
+std::string stableExe()
+{
+    return stableExe(selfExe());
+}
+
+void resetChildSignals()
+{
+    // An ignored signal stays ignored through exec: the program and its
+    // shell commands would not get a SIGPIPE when their reader goes.
+    for (const int sig : {SIGPIPE, SIGINT, SIGQUIT, SIGTSTP})
+        ::signal(sig, SIG_DFL);
 }
 
 std::string hostName()
@@ -432,6 +500,7 @@ void redirect(const Stdio &stdio, int target)
 // What the child does between fork and exec.
 [[noreturn]] void runChild(const ChildOptions &options)
 {
+    resetChildSignals();
     if (options.newSession || options.detach)
         ::setsid();
     if (options.detach && ::fork() != 0)
@@ -480,15 +549,20 @@ pid_t spawnChild(const ChildOptions &options)
 bool readAvailable(int fd, std::string &out, std::size_t cap)
 {
     char buffer[4096];
-    for (;;) {
+    // At most this much per call, so that a flooding peer cannot keep the loop here.
+    constexpr std::size_t kPerCall = 1024 * 1024;
+    std::size_t total = 0;
+    while (total < kPerCall) {
         const ssize_t n = ::read(fd, buffer, sizeof buffer);
         if (n > 0) {
+            total += static_cast<std::size_t>(n);
             if (out.size() < cap)
                 out.append(buffer, static_cast<std::size_t>(n));
             continue;
         }
         return n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR);
     }
+    return false; // more may be there: the poll loop comes back
 }
 
 int connectUnix(const std::string &path)
@@ -654,17 +728,37 @@ void cutStrings(json &value, std::size_t max)
 
 Written writeAtomically(const std::string &path, const std::string &data, const AtomicOptions &options)
 {
-    const std::string temp = path + options.suffix;
-    const int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, options.mode);
+    // A temp file of its own in the same directory: two writers do not share it.
+    std::string temp = path + options.suffix + ".XXXXXX";
+    const int fd = ::mkstemp(temp.data());
     if (fd < 0)
         return Written::WriteFailed;
+    setCloseOnExec(fd);
+    // mkstemp makes 0600; a wider mode is what open(2) would have given (the umask applies).
+    if (options.mode != 0600) {
+        const mode_t mask = ::umask(0);
+        ::umask(mask);
+        ::fchmod(fd, options.mode & ~mask);
+    }
     const bool ok = writeAll(fd, data) && (!options.sync || ::fsync(fd) == 0);
     ::close(fd);
-    if (!ok)
+    if (!ok) {
+        ::unlink(temp.c_str());
         return Written::WriteFailed;
+    }
     if (options.chmod)
         ::chmod(temp.c_str(), *options.chmod);
-    return ::rename(temp.c_str(), path.c_str()) == 0 ? Written::Ok : Written::RenameFailed;
+    if (options.beforeRename && !options.beforeRename()) {
+        ::unlink(temp.c_str());
+        return Written::Aborted;
+    }
+    if (::rename(temp.c_str(), path.c_str()) != 0) {
+        const int saved = errno;
+        ::unlink(temp.c_str());
+        errno = saved;
+        return Written::RenameFailed;
+    }
+    return Written::Ok;
 }
 
 void rotateLog(const std::string &path)
@@ -683,6 +777,8 @@ void cutHookEvent(json &event)
         cutStrings(event["tool_input"], kHookStringMax);
     if (event.contains("last_assistant_message"))
         cutStrings(event["last_assistant_message"], kHookStringMax);
+    if (event.contains("prompt"))
+        cutStrings(event["prompt"], kHookStringMax);
 }
 
 std::string Conn::line(const json &message)
