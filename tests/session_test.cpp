@@ -1812,7 +1812,13 @@ esac
         check(lw.next("type").value("text", "") == "ein langer diktierter Satz", "sent anyway once more");
         lw.send({{"type", "typed"}, {"ok", true}});
         hook("wlost", {{"hook_event_name", "UserPromptSubmit"}, {"session_id", "lost-1"}, {"prompt", "/auto-mode-setup"}});
-        const json dropped = a.next("dropped", [](const json &m) { return !m.value("prompts", json::array()).empty(); }, 3000);
+        const json dropped = a.next(
+            "dropped",
+            [](const json &m) {
+                const json prompts = m.value("prompts", json::array());
+                return !prompts.empty() && prompts[0].value("session", "") == "wlost"; // wplain/woffer ending may report late
+            },
+            3000);
         check(!dropped.empty() && dropped["prompts"][0].value("text", "") == "ein langer diktierter Satz" && dropped["prompts"][0].value("ref", 0) == 130
                   && dropped["prompts"][0].value("session", "") == "wlost",
               "the lost prompt comes back whole: " + dropped.dump());
