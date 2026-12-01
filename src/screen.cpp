@@ -622,7 +622,8 @@ bool footerRow(const std::string &row)
 }
 
 // One row of a numbered list as Claude Code's select draws it: "1. Yes", the
-// focused one behind a "❯". `id` is the digit (one key), `label` the rest.
+// focused one behind a "❯". `id` is the number (one or two digits, each a key
+// of its own), `label` the rest.
 bool numberedRow(const std::string &row, std::string *id = nullptr, std::string *label = nullptr)
 {
     std::string t = trim(row, " ");
@@ -632,12 +633,15 @@ bool numberedRow(const std::string &row, std::string *id = nullptr, std::string 
             break;
         }
     }
-    if (t.size() < 4 || !std::isdigit(static_cast<unsigned char>(t[0])) || t[1] != '.' || t[2] != ' ')
+    std::size_t digits = 0;
+    while (digits < t.size() && digits < 3 && std::isdigit(static_cast<unsigned char>(t[digits])))
+        ++digits;
+    if (digits == 0 || digits > 2 || t.size() < digits + 3 || t[digits] != '.' || t[digits + 1] != ' ')
         return false;
     if (id)
-        *id = t.substr(0, 1);
+        *id = t.substr(0, digits);
     if (label)
-        *label = trim(t.substr(3), " ");
+        *label = trim(t.substr(digits + 2), " ");
     return true;
 }
 

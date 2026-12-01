@@ -406,8 +406,14 @@ std::string ClaudeSession::answer(const std::string &choice)
         };
         const std::string key = choice.substr(4);
         const auto it = keys.find(key);
-        if (it == keys.end() && !(key.size() == 1 && ((key[0] >= '0' && key[0] <= '9') || (key[0] >= 'a' && key[0] <= 'z'))))
+        const bool number = key.size() == 2 && std::isdigit(static_cast<unsigned char>(key[0])) && std::isdigit(static_cast<unsigned char>(key[1]));
+        if (it == keys.end() && !number && !(key.size() == 1 && ((key[0] >= '0' && key[0] <= '9') || (key[0] >= 'a' && key[0] <= 'z'))))
             return "bad-choice";
+        if (number) { // an option 10 and up: its digits one key after the other
+            wrapper_.send({{"type", "paced"}, {"gapMs", 100}, {"keys", {key.substr(0, 1), key.substr(1, 1)}}});
+            retryIfBlocked();
+            return {};
+        }
         wrapper_.send({{"type", "keys"}, {"data", it != keys.end() ? it->second : key}});
         retryIfBlocked();
         return {};

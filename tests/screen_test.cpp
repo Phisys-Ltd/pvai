@@ -437,5 +437,12 @@ int main()
         check(d.find("Pick one") != std::string::npos, "the title survives the padded rows: [" + d + "]");
         check(d.find("2. No") != std::string::npos, "and the options: [" + d + "]");
     }
+    {
+        // Two-digit option numbers.
+        const auto options = pvai::screenOptions("Pick\n  9. Nine\n\xE2\x9D\xAF 10. Ten\n  11. Eleven");
+        check(options.size() == 3 && options[1].id == "10" && options[1].label == "Ten" && options[2].id == "11",
+              "ids of two digits: " + std::to_string(options.size()));
+        check(pvai::screenOptions("A\n  123. no\n  1.x").empty(), "three digits or no space is no option");
+    }
     return pvai::test::finish();
 }
