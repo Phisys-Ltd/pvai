@@ -624,6 +624,9 @@ void CodexSession::onNotification(const std::string &method, const json &params)
             endedTurn_ = done;
             return;
         }
+        // The completion of another turn than the one running is not ours.
+        if (!done.empty() && !turnId_.empty() && done != turnId_)
+            return;
         endedTurn_ = done;
         const json error = member(turn, "error");
         if (str(turn, "status") == "interrupted") {
@@ -1173,8 +1176,14 @@ void CodexBackend::service()
                 dispatchResponse(message);
             } else if (message.contains("id")) {
                 const json &params = object("params");
-                if (auto *session = dynamic_cast<CodexSession *>(host_.session(str(params, "threadId"))))
+                // A subagent thread's request is its parent session's to show.
+                std::string thread = str(params, "threadId");
+                if (const auto sub = subagents_.find(thread); sub != subagents_.end())
+                    thread = sub->second.parent;
+                if (auto *session = dynamic_cast<CodexSession *>(host_.session(thread)))
                     session->onRequest(message["id"], method, params);
+                else // no thread, or one no session handles: Codex must not wait for a reply
+                    respondError(message["id"], -32601, "not supported by pvai");
             } else {
                 const json &params = object("params");
                 if (method == "account/rateLimits/updated") {
