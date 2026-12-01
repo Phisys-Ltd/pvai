@@ -290,7 +290,7 @@ struct Invite {
 constexpr std::size_t kMaxInvites = 16;
 // A file as `stat` shows it, to see that it changed.
 struct FileSig {
-    long long mtime = -1, size = -1, inode = -1;
+    long long mtime = -1, mtimeNs = -1, size = -1, inode = -1;
     bool operator==(const FileSig &) const = default;
 };
 // A share's session may be missing this long (a restart, a daemon that just
@@ -2770,7 +2770,12 @@ private:
         struct stat st;
         if (::stat(devicesFile_.c_str(), &st) != 0)
             return {};
-        return {static_cast<long long>(st.st_mtime), static_cast<long long>(st.st_size), static_cast<long long>(st.st_ino)};
+#ifdef __APPLE__
+        const long long nanos = st.st_mtimespec.tv_nsec;
+#else
+        const long long nanos = st.st_mtim.tv_nsec;
+#endif
+        return {static_cast<long long>(st.st_mtime), nanos, static_cast<long long>(st.st_size), static_cast<long long>(st.st_ino)};
     }
 
     // The guests of devices.json, read again when the file changed.
@@ -2821,9 +2826,12 @@ private:
 
     void persistGuest(const Device &device)
     {
-        if (!Devices(devicesPath()).setGuest(device.fingerprint, *device.guest))
+        if (Devices(devicesPath()).setGuest(device.fingerprint, *device.guest)) {
+            guestsSig_ = devicesSig(); // our own write: no need to read it back
+        } else {
             logLine("share: cannot write " + devicesPath());
-        guestsSig_ = devicesSig(); // our own write: no need to read it back
+            guestsSig_ = FileSig{-2, -2, -2, -2}; // matches no file: the next tick reads it again
+        }
     }
 
     void tellGuest(const Device &device, const std::string &state)
@@ -2838,6 +2846,8 @@ private:
         if (device.guest->state == state)
             return;
         device.guest->state = state;
+        if (state == "ended")
+            missing_.erase(device.guest->session); // nothing left to wait for
         persistGuest(device);
         sessionsDirty_ = true;
         logLine("share of \"" + device.name + "\" (" + device.guest->session + "): " + state + " (" + why + ")");
@@ -3287,8 +3297,9 @@ private:
                 take(now + std::chrono::seconds(5));
             if (g.expires > 0 && !expiredSeen_.count(fingerprint))
                 take(now + std::chrono::seconds(std::max<long long>(0, g.expires - unixNow())));
-            if (const auto since = missing_.find(g.session); since != missing_.end())
-                take(since->second + shareGrace());
+            if (g.state != "ended")
+                if (const auto since = missing_.find(g.session); since != missing_.end())
+                    take(since->second + shareGrace());
         }
         return next;
     }

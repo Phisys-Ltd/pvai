@@ -33,6 +33,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <sstream>
 #include <string>
 #include <thread>
 
@@ -924,6 +925,27 @@ int main(int argc, char **argv)
         check(list.find("Anna phone") != std::string::npos && list.find("Dora") != std::string::npos, "the list names the other guests too");
         check(deviceNamed("Anna phone")["guest"].value("state", "") == "active", "while Anna's, whose session came back, is still active");
     }
+#ifdef __linux__
+    // Every share is ended now: the daemon must sleep in poll, not spin on a grace deadline in the past.
+    {
+        auto cpuTicks = [&] {
+            std::ifstream stat("/proc/" + std::to_string(daemon.pid()) + "/stat");
+            std::string all;
+            std::getline(stat, all);
+            std::istringstream rest(all.substr(all.rfind(')') + 2));
+            std::string field;
+            long long total = 0;
+            for (int i = 3; rest >> field; ++i)
+                if (i == 14 || i == 15)
+                    total += std::atoll(field.c_str());
+            return total;
+        };
+        const long long before = cpuTicks();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        const long long used = cpuTicks() - before;
+        check(used < 30, "an ended share does not keep the daemon busy: " + std::to_string(used) + " ticks in 1.5 s");
+    }
+#endif
 
     daemon.stop();
     return finish();

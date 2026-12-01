@@ -143,6 +143,8 @@ public:
         pid_ = -1;
     }
 
+    pid_t pid() const { return pid_; }
+
     // Waits for it to end by itself; its wait status.
     int wait()
     {
