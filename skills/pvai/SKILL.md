@@ -33,6 +33,10 @@ starting with `! ` so it can be copied in one click and runs in this session:
 One command per block, no placeholders in angle brackets, nothing else in
 the block.
 
+Links and other values the owner is meant to copy (a URL to open, an ID, a
+name to paste) also go in a fenced code block of their own, one per block,
+without the leading `!`, never inline in running text.
+
 ## Other sessions and hosts
 
 - `pvai peers` lists the sessions you can write to, also on other hosts.
