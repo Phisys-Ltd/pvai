@@ -21,6 +21,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -316,14 +317,34 @@ int main(int argc, char **argv)
         check(typeOf(client.pair(link.code, "C")) == "paired", "a second device pairs");
     }
     // A device list that cannot be written: revoke says so and revokes nothing.
+    // The save writes a temp file of its own beside it and renames, so the
+    // directory is made unwritable (chattr +i as root, a mode otherwise).
     {
-        const std::string blocker = home + "/.config/pvai/devices.json.new";
-        std::filesystem::create_directories(blocker);
-        const std::string answer = run("revoke C 2>&1; echo status=$?");
-        check(answer.find("could not write") != std::string::npos && answer.find("status=1") != std::string::npos
-                  && answer.find("revoked:") == std::string::npos,
-              "revoke fails when the device list cannot be saved: " + answer);
-        std::filesystem::remove(blocker);
+        const std::string config = home + "/.config/pvai";
+        const bool root = ::geteuid() == 0;
+        if (root)
+            (void)std::system(("chattr +i '" + config + "' 2>/dev/null").c_str());
+        else
+            ::chmod(config.c_str(), 0500);
+        const std::string probe = config + "/probe";
+        const int fd = ::open(probe.c_str(), O_WRONLY | O_CREAT, 0600);
+        const bool blocked = fd < 0;
+        if (fd >= 0) {
+            ::close(fd);
+            ::unlink(probe.c_str());
+        }
+        if (blocked) {
+            const std::string answer = run("revoke C 2>&1; echo status=$?");
+            check(answer.find("could not write") != std::string::npos && answer.find("status=1") != std::string::npos
+                      && answer.find("revoked:") == std::string::npos,
+                  "revoke fails when the device list cannot be saved: " + answer);
+        } else {
+            std::printf("skip revoke with an unwritable device list (cannot make the directory unwritable here)\n");
+        }
+        if (root)
+            (void)std::system(("chattr -i '" + config + "' 2>/dev/null").c_str());
+        else
+            ::chmod(config.c_str(), 0700);
     }
     for (int i = 0; i < 5; ++i) {
         Client client(b, 50);
