@@ -1,0 +1,225 @@
+// writeAtomically, token(), stableExe(), cutHookEvent, Draft's Esc handling,
+// retargetService and the hook entries install-hooks writes and replaces.
+#include "draft.h"
+#include "service.h"
+#include "support.h"
+
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <fstream>
+#include <sstream>
+
+using namespace pvai;
+using namespace pvai::test;
+namespace fs = std::filesystem;
+
+static std::string slurp(const std::string &p)
+{
+    std::ifstream in(p, std::ios::binary);
+    std::stringstream b;
+    b << in.rdbuf();
+    return b.str();
+}
+
+int main(int, char **argv)
+{
+    const std::string pvaiBinary = argv[1];
+    TestHome home;
+
+    // ---- writeAtomically: a temp file of its own, mode kept, no leftovers.
+    {
+        const std::string path = home.path + "/atomic.txt";
+        AtomicOptions options;
+        options.mode = 0640;
+        check(writeAtomically(path, "one", options) == Written::Ok && slurp(path) == "one", "writeAtomically writes");
+        struct stat st;
+        ::stat(path.c_str(), &st);
+        const mode_t mask = [] { const mode_t m = ::umask(0); ::umask(m); return m; }();
+        check((st.st_mode & 0777) == (0640 & ~mask), "writeAtomically keeps the wanted mode");
+        check(writeAtomically(path, "two") == Written::Ok && slurp(path) == "two", "writeAtomically replaces");
+        int leftovers = 0;
+        for (const auto &entry : fs::directory_iterator(home.path))
+            if (entry.path().filename().string().find("atomic.txt.") == 0)
+                ++leftovers;
+        check(leftovers == 0, "no temp file stays after a write");
+        // two writers at once: the file always holds one whole value
+        std::vector<pid_t> kids;
+        for (int k = 0; k < 4; ++k) {
+            const pid_t pid = ::fork();
+            if (pid == 0) {
+                for (int i = 0; i < 200; ++i)
+                    writeAtomically(path, std::string(4096, static_cast<char>('a' + k)));
+                ::_exit(0);
+            }
+            kids.push_back(pid);
+        }
+        for (const pid_t pid : kids)
+            ::waitpid(pid, nullptr, 0);
+        const std::string last = slurp(path);
+        check(last.size() == 4096 && last.find_first_not_of(last[0]) == std::string::npos, "concurrent writers leave one whole value");
+        // a failure unlinks the temp file
+        const std::string missing = home.path + "/nodir/file";
+        check(writeAtomically(missing, "x") == Written::WriteFailed, "write into a missing directory fails");
+        AtomicOptions veto;
+        veto.beforeRename = [] { return false; };
+        check(writeAtomically(path, "three", veto) == Written::Aborted && slurp(path) == last, "beforeRename can stop the rename");
+        leftovers = 0;
+        for (const auto &entry : fs::directory_iterator(home.path))
+            if (entry.path().filename().string().find("atomic.txt.") == 0)
+                ++leftovers;
+        check(leftovers == 0, "an aborted write leaves no temp file");
+    }
+
+    // ---- token(): created once, every caller gets the file's content.
+    {
+        int fds[2];
+        check(::pipe(fds) == 0, "pipe");
+        std::vector<pid_t> kids;
+        for (int k = 0; k < 6; ++k) {
+            const pid_t pid = ::fork();
+            if (pid == 0) {
+                const std::string t = token();
+                writeAll(fds[1], t + "\n");
+                ::_exit(0);
+            }
+            kids.push_back(pid);
+        }
+        for (const pid_t pid : kids)
+            ::waitpid(pid, nullptr, 0);
+        ::close(fds[1]);
+        std::string all;
+        char buffer[512];
+        for (ssize_t n; (n = ::read(fds[0], buffer, sizeof buffer)) > 0;)
+            all.append(buffer, static_cast<std::size_t>(n));
+        ::close(fds[0]);
+        std::istringstream lines(all);
+        std::string line, first;
+        int count = 0;
+        bool same = true;
+        while (std::getline(lines, line)) {
+            if (count++ == 0)
+                first = line;
+            same = same && line == first;
+        }
+        check(count == 6 && same && first.size() == 32, "racing first token() calls all return the same token");
+        check(slurp(configDir() + "/token") == first + "\n", "and the file holds it");
+        struct stat st;
+        ::stat((configDir() + "/token").c_str(), &st);
+        check((st.st_mode & 0777) == 0600, "token file mode 0600");
+    }
+
+    // ---- stableExe(): a link to the very file in ~/.local/bin or PATH wins over the resolved path.
+    {
+        // A file of our own, so that links the box may have under /usr/local/bin do not matter.
+        const std::string real = home.path + "/real/pvai-real";
+        fs::create_directories(home.path + "/real");
+        std::ofstream(real) << "x";
+        ::chmod(real.c_str(), 0755);
+        const std::string bin = home.path + "/.local/bin";
+        fs::create_directories(bin);
+        const std::string oldPath = std::getenv("PATH");
+        ::setenv("PATH", "/nonexistent", 1);
+        check(stableExe(real) == real, "no link: the file itself");
+        fs::create_symlink(real, bin + "/pvai");
+        check(stableExe(real) == bin + "/pvai", "a link to this file in ~/.local/bin is the stable path");
+        fs::remove(bin + "/pvai");
+        std::ofstream(bin + "/pvai") << "other";
+        check(stableExe(real) == real, "another file with that name is not a stable path");
+        fs::remove(bin + "/pvai");
+        fs::create_directories(home.path + "/pathbin");
+        fs::create_symlink(real, home.path + "/pathbin/pvai");
+        ::setenv("PATH", (home.path + "/pathbin").c_str(), 1);
+        check(stableExe(real) == home.path + "/pathbin/pvai", "a link found in PATH counts");
+        ::setenv("PATH", oldPath.c_str(), 1);
+        check(stableExe("/nonexistent/pvai") == "/nonexistent/pvai", "a missing file stays as given");
+    }
+
+    // ---- cutHookEvent cuts a long prompt too.
+    {
+        json event = {{"hook_event_name", "UserPromptSubmit"}, {"prompt", std::string(200000, 'p')}};
+        cutHookEvent(event);
+        check(event["prompt"].get<std::string>().size() < kHookStringMax + 200, "UserPromptSubmit.prompt is cut");
+    }
+
+    // ---- Draft: an Esc at the end of a read waits for the rest of the sequence.
+    {
+        using Clock = Draft::Clock;
+        const auto t0 = Clock::now();
+        Draft split;
+        split.feed("\x1b", 1, t0);
+        split.feed("[A", 2, t0 + std::chrono::milliseconds(5)); // up arrow: history
+        check(split.dirty(), "Esc, then [A in the next read: one key sequence (history)");
+        Draft lone;
+        lone.feed("\x1b", 1, t0);
+        lone.feed("[A", 2, t0 + std::chrono::milliseconds(200)); // Esc stood alone, then "[A" typed
+        check(lone.dirty(), "an Esc that stood alone for 200 ms, then [A typed: text");
+        Draft escOnly;
+        escOnly.feed("\x1b", 1, t0);
+        check(!escOnly.dirty(), "a lone Esc adds nothing");
+        Draft late;
+        late.feed("\x1b", 1, t0);
+        late.feed("\r", 1, t0 + std::chrono::milliseconds(300));
+        check(!late.dirty(), "Esc, much later Return: empty");
+        Draft typed;
+        typed.feed("ab", 2, t0);
+        typed.feed("\x1b", 1, t0);
+        typed.feed("[D", 2, t0 + std::chrono::milliseconds(2)); // left arrow, no text
+        check(typed.dirty(), "left arrow in a split read keeps the draft");
+        Draft clear;
+        clear.feed("ab", 2, t0);
+        clear.feed("\x1b", 1, t0);
+        clear.feed("[D\r", 3, t0 + std::chrono::milliseconds(2));
+        check(!clear.dirty(), "a split arrow does not count [ and D as text: Return empties");
+    }
+
+    // ---- retargetService: only the binary path changes.
+    {
+        const std::string unit = "[Service]\nExecStart=\"/opt/Cellar/pvai/1/bin/pvai\" daemon\nRestart=on-failure\n";
+        std::string old;
+        const auto fresh = retargetService(unit, false, "/opt/bin/pvai", &old);
+        check(fresh && old == "/opt/Cellar/pvai/1/bin/pvai"
+                  && *fresh == "[Service]\nExecStart=\"/opt/bin/pvai\" daemon\nRestart=on-failure\n",
+              "the unit's ExecStart path is replaced");
+        check(!retargetService(*fresh, false, "/opt/bin/pvai"), "nothing to do when it names that path");
+        const std::string plist = launchAgentPlist("/old/pvai", "/Users/me", "/tmp/log");
+        const auto moved = retargetService(plist, true, "/new/pvai");
+        check(moved && *moved == launchAgentPlist("/new/pvai", "/Users/me", "/tmp/log"), "the plist's program is replaced");
+    }
+
+    // ---- install-hooks: quoted command, older entries (bare path, other path) replaced, not doubled.
+    {
+        const std::string settings = home.path + "/.claude/settings.json";
+        fs::create_directories(home.path + "/.claude");
+        std::ofstream(settings) << R"({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "/old/Cellar/pvai/0.1/bin/pvai hook"}]},
+            {"hooks": [{"type": "command", "command": "'/old dir/pvai' hook"}, {"type": "command", "command": "other-tool hook"}]}]},
+            "statusLine": {"type": "command", "command": "/old/Cellar/pvai/0.1/bin/pvai statusline --chain 'my-line'"}})";
+        const std::string original = slurp(settings);
+        const auto out = runCommand(pvaiBinary + " install-hooks </dev/null");
+        const json now = json::parse(slurp(settings), nullptr, false);
+        check(now.is_object() && now["hooks"]["Stop"].size() == 2, "old hook entries replaced, the other tool's kept: " + now.dump());
+        int ours = 0;
+        for (const auto &g : now["hooks"]["Stop"])
+            for (const auto &h : g["hooks"])
+                if (h["command"].get<std::string>().find("pvai") != std::string::npos
+                    && h["command"].get<std::string>().rfind("'", 0) == 0 && h["command"].get<std::string>().size() > 5)
+                    ++ours;
+        check(ours == 1, "exactly one quoted pvai hook on Stop");
+        const std::string line = now["statusLine"]["command"].get<std::string>();
+        check(line.rfind("'", 0) == 0 && line.find(" statusline --chain 'my-line'") != std::string::npos, "status line quoted, chain kept: " + line);
+        check(slurp(settings + ".pvai-bak") == original, "the backup holds the original bytes");
+        const std::string firstBackup = slurp(settings + ".pvai-bak");
+        runCommand(pvaiBinary + " uninstall-hooks </dev/null");
+        runCommand(pvaiBinary + " install-hooks </dev/null");
+        check(slurp(settings + ".pvai-bak") == firstBackup, "an existing backup is not overwritten");
+        // a symlinked settings.json is written at its target
+        const std::string target = home.path + "/dotfiles-settings.json";
+        fs::rename(settings, target);
+        fs::remove(settings + ".pvai-bak");
+        fs::create_symlink(target, settings);
+        runCommand(pvaiBinary + " uninstall-hooks </dev/null");
+        const json after = json::parse(slurp(target), nullptr, false);
+        check(fs::is_symlink(settings) && after.is_object() && slurp(target).find("pvai") == std::string::npos && slurp(target).find("other-tool") != std::string::npos, "a symlinked settings.json: the target is written, the link stays");
+    }
+    return finish();
+}
