@@ -3060,11 +3060,16 @@ private:
     }
 
     // The address a device should dial: the listening one, or for a
-    // wildcard the host's first non-loopback address.
+    // wildcard the address the host uses on its default route (a virtual
+    // adapter, VirtualBox's 192.168.56.1 or a container bridge, often comes
+    // first in the list and is not reachable from a phone), else the first
+    // non-loopback, non-link-local IPv4 address.
     std::string linkHost() const
     {
         if (direct_.address != "0.0.0.0" && direct_.address != "::")
             return direct_.address;
+        if (const std::string routed = defaultRouteAddress(); !routed.empty())
+            return routed;
         std::string found;
         ifaddrs *list = nullptr;
         if (::getifaddrs(&list) != 0)
@@ -3073,12 +3078,40 @@ private:
             if (!i->ifa_addr || !(i->ifa_flags & IFF_UP) || (i->ifa_flags & IFF_LOOPBACK)
                 || i->ifa_addr->sa_family != AF_INET)
                 continue;
+            const auto *in = reinterpret_cast<sockaddr_in *>(i->ifa_addr);
+            if ((ntohl(in->sin_addr.s_addr) >> 16) == 0xA9FE) // 169.254/16: no DHCP answer
+                continue;
             char text[INET_ADDRSTRLEN];
-            if (::inet_ntop(AF_INET, &reinterpret_cast<sockaddr_in *>(i->ifa_addr)->sin_addr, text, sizeof text))
+            if (::inet_ntop(AF_INET, &in->sin_addr, text, sizeof text))
                 found = text;
         }
         ::freeifaddrs(list);
         return found.empty() ? hostName() : found;
+    }
+
+    // The source address of the default route: a UDP socket "connected" to a
+    // documentation address (192.0.2.1, nothing is sent) gets it from the
+    // kernel. Empty without a default route.
+    static std::string defaultRouteAddress()
+    {
+        const int fd = sys::socket(AF_INET, SOCK_DGRAM, 0);
+        if (fd < 0)
+            return {};
+        sockaddr_in to{};
+        to.sin_family = AF_INET;
+        to.sin_port = htons(9);
+        to.sin_addr.s_addr = htonl(0xC0000201u);
+        sockaddr_in self{};
+        socklen_t length = sizeof self;
+        std::string out;
+        char text[INET_ADDRSTRLEN];
+        if (sys::connect(fd, reinterpret_cast<sockaddr *>(&to), sizeof to) == 0
+            && sys::getsockname(fd, reinterpret_cast<sockaddr *>(&self), &length) == 0 && self.sin_addr.s_addr != 0
+            && (ntohl(self.sin_addr.s_addr) >> 24) != 127
+            && ::inet_ntop(AF_INET, &self.sin_addr, text, sizeof text))
+            out = text;
+        sys::close(fd);
+        return out;
     }
 
     // pvai revoke: drops the device and its connections. Local only.

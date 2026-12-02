@@ -469,6 +469,10 @@ pid_t spawnChild(const ChildOptions &options)
         // of any job of ours (a service's job would end it with us).
         flags |= CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB;
     }
+    // Without a console of our own (pvaiw.exe, the logon task) a console
+    // program would get a window of its own: none.
+    if (!GetConsoleWindow())
+        flags |= CREATE_NO_WINDOW;
     std::wstring cwd = sys::widen(options.cwd);
     std::replace(cwd.begin(), cwd.end(), L'/', L'\\');
     if (!options.cwd.empty()) {

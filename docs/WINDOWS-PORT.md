@@ -70,16 +70,52 @@ So the loops keep their shape and Linux/macOS keep their code paths.
 4. Hooks: `install-hooks`, hook quoting for the shell Claude Code uses on
    Windows, statusline chain.          hooks ✅; status line not checked yet
 5. Direct TLS (7471), pairing, mDNS (port 5353 sharing with Windows' own
-   responder).        TLS + pairing ✅ (direct-access test); mDNS unit ✅,
-   live announcement on the LAN not tried yet
-6. Autostart: a Scheduled Task at logon (`install-service`).
+   responder).                                                              ✅
+   Paired and logged in from the PhiVoice AI app on the M4 over the LAN.
+6. Autostart: a Scheduled Task at logon (`install-service`).              ✅
 7. Tests on Windows (fake agents as .cmd/Python instead of `#!/bin/sh`).
    6 of 14 ported; open: agent, peers, sessions, upload, app-socket, fetch,
    share, common.
 8. Later: Codex, Kimi, setup/installer (PowerShell), MSVC build, packaging.
 
+## Snapshot install (until there is an installer)
+
+```
+cmake -S . -B build-win-release -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build-win-release --target pvai pvaiw
+```
+
+Copy `pvai.exe`, `pvaiw.exe` and the DLLs they need from
+`C:\msys64\ucrt64\bin` (libssl-4-x64, libcrypto-4-x64, libstdc++-6,
+libgcc_s_seh-1, libwinpthread-1) to `%LOCALAPPDATA%\Programs\pvai`, then
+`pvai install-service`. Windows Firewall needs an inbound rule per program
+(pvai.exe and pvaiw.exe) for direct access; private networks only.
+
+## Autostart (phase 6)
+
+`pvai install-service` registers the task `pvai` (no elevation needed):
+`pvaiw.exe daemon --task` at the user's logon, in that user's session, not
+elevated, without a time limit. `pvaiw.exe` is the same program built for the
+GUI subsystem: no console window; the daemon then writes `daemon.log` itself,
+and its children get CREATE_NO_WINDOW.
+
+Task Scheduler's "restart on failure" only covers a task that fails to
+*start*, not a process that dies. So the logon trigger (and a registration
+trigger, since the logon trigger's repetition only begins at the next logon)
+repeat every minute with `MultipleInstancesPolicy IgnoreNew`: nothing
+happens while the daemon runs, a dead one is back within a minute.
+`pvai daemon stop` leaves `run/stopped`; a `--task` start leaves at once
+while it is there and younger than the last boot. Every deliberate start
+(`spawnDaemon`, `install-service`) removes it. Checked: killed -> back after
+55 s; stopped -> stays off; `pvai token` -> starts it through the task.
+
 ## Findings
 
+- Pairing links: with a wildcard listener the link named the first IPv4
+  address, here VirtualBox's host-only 192.168.56.1, which no phone reaches.
+  Now the source address of the default route (a UDP socket connected to
+  192.0.2.1, nothing sent), else the first address that is not 169.254/16.
+  Not Windows-only: a Linux host with docker or libvirt bridges has the same.
 - Phase 5: OpenSSL's SSL_set_fd wants the SOCKET on Windows, not a CRT
   descriptor (`sys::sslFd`). Without that no TLS connection would work.
 - Socket descriptors: the CRT slot now holds a placeholder (a NUL handle)
