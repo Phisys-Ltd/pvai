@@ -1176,7 +1176,7 @@ private:
         Session *target = sessionField.is_string() ? session(sessionField.get<std::string>()) : nullptr;
         if (sessionField.is_string() && !target)
             return fail("unknown-session");
-        if (!good || path.empty() || path[0] != '/' || path.find('\0') != std::string::npos)
+        if (!good || !isAbsolutePath(path) || path.find('\0') != std::string::npos)
             return fail("bad-request");
         char buf[PATH_MAX];
         if (!::realpath(path.c_str(), buf))
@@ -1969,7 +1969,7 @@ private:
                 if (arg.is_string())
                     request.args.push_back(arg.get<std::string>());
         struct stat st;
-        if (request.cwd.empty() || request.cwd[0] != '/' || ::stat(request.cwd.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
+        if (!isAbsolutePath(request.cwd) || ::stat(request.cwd.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
             rejectWith(peer, ref, "bad-cwd");
             return;
         }
@@ -2007,7 +2007,7 @@ private:
                 peer->conn->send({{"type", "conversations"}, {"assistant", assistant}, {"cwd", cwd}, {"conversations", list}});
         };
         Backend *chosen = backend(assistant);
-        if (!chosen || cwd.empty() || cwd[0] != '/')
+        if (!chosen || !isAbsolutePath(cwd))
             return answer({});
         chosen->conversations(cwd, answer);
     }
@@ -2037,7 +2037,7 @@ private:
         Backend *chosen = backend(assistant);
         if (!chosen)
             return answer("unknown-assistant");
-        if (cwd.empty() || cwd[0] != '/')
+        if (!isAbsolutePath(cwd))
             return answer("bad-cwd");
         chosen->forget(cwd, id, answer);
     }

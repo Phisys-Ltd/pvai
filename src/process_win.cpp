@@ -296,6 +296,11 @@ pid_t spawnPty(const ChildOptions &options, const std::string &program, std::wst
                               nullptr);
     STARTUPINFOEXW startup{};
     startup.StartupInfo.cb = sizeof startup;
+    // Standard handles left empty on purpose: without STARTF_USESTDHANDLES the
+    // child takes over our redirected stdin/stdout (a daemon's NUL), not the
+    // pseudo console, and a program like Claude Code then thinks it has no
+    // terminal. With the flag and no handles it gets the pseudo console's.
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     startup.lpAttributeList = attributes;
     // No STARTF_USESTDHANDLES and no inherited handles: the child's streams
     // are the pseudo console's.
@@ -338,6 +343,11 @@ pid_t spawnPty(const ChildOptions &options, const std::string &program, std::wst
         if (--*remaining == 0)
             sys::close(peerFd);
     };
+    // Both threads use this one socket. A blocking recv() on an AF_UNIX
+    // socket holds up a send() on it from another thread (seen on Windows 11),
+    // so it is non-blocking and each thread waits in WSAPoll instead.
+    u_long nonBlocking = 1;
+    ioctlsocket(peerSocket, FIONBIO, &nonBlocking);
     std::thread([outRead, peerSocket, release] {
         char buffer[16384];
         DWORD got = 0;
@@ -345,8 +355,13 @@ pid_t spawnPty(const ChildOptions &options, const std::string &program, std::wst
             DWORD sent = 0;
             while (sent < got) {
                 const int n = ::send(peerSocket, buffer + sent, static_cast<int>(got - sent), 0);
-                if (n == SOCKET_ERROR)
-                    goto done;
+                if (n == SOCKET_ERROR) {
+                    if (WSAGetLastError() != WSAEWOULDBLOCK)
+                        goto done;
+                    WSAPOLLFD room{peerSocket, POLLOUT, 0};
+                    WSAPoll(&room, 1, 200);
+                    continue;
+                }
                 sent += static_cast<DWORD>(n);
             }
         }
@@ -358,7 +373,14 @@ pid_t spawnPty(const ChildOptions &options, const std::string &program, std::wst
     std::thread([inWrite, peerSocket, release] {
         char buffer[16384];
         for (;;) {
+            WSAPOLLFD typed{peerSocket, POLLIN, 0};
+            if (WSAPoll(&typed, 1, 200) == SOCKET_ERROR)
+                break;
+            if (typed.revents == 0)
+                continue;
             const int n = ::recv(peerSocket, buffer, sizeof buffer, 0);
+            if (n == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK)
+                continue;
             if (n <= 0)
                 break;
             DWORD done = 0;
