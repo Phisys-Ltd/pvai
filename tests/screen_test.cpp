@@ -448,11 +448,39 @@ int main()
         feed(x, "\x1b[2J\x1b[H Adding a new directory:\r\n\r\n   " + dir + "\r\n\r\n This session will be able to read files there.\r\n\r\n \xE2\x9D\xAF 1. No, exit\r\n   2. Yes, add it\r\n\r\n Enter to confirm \xC2\xB7 Esc to cancel");
         check(pvai::addDirAction(x, dir) == pvai::AddDirAction::Down, "old wording with the arrow on No: Down");
         feed(x, "\x1b[2J\x1b[H Adding a new directory:\r\n\r\n   " + dir + "\r\n\r\n Something else will happen.\r\n\r\n \xE2\x9D\xAF 1. No, exit\r\n   2. Yes, add it\r\n\r\n Enter to confirm \xC2\xB7 Esc to cancel");
-        check(pvai::addDirAction(x, dir) == pvai::AddDirAction::Gone, "an unknown note: not answered");
+        check(pvai::addDirAction(x, dir) == pvai::AddDirAction::Down, "another note after the path: structure counts, answered");
         // The wrapped path (narrow terminal) still counts for the plain wording.
         pvai::Screen n(18, 20);
         feed(n, "\x1b[2J\x1b[H Adding a new directory\r\n\r\n /root/.cache/pvai/\r\n inbox\r\n\r\n This session will be\r\n able to read files\r\n\r\n \xE2\x9D\xAF 1. No, exit\r\n   2. Yes, add it\r\n\r\n Enter to confirm \xC2\xB7 Esc to cancel");
         check(pvai::addDirAction(n, dir) == pvai::AddDirAction::Down, "plain wording, wrapped path: still answered");
+        // Claude Code 2.1.334 wording, an upper-case drive letter against a lower-case path.
+        pvai::Screen w(18, 80);
+        const std::string wdir = "C:\\Users\\mariu\\.cache\\pvai\\inbox";
+        const std::string wnew = "\x1b[2J\x1b[H Adding a new directory:\r\n " + wdir
+            + "\r\n This session hasn't worked here before. Is this a directory you created or one you trust?\r\n Claude Code'll be able to read, edit, and execute files here.\r\n\r\n";
+        feed(w, wnew + " \xE2\x9D\xAF 1. No, exit\r\n   2. Yes, add it\r\n\r\n Enter to confirm");
+        check(pvai::addDirAction(w, wdir) == pvai::AddDirAction::Down, "new wording answered: Down");
+        check(pvai::addDirAction(w, "c:\\users\\mariu\\.cache\\pvai\\inbox") == pvai::AddDirAction::Down, "case of the path does not matter");
+        feed(w, wnew + "   1. No, exit\r\n \xE2\x9D\xAF 2. Yes, add it\r\n\r\n Enter to confirm");
+        check(pvai::addDirAction(w, wdir) == pvai::AddDirAction::Enter, "new wording, arrow on Yes: Enter");
+        feed(w, wnew + "   1. No, exit\r\n > 2. Yes, add it\r\n\r\n Enter to confirm");
+        check(pvai::addDirAction(w, wdir) == pvai::AddDirAction::Enter, "ASCII pointer on Yes: Enter");
+        feed(w, "\x1b[2J\x1b[H Adding a new directory:\r\n " + wdir + "\r\n Something nobody wrote yet will happen here.\r\n\r\n > 1. No, exit\r\n   2. Yes, add it");
+        check(pvai::addDirAction(w, wdir) == pvai::AddDirAction::Down, "a made-up third wording: answered all the same");
+        feed(w, "\x1b[2J\x1b[H Adding a new directory:\r\n " + wdir + "\r\n This directory is part of the repository at C:\\. Trusting it trusts all.\r\n\r\n > 1. No, exit\r\n   2. Yes, add it");
+        check(pvai::addDirAction(w, wdir) == pvai::AddDirAction::Gone, "repository variant, new style: not answered");
+        check(pvai::addDirAction(w, "C:\\Other\\inbox") == pvai::AddDirAction::Gone, "another path: not answered");
+    }
+    {
+        // The ASCII pointer: a prompt box with "> " counts, a lone "> " line does not.
+        const std::string r = "\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80";
+        pvai::Screen s(8, 40);
+        std::string box;
+        feed(s, "\x1b[2J\x1b[H" + r + "\r\n> hi\r\n" + r + "\r\n  ? for shortcuts");
+        check(pvai::promptBox(s, box) && box == "> hi", "a prompt box with an ASCII pointer: [" + box + "]");
+        feed(s, "\x1b[2J\x1b[H> a quoted line\r\nsome text\r\n  ? for shortcuts");
+        check(!pvai::promptBox(s, box), "a \"> \" line without rules is no box");
+        check(pvai::pointerLen(">x") == 0 && pvai::pointerLen("> x") == 1, "pointer needs the space after >");
     }
     {
         // A side-bordered dialog: its blank padded rows ("│   │") are no rules

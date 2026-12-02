@@ -22,6 +22,7 @@ public:
     void feed(const char *data, std::size_t n);
 
     int rows() const { return rows_; }
+    int cols() const { return cols_; }
     // A synchronized update (DEC private mode 2026) is open: the program has
     // begun a frame and not finished it, so the grid may show half of it
     // (a new box drawn above the old one still standing).
@@ -74,6 +75,16 @@ std::string screenDialog(const Screen &screen);
 // "Yes, add it", Down when it does not (or cannot be found).
 enum class AddDirAction { Gone, Down, Enter };
 AddDirAction addDirAction(const Screen &screen, const std::string &dir);
+
+// The letters of `text`, lower case: the add-dir question is matched on these
+// only (wrapping, punctuation and a drive letter's case do not matter). The
+// question is recognised by its structure: "Adding a new directory", then
+// exactly our path; whatever it explains after the path is ignored.
+std::string lowerLetters(const std::string &text);
+// Length of the pointer Claude Code draws on the focused row / the prompt
+// row at `from` in `row`: "\xE2\x9D\xAF" (❯), or the ASCII fallback ">"
+// followed by a space (a no-break space too). 0: none.
+std::size_t pointerLen(const std::string &row, std::size_t from = 0);
 // The options of a session survey as screenDialog's text shows them (id =
 // the key Claude Code takes, label), or the numbered rows ("1. Yes") of any
 // other text with at least two; else empty.

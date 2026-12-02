@@ -379,41 +379,33 @@ private:
 // Letters only, like TrustSpotter.
 class AddDirSpotter {
 public:
-    explicit AddDirSpotter(const std::string &dir)
-    {
-        for (const char c : dir)
-            if (std::isalpha(static_cast<unsigned char>(c)))
-                want_ += c;
-    }
+    explicit AddDirSpotter(const std::string &dir) : want_(lowerLetters(dir)) {}
 
     bool feed(const char *data, std::size_t n)
     {
         strip_.feed(data, n, letters_);
-        // The old wording ends the question with "This session ..."; newer
-        // Claude Code says "This directory is part of the repository at ..."
-        // when the inbox lies inside a repository: trusting it trusts that
-        // whole repository, so that one is never answered here (the owner
-        // decides, the screen dialog goes to the app).
-        static const std::string head = "Addinganewdirectory", tail = "Thissession", repo = "Thisdirectoryispart";
+        // Lower case: a drive letter may differ in case from the path asked for.
+        for (char &c : letters_)
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        // Structure, not sentences: "Adding a new directory", then exactly our
+        // path; the explanation after it changes with Claude Code's versions
+        // and is ignored. The repository variant is excluded later, off the
+        // screen (addDirAction), which is also what decides the keys.
+        static const std::string head = "addinganewdirectory";
         bool match = false;
         for (;;) {
             const auto at = letters_.find(head);
             if (at == std::string::npos)
                 break;
-            const auto plain = letters_.find(tail, at + head.size());
-            const auto inRepo = letters_.find(repo, at + head.size());
-            if (plain == std::string::npos && inRepo == std::string::npos)
-                break; // the dialog is not complete yet
-            const bool isRepo = inRepo != std::string::npos && (plain == std::string::npos || inRepo < plain);
-            const auto end = isRepo ? inRepo : plain;
-            if (!isRepo && letters_.size() < end + 21)
-                break; // the wording after it is not complete yet
-            // Only the exact inbox path counts; consume the dialog either way.
-            // and only with the known wording after it ("This session will be able to ...").
-            if (!isRepo && letters_.compare(at + head.size(), end - at - head.size(), want_) == 0 && !want_.empty()
-                && letters_.size() >= end + 21 && letters_.compare(end, 21, "Thissessionwillbeable") == 0)
+            const auto from = at + head.size();
+            if (letters_.size() < from + want_.size() && !want_.empty())
+                break; // the path is not complete yet
+            if (!want_.empty() && letters_.compare(from, want_.size(), want_) == 0) {
                 match = true;
-            letters_.erase(0, end + (isRepo ? repo.size() : tail.size()));
+                letters_.erase(0, from + want_.size());
+            } else {
+                letters_.erase(0, from); // another directory: left alone
+            }
         }
         if (letters_.size() > 400)
             letters_.erase(0, letters_.size() - 200);
@@ -577,6 +569,7 @@ int runWrapper(const WrapperOptions &options)
     // Before the prompt box has shown for the first time, any screen that
     // takes its place is a start dialog for the owner, whatever its words.
     bool promptEver = false;
+    bool startScreenLogged = false;
     const auto startedAt = Clock::now();
     auto startLog = [&](const std::string &what) {
         if (const int fd = ::open((runtimeDir() + "/daemon.log").c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600); fd >= 0) {
@@ -965,6 +958,8 @@ int runWrapper(const WrapperOptions &options)
                     startType(message);
                 } else if (type == "keys") {
                     toMaster += pvai::str(message, "data");
+                    if (!promptEver && !screenShown.empty())
+                        screenCheckAt = Clock::now() + std::chrono::milliseconds(700); // an answer to a start dialog: look soon
                     // The app's Esc: a prompt Claude Code puts back into the box is not
                     // a Return that did not take, no second Return for it.
                     if (pvai::str(message, "data") == "\x1b")
@@ -980,6 +975,8 @@ int runWrapper(const WrapperOptions &options)
                         pacedGap = std::chrono::milliseconds(std::clamp<long long>(pvai::integer(message, "gapMs", 300), 20, 2000));
                         if (!paced.empty())
                             pacedAt = Clock::now();
+                        if (!promptEver && !screenShown.empty())
+                            screenCheckAt = Clock::now() + std::chrono::milliseconds(700);
                     }
                 } else if (type == "label") {
                     if (const std::string renamed = pvai::str(message, "label"); message.contains("label") && message["label"].is_string())
@@ -1187,6 +1184,14 @@ int runWrapper(const WrapperOptions &options)
                 promptEver = true;
             if (!shown.empty() && !promptEver && shown != screenShown)
                 startLog("reported to the app, not answered: " + shown.substr(0, 300));
+            if (!shown.empty() && !promptEver && !startScreenLogged) {
+                startScreenLogged = true;
+                std::string flat = shown.size() > 400 ? shown.substr(0, utf8Boundary(shown, 400)) : shown;
+                for (std::size_t p = 0; (p = flat.find('\n', p)) != std::string::npos; p += 3)
+                    flat.replace(p, 1, " | ");
+                startLog("first screen dialog (" + std::to_string(screen.rows()) + "x" + std::to_string(screen.cols())
+                         + ", sync output " + (screen.syncOpen() ? "open" : "closed") + "): " + flat);
+            }
             const std::string mode = shown.empty() ? screenMode(screen) : modeShown;
             if (prompt && shell != shellShown) {
                 shellShown = shell;
@@ -1203,6 +1208,11 @@ int runWrapper(const WrapperOptions &options)
                 if (daemon)
                     sendScreen();
             }
+            // Self-heal: a start dialog stands and the prompt box has never
+            // shown: look again every 2 s (the box may be drawn later, or
+            // after the owner's key); ends with the first box.
+            if (!promptEver && daemon && !screenShown.empty() && !screenCheckAt)
+                screenCheckAt = Clock::now() + std::chrono::seconds(2);
         }
         if (pacedAt && Clock::now() >= *pacedAt) {
             toMaster += paced.front();
@@ -1220,7 +1230,11 @@ int runWrapper(const WrapperOptions &options)
                 addDirAt = Clock::now() + std::chrono::milliseconds(100);
             } else {
                 const auto action = addDirAction(screen, inboxRoot());
-                if (action == AddDirAction::Gone) {
+                if (action == AddDirAction::Gone && addDirSteps == 0) {
+                    addDirLog("not answered (another directory, or the repository note): left to the owner");
+                    addDirAt.reset();
+                    addDirDone = true;
+                } else if (action == AddDirAction::Gone) {
                     addDirLog("answered after " + std::to_string(addDirSteps) + " keys");
                     addDirAt.reset();
                     addDirDone = true;
