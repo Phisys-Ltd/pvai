@@ -1,3 +1,11 @@
+pvai (0.9.5-1) trixie; urgency=medium
+
+  * Codex questions reach the app like Claude's: blocking request_user_input questions carry dialogInfo.questions with options, answered with option:<n> or, when the question allows its own text (isOther) or has no options, with text:; allow picks the first option for every unanswered question.
+  * The non-blocking async question form (agent message with delivery "async") shows as a question card with async:true; the answer is sent as a normal user prompt, deny dismisses the card, and a typed prompt closes it.
+  * A Stop that arrives while the wrapper is still typing a prompt no longer puts the prompt back in the queue; it was typed a second time (a shell line ran twice).
+
+ -- Marius Schumacher <marius.schumacher@phisys.com>  Wed, 02 Dec 2026 08:23:29 +0100
+
 pvai (0.9.4-1) trixie; urgency=medium
 
   * Dialogs that stand before the first SessionStart (state starting) reach the app as screen dialogs; they were dropped, so a second start question left the session hanging in starting.
