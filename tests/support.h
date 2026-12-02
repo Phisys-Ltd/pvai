@@ -9,6 +9,11 @@
 #ifdef __linux__
 #include <sys/prctl.h>
 #endif
+#ifdef _WIN32
+#include <aclapi.h>
+#include <process.h>
+#include <sddl.h>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -16,6 +21,7 @@
 #include <cstdlib>
 #include <deque>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -96,7 +102,7 @@ inline std::string makeTempDir(const std::string &prefix)
     // /tmp/ is %TEMP% there.
     std::error_code ec;
     const std::string base = prefix.rfind("/tmp/", 0) == 0
-        ? sys::slashes(std::filesystem::temp_directory_path(ec).string()) + "/" + prefix.substr(5)
+        ? (std::filesystem::temp_directory_path(ec) / prefix.substr(5)).generic_string()
         : prefix;
     for (int attempt = 0; attempt < 100; ++attempt) {
         const std::string path = base + randomHex(3);
@@ -337,6 +343,80 @@ private:
     std::string buffer_;
 };
 
+// ---- Private files
+
+// Whether `path` is private like mode `mode` (0600, 0700) says. Windows has no
+// mode bits: there the file must exist and its DACL may only let this user,
+// SYSTEM and the Administrators in (sys::makePrivate's entries).
+inline bool privateMode(const std::string &path, unsigned mode)
+{
+#ifdef _WIN32
+    (void)mode;
+    PACL dacl = nullptr;
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (GetNamedSecurityInfoW(sys::widen(path).c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &dacl,
+                              nullptr, &descriptor)
+            != ERROR_SUCCESS
+        || !dacl) {
+        if (descriptor)
+            LocalFree(descriptor);
+        return false; // missing, or no DACL at all: open to everyone
+    }
+    HANDLE token = nullptr;
+    OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token);
+    unsigned char userBuffer[256] = {};
+    DWORD size = sizeof userBuffer;
+    const bool haveUser = token && GetTokenInformation(token, TokenUser, userBuffer, size, &size);
+    if (token)
+        CloseHandle(token);
+    PSID me = haveUser ? reinterpret_cast<TOKEN_USER *>(userBuffer)->User.Sid : nullptr;
+    unsigned char systemSid[SECURITY_MAX_SID_SIZE], adminsSid[SECURITY_MAX_SID_SIZE];
+    DWORD systemSize = sizeof systemSid, adminsSize = sizeof adminsSid;
+    CreateWellKnownSid(WinLocalSystemSid, nullptr, systemSid, &systemSize);
+    CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, adminsSid, &adminsSize);
+    bool ok = me != nullptr;
+    for (DWORD i = 0; ok && i < dacl->AceCount; ++i) {
+        void *ace = nullptr;
+        if (!GetAce(dacl, i, &ace))
+            continue;
+        const auto *header = static_cast<ACE_HEADER *>(ace);
+        if (header->AceType != ACCESS_ALLOWED_ACE_TYPE)
+            continue;
+        PSID sid = &static_cast<ACCESS_ALLOWED_ACE *>(ace)->SidStart;
+        ok = EqualSid(sid, me) || EqualSid(sid, systemSid) || EqualSid(sid, adminsSid);
+    }
+    LocalFree(descriptor);
+    return ok;
+#else
+    struct stat st;
+    return ::stat(path.c_str(), &st) == 0 && (st.st_mode & 07777) == mode;
+#endif
+}
+
+// ---- Symbolic links
+
+// symlink(target, link). Windows lets only an administrator or Developer
+// Mode make one: false there without that, and the checks that need links
+// are skipped (linksSkipped says so once).
+inline bool makeSymlink(const std::string &target, const std::string &link)
+{
+#ifdef _WIN32
+    std::error_code ec;
+    if (std::filesystem::is_directory(target, ec))
+        std::filesystem::create_directory_symlink(target, link, ec);
+    else
+        std::filesystem::create_symlink(target, link, ec);
+    return !ec;
+#else
+    return ::symlink(target.c_str(), link.c_str()) == 0;
+#endif
+}
+
+inline void linksSkipped(const char *what)
+{
+    std::printf("skip %s: no symbolic links here (Windows without Developer Mode)\n", what);
+}
+
 // ---- Running a command
 
 struct RunResult {
@@ -344,14 +424,46 @@ struct RunResult {
     std::string out; // stdout and stderr, trailing line ends cut
 };
 
+#ifdef _WIN32
+// The tests write their commands for a POSIX shell (quotes, `NAME=value cmd`,
+// pipes, $(...)). On Windows that is the sh of MSYS2 or Git for Windows:
+// $PVAI_TEST_SH, else the first of the usual places that exists.
+inline std::string posixShell()
+{
+    static const std::string shell = [] {
+        if (const char *own = std::getenv("PVAI_TEST_SH"); own && *own)
+            return std::string(own);
+        for (const char *candidate : {"C:/msys64/usr/bin/sh.exe", "C:/Program Files/Git/usr/bin/sh.exe",
+                                      "C:/Program Files/Git/bin/sh.exe"})
+            if (std::filesystem::exists(candidate))
+                return std::string(candidate);
+        std::fprintf(stderr, "no POSIX sh found: install Git for Windows or MSYS2, or set PVAI_TEST_SH\n");
+        std::exit(2);
+    }();
+    return shell;
+}
+#endif
+
 // `command 2>&1` through popen. `trim`: cut the trailing line ends.
 inline RunResult runCommand(const std::string &command, bool trim = true)
 {
     RunResult result;
 #ifdef _WIN32
-    // cmd.exe /c runs it; it drops the first and the last quote of a line
-    // that starts with one, so the whole line gets a pair of its own.
-    FILE *pipe = ::_popen(("\"" + command + " 2>&1\"").c_str(), "rb");
+    // The command goes to sh in a script file, which spares it cmd.exe's
+    // quoting. MSYS turns arguments that look like POSIX paths into Windows
+    // ones on the way to a native program; the tests pass such paths as
+    // they are, so that is off.
+    static int serial = 0;
+    const std::string script = (std::filesystem::temp_directory_path() / ("pvai-test-" + std::to_string(::_getpid()) + "-"
+                                                                          + std::to_string(++serial) + ".sh"))
+                                   .generic_string();
+    {
+        std::ofstream out(script, std::ios::binary);
+        out << "export MSYS2_ARG_CONV_EXCL='*' MSYS_NO_PATHCONV=1\n" << command << "\n";
+    }
+    // cmd.exe /c runs the line; it drops the first and the last quote of a
+    // line that starts with one, so the whole line gets a pair of its own.
+    FILE *pipe = ::_popen(("\"\"" + posixShell() + "\" \"" + script + "\" 2>&1\"").c_str(), "rb");
 #else
     FILE *pipe = ::popen((command + " 2>&1").c_str(), "r");
 #endif
@@ -362,6 +474,10 @@ inline RunResult runCommand(const std::string &command, bool trim = true)
         result.out += buffer;
 #ifdef _WIN32
     result.status = ::_pclose(pipe); // the exit code itself
+    std::filesystem::remove(script);
+    // A native program's stdout in text mode ends lines with \r\n.
+    for (std::size_t at; (at = result.out.find("\r\n")) != std::string::npos;)
+        result.out.erase(at, 1);
 #else
     const int status = ::pclose(pipe);
     result.status = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
@@ -374,22 +490,8 @@ inline RunResult runCommand(const std::string &command, bool trim = true)
 // Runs `pvai args` with `env` before it and `input` on stdin.
 inline RunResult runPvai(const std::string &pvai, const std::string &args, const std::string &env = "", const std::string &input = "")
 {
-#ifdef _WIN32
-    // cmd.exe has no `NAME=value command` and no printf: each NAME=value of
-    // `env` becomes `set "NAME=value" &&`, the input an echo.
-    std::string prefix;
-    for (std::size_t at = 0; at < env.size();) {
-        const auto end = std::min(env.find(' ', at), env.size());
-        if (end > at)
-            prefix += "set \"" + env.substr(at, end - at) + "\" && ";
-        at = end + 1;
-    }
-    if (!input.empty())
-        prefix += "echo " + input + "| ";
-    return runCommand(prefix + "\"" + pvai + "\" " + args);
-#else
-    return runCommand((input.empty() ? "" : "printf %s '" + input + "' | ") + env + " " + pvai + " " + args);
-#endif
+    // (quoted: a Windows path has a drive colon and maybe spaces)
+    return runCommand((input.empty() ? "" : "printf %s '" + input + "' | ") + env + " '" + pvai + "' " + args);
 }
 
 // ---- The base of the fake agents: a unix socket with one client at a time

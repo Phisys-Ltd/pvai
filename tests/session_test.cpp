@@ -145,10 +145,10 @@ protected:
     {
         std::string request;
         char c;
-        while (request.find("\r\n\r\n") == std::string::npos && ::read(fd, &c, 1) == 1)
+        while (request.find("\r\n\r\n") == std::string::npos && sys::read(fd, &c, 1) == 1)
             request += c;
         const std::string reply = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n";
-        (void)::write(fd, reply.data(), reply.size());
+        (void)sys::write(fd, reply.data(), reply.size());
     }
 
     std::string encode(const json &message) override
@@ -321,23 +321,23 @@ public:
 // --fake-kimi SOCKET: stdin to the socket, the socket to stdout.
 int relay(const char *path)
 {
-    const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    const int fd = sys::socket(AF_UNIX, SOCK_STREAM, 0);
     sockaddr_un addr{};
     addr.sun_family = AF_UNIX;
     std::snprintf(addr.sun_path, sizeof addr.sun_path, "%s", path);
-    if (::connect(fd, reinterpret_cast<sockaddr *>(&addr), sizeof addr) != 0)
+    if (sys::connect(fd, reinterpret_cast<sockaddr *>(&addr), sizeof addr) != 0)
         return 1;
     for (;;) {
-        pollfd p[2] = {{STDIN_FILENO, POLLIN, 0}, {fd, POLLIN, 0}};
+        pvai::pollfd p[2] = {{STDIN_FILENO, POLLIN, 0}, {fd, POLLIN, 0}};
         if (::poll(p, 2, -1) < 0)
             return 1;
         char chunk[65536];
         for (int i = 0; i < 2; ++i)
             if (p[i].revents & (POLLIN | POLLHUP)) {
-                const ssize_t n = ::read(p[i].fd, chunk, sizeof chunk);
+                const ssize_t n = sys::read(p[i].fd, chunk, sizeof chunk);
                 if (n <= 0)
                     return 0;
-                if (::write(i == 0 ? fd : STDOUT_FILENO, chunk, static_cast<std::size_t>(n)) != n)
+                if (sys::write(i == 0 ? fd : STDOUT_FILENO, chunk, static_cast<std::size_t>(n)) != n)
                     return 1;
             }
     }
@@ -458,10 +458,10 @@ esac
         const int logFd = ::open(daemonLog.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
         if (logFd >= 0)
             ::dup2(logFd, STDERR_FILENO);
-        ::close(logFd);
+        sys::close(logFd);
         daemon.start(g_pvai, appPort, 1200, true);
         ::dup2(saved, STDERR_FILENO);
-        ::close(saved);
+        sys::close(saved);
     }
 
     // A field of the wrong JSON type is one peer's error, not the daemon's end.

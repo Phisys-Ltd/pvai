@@ -8,11 +8,55 @@
 #include <unistd.h>
 
 #include <fstream>
+#include <functional>
+#include <mutex>
 #include <sstream>
+#include <thread>
 
 using namespace pvai;
 using namespace pvai::test;
 namespace fs = std::filesystem;
+
+// `n` racers running `body` at once; what each returned, one per line. On
+// POSIX they are processes (fork), as pvai's callers are; Windows has no
+// fork, so there they are threads.
+static std::string race(int n, const std::function<std::string()> &body)
+{
+    std::string all;
+#ifdef _WIN32
+    std::mutex lock;
+    std::vector<std::thread> racers;
+    for (int k = 0; k < n; ++k)
+        racers.emplace_back([&] {
+            const std::string out = body();
+            const std::lock_guard<std::mutex> hold(lock);
+            all += out + "\n";
+        });
+    for (auto &racer : racers)
+        racer.join();
+#else
+    int fds[2];
+    if (::pipe(fds) != 0)
+        return all;
+    std::vector<pid_t> kids;
+    for (int k = 0; k < n; ++k) {
+        const pid_t pid = ::fork();
+        if (pid == 0) {
+            writeAll(fds[1], body() + "\n");
+            ::_exit(0);
+        }
+        kids.push_back(pid);
+    }
+    for (const pid_t pid : kids)
+        ::waitpid(pid, nullptr, 0);
+    ::close(fds[1]);
+    char buffer[512];
+    for (ssize_t n; (n = ::read(fds[0], buffer, sizeof buffer)) > 0;)
+        all.append(buffer, static_cast<std::size_t>(n));
+    ::close(fds[0]);
+#endif
+    return all;
+}
 
 static std::string slurp(const std::string &p)
 {
@@ -33,10 +77,12 @@ int main(int, char **argv)
         AtomicOptions options;
         options.mode = 0640;
         check(writeAtomically(path, "one", options) == Written::Ok && slurp(path) == "one", "writeAtomically writes");
+#ifndef _WIN32 // no mode bits there
         struct stat st;
         ::stat(path.c_str(), &st);
         const mode_t mask = [] { const mode_t m = ::umask(0); ::umask(m); return m; }();
         check((st.st_mode & 0777) == (0640 & ~mask), "writeAtomically keeps the wanted mode");
+#endif
         check(writeAtomically(path, "two") == Written::Ok && slurp(path) == "two", "writeAtomically replaces");
         int leftovers = 0;
         for (const auto &entry : fs::directory_iterator(home.path))
@@ -44,18 +90,13 @@ int main(int, char **argv)
                 ++leftovers;
         check(leftovers == 0, "no temp file stays after a write");
         // two writers at once: the file always holds one whole value
-        std::vector<pid_t> kids;
-        for (int k = 0; k < 4; ++k) {
-            const pid_t pid = ::fork();
-            if (pid == 0) {
-                for (int i = 0; i < 200; ++i)
-                    writeAtomically(path, std::string(4096, static_cast<char>('a' + k)));
-                ::_exit(0);
-            }
-            kids.push_back(pid);
-        }
-        for (const pid_t pid : kids)
-            ::waitpid(pid, nullptr, 0);
+        std::atomic<int> next{0};
+        race(4, [&] {
+            const char fill = static_cast<char>('a' + next++);
+            for (int i = 0; i < 200; ++i)
+                writeAtomically(path, std::string(4096, fill));
+            return std::string();
+        });
         const std::string last = slurp(path);
         check(last.size() == 4096 && last.find_first_not_of(last[0]) == std::string::npos, "concurrent writers leave one whole value");
         // a failure unlinks the temp file
@@ -73,26 +114,7 @@ int main(int, char **argv)
 
     // ---- token(): created once, every caller gets the file's content.
     {
-        int fds[2];
-        check(::pipe(fds) == 0, "pipe");
-        std::vector<pid_t> kids;
-        for (int k = 0; k < 6; ++k) {
-            const pid_t pid = ::fork();
-            if (pid == 0) {
-                const std::string t = token();
-                writeAll(fds[1], t + "\n");
-                ::_exit(0);
-            }
-            kids.push_back(pid);
-        }
-        for (const pid_t pid : kids)
-            ::waitpid(pid, nullptr, 0);
-        ::close(fds[1]);
-        std::string all;
-        char buffer[512];
-        for (ssize_t n; (n = ::read(fds[0], buffer, sizeof buffer)) > 0;)
-            all.append(buffer, static_cast<std::size_t>(n));
-        ::close(fds[0]);
+        const std::string all = race(6, [] { return token(); });
         std::istringstream lines(all);
         std::string line, first;
         int count = 0;
@@ -104,12 +126,17 @@ int main(int, char **argv)
         }
         check(count == 6 && same && first.size() == 32, "racing first token() calls all return the same token");
         check(slurp(configDir() + "/token") == first + "\n", "and the file holds it");
+#ifndef _WIN32 // no mode bits there
         struct stat st;
         ::stat((configDir() + "/token").c_str(), &st);
         check((st.st_mode & 0777) == 0600, "token file mode 0600");
+#endif
     }
 
     // ---- stableExe(): a link to the very file in ~/.local/bin or PATH wins over the resolved path.
+#ifdef _WIN32
+    check(stableExe(home.path + "/pvai.exe") == home.path + "/pvai.exe", "Windows: stableExe is the file itself");
+#else
     {
         // A file of our own, so that links the box may have under /usr/local/bin do not matter.
         const std::string real = home.path + "/real/pvai-real";
@@ -134,6 +161,7 @@ int main(int, char **argv)
         ::setenv("PATH", oldPath.c_str(), 1);
         check(stableExe("/nonexistent/pvai") == "/nonexistent/pvai", "a missing file stays as given");
     }
+#endif
 
     // ---- cutHookEvent cuts a long prompt too.
     {
@@ -195,7 +223,8 @@ int main(int, char **argv)
             {"hooks": [{"type": "command", "command": "'/old dir/pvai' hook"}, {"type": "command", "command": "other-tool hook"}]}]},
             "statusLine": {"type": "command", "command": "/old/Cellar/pvai/0.1/bin/pvai statusline --chain 'my-line'"}})";
         const std::string original = slurp(settings);
-        const auto out = runCommand(pvaiBinary + " install-hooks </dev/null");
+        const std::string program = "'" + pvaiBinary + "'";
+        const auto out = runCommand(program + " install-hooks </dev/null");
         const json now = json::parse(slurp(settings), nullptr, false);
         check(now.is_object() && now["hooks"]["Stop"].size() == 2, "old hook entries replaced, the other tool's kept: " + now.dump());
         int ours = 0;
@@ -209,17 +238,19 @@ int main(int, char **argv)
         check(line.rfind("'", 0) == 0 && line.find(" statusline --chain 'my-line'") != std::string::npos, "status line quoted, chain kept: " + line);
         check(slurp(settings + ".pvai-bak") == original, "the backup holds the original bytes");
         const std::string firstBackup = slurp(settings + ".pvai-bak");
-        runCommand(pvaiBinary + " uninstall-hooks </dev/null");
-        runCommand(pvaiBinary + " install-hooks </dev/null");
+        runCommand(program + " uninstall-hooks </dev/null");
+        runCommand(program + " install-hooks </dev/null");
         check(slurp(settings + ".pvai-bak") == firstBackup, "an existing backup is not overwritten");
+#ifndef _WIN32 // symlinks need a privilege on Windows
         // a symlinked settings.json is written at its target
         const std::string target = home.path + "/dotfiles-settings.json";
         fs::rename(settings, target);
         fs::remove(settings + ".pvai-bak");
         fs::create_symlink(target, settings);
-        runCommand(pvaiBinary + " uninstall-hooks </dev/null");
+        runCommand(program + " uninstall-hooks </dev/null");
         const json after = json::parse(slurp(target), nullptr, false);
         check(fs::is_symlink(settings) && after.is_object() && slurp(target).find("pvai") == std::string::npos && slurp(target).find("other-tool") != std::string::npos, "a symlinked settings.json: the target is written, the link stays");
+#endif
     }
     return finish();
 }

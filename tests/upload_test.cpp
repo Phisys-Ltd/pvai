@@ -121,11 +121,16 @@ void hook(const std::string &id, json event)
 
 void ageFile(const std::string &path, int hours)
 {
+#ifdef _WIN32
+    namespace fs = std::filesystem;
+    fs::last_write_time(path, fs::file_time_type::clock::now() - std::chrono::hours(hours));
+#else
     timeval times[2];
     ::gettimeofday(&times[0], nullptr);
     times[0].tv_sec -= hours * 3600;
     times[1] = times[0];
     ::utimes(path.c_str(), times);
+#endif
 }
 
 bool gone(const std::string &path, int ms = 6000)
@@ -156,8 +161,15 @@ int main(int argc, char **argv)
     // paths of a prompt must all be the canonical ones.
     const std::string homeLink = home.path + "-link";
     ::unlink(homeLink.c_str());
-    check(::symlink(home.path.c_str(), homeLink.c_str()) == 0, "HOME as a symlink");
-    ::setenv("HOME", homeLink.c_str(), 1);
+    const bool linkedHome = makeSymlink(home.path, homeLink);
+#ifdef _WIN32
+    if (!linkedHome)
+        linksSkipped("HOME behind a symlink");
+#else
+    check(linkedHome, "HOME as a symlink");
+#endif
+    if (linkedHome)
+        ::setenv("HOME", homeLink.c_str(), 1);
     char realBuf[PATH_MAX];
     const std::string realHome = ::realpath(home.path.c_str(), realBuf) ? realBuf : home.path;
     const std::string inbox = realHome + "/.cache/pvai/inbox";
@@ -231,10 +243,7 @@ int main(int argc, char **argv)
     check(path == dir + "/" + name && name.size() > 16 && name[8] == '-' && name[15] == '-' && name.substr(16) == "report.txt",
           "the path is absolute, the name has a timestamp: " + path);
     check(readFile(path) == data, "the stored bytes are the sent ones");
-    struct stat st{}, dst{};
-    ::stat(path.c_str(), &st);
-    ::stat(dir.c_str(), &dst);
-    check((st.st_mode & 07777) == 0600 && (dst.st_mode & 07777) == 0700, "file 0600, directory 0700");
+    check(privateMode(path, 0600) && privateMode(dir, 0700), "file 0600, directory 0700");
     check(listing(dir).size() == 1, "no .part is left");
     const json heard = app.next("uploaded");
     check(heard.value("path", "") == path && heard.value("ref", "") == "u1", "every app hears it on its main connection");
@@ -372,8 +381,10 @@ int main(int argc, char **argv)
         };
         refused({"/etc/passwd"}, "a file outside the inbox");
         refused({dir + "/../wq/a.bin"}, "a path that climbs out and into another session's inbox");
-        fs::create_symlink("/etc/passwd", dir + "/link");
-        refused({dir + "/link"}, "a symlink out of the inbox");
+        if (makeSymlink("/etc/passwd", dir + "/link"))
+            refused({dir + "/link"}, "a symlink out of the inbox");
+        else
+            linksSkipped("a symlink out of the inbox");
         refused({dir}, "the directory itself");
         refused({dir + "/nosuch"}, "a missing file");
         refused({"relative.txt"}, "a relative path");

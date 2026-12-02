@@ -147,7 +147,12 @@ int main(int argc, char **argv)
         raw.send({{"type", "propose"}, {"ref", "x"}, {"to", "M4"}, {"text", "t"}, {"from", "wsender"}});
         check(raw.next("rejected").value("reason", "") == "no-session", "the daemon refuses a bare host itself: no-session");
     }
+#ifdef _WIN32
+    // (a Windows command line holds at most 32767 characters: on stdin)
+    r = run("propose taifun/w1 -", "", std::string(40000, 'x'));
+#else
     r = run("propose taifun/w1 \"$(head -c 40000 /dev/zero | tr '\\0' x)\"");
+#endif
     check(r.status == 1 && r.out.find("too-long") != std::string::npos, "too long: " + r.out);
 
     // A reply names the proposal it answers; a label is resolved to the one
@@ -337,8 +342,13 @@ int main(int argc, char **argv)
         struct stat st;
         return ::stat(path.c_str(), &st) == 0 ? st.st_mode & 07777 : 0u;
     };
+#ifdef _WIN32
+    (void)mode; // no mode bits there: the runtime directory's DACL keeps others out
+    check(fs::exists(out1) && fs::exists(out2), "the outbox copies exist");
+#else
     check(fs::exists(out1) && fs::exists(out2) && mode(out1) == 0600 && mode(out2) == 0600 && mode(outbox + "/" + pid) == 0700,
           "the outbox copies exist, 0600 in a 0700 directory");
+#endif
 
     // After the propose the original changes: the download still gives the copy.
     writeFile(src + "/report.pdf", "changed");

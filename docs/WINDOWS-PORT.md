@@ -73,9 +73,18 @@ So the loops keep their shape and Linux/macOS keep their code paths.
    responder).                                                              ✅
    Paired and logged in from the PhiVoice AI app on the M4 over the LAN.
 6. Autostart: a Scheduled Task at logon (`install-service`).              ✅
-7. Tests on Windows (fake agents as .cmd/Python instead of `#!/bin/sh`).
-   6 of 14 ported; open: agent, peers, sessions, upload, app-socket, fetch,
-   share, common.
+7. Tests on Windows. 13 of 14 pass; open: sessions (its fake agents are
+   `#!/bin/sh` scripts the daemon starts).
+   The tests' commands run in a POSIX sh there (MSYS2 or Git for Windows,
+   `PVAI_TEST_SH` to name another), so they stay as written. What has no
+   Windows counterpart is skipped or checked another way:
+   - mode bits (0600/0700): `privateMode()` checks the DACL instead (only
+     the user, SYSTEM and Administrators);
+   - symbolic links need Developer Mode or an administrator: without, the
+     checks that need one print `skip` (fetch, upload, skill);
+   - fork(): `race()` in common_test runs threads;
+   - a command line holds 32767 characters: the too-long proposal goes on
+     stdin.
 8. Later: Codex, Kimi, setup/installer (PowerShell), MSVC build, packaging.
 
 ## Snapshot install (until there is an installer)
@@ -110,6 +119,22 @@ while it is there and younger than the last boot. Every deliberate start
 55 s; stopped -> stays off; `pvai token` -> starts it through the task.
 
 ## Findings
+
+- Direct access listened with SO_REUSEADDR, which on Windows lets another
+  process bind the same port and take the app's connections (app-socket
+  test). Now SO_EXCLUSIVEADDRUSE, like the app port already had.
+- Inbox quota: `dirUsage` skipped the upload's own `.part` by comparing
+  paths as text; a directory iterator joins with `\`, pvai with `/`, so the
+  `.part` counted twice and a second 49 MiB upload hit the 100 MiB quota.
+  Compared as `generic_string()` now.
+- Dismissing a proposal while its file downloads: Windows will not rename a
+  directory with an open file in it. Downloads open with FILE_SHARE_DELETE
+  (`sys::openRead`) and `discardDir` deletes in place when the rename fails;
+  the open download streams on, as on POSIX.
+- `pvai propose --file` sent `C:\...` paths: now forward slashes like every
+  other path pvai hands out.
+- A native program's stdout in a pipe ends lines with `\r\n`;
+  `runCommand` in the tests folds them.
 
 - Pairing links: with a wildcard listener the link named the first IPv4
   address, here VirtualBox's host-only 192.168.56.1, which no phone reaches.

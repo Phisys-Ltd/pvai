@@ -95,10 +95,13 @@ if(WIN32)
 endif()
 include(CTest)
 if(BUILD_TESTING)
-    # The test programs ported to Windows so far; the others are built on
-    # POSIX only (docs/WINDOWS-PORT.md, phase 7).
-    set(PVAI_WINDOWS_TESTS pvai-direct-test pvai-screen-test pvai-skill-test pvai-mdns-test
-                           pvai-service-test pvai-transcript-test)
+    # The test programs ported to Windows so far; session-test is built on
+    # POSIX only (its fake agents are sh scripts; docs/WINDOWS-PORT.md, phase 7).
+    # On Windows the tests run their commands in a POSIX sh (MSYS2 or Git).
+    set(PVAI_WINDOWS_TESTS pvai-direct-test pvai-agent-test pvai-peers-test pvai-upload-test
+                           pvai-appsocket-test pvai-fetch-test pvai-share-test pvai-screen-test
+                           pvai-skill-test pvai-mdns-test pvai-service-test pvai-common-test
+                           pvai-transcript-test)
     # A test program and its ctest entry: pvai_test(TARGET SOURCE NAME [ARGS...]).
     function(pvai_test name source test)
         if(WIN32 AND NOT name IN_LIST PVAI_WINDOWS_TESTS)

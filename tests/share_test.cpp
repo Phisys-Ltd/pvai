@@ -18,6 +18,7 @@
 #include <openssl/pem.h>
 #include <openssl/ssl.h>
 
+#ifndef _WIN32 // (sys.h has them on Windows)
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -26,6 +27,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 #include <cstdio>
 #include <cstdlib>
@@ -53,8 +55,8 @@ bool canBind(unsigned source)
     sockaddr_in from{};
     from.sin_family = AF_INET;
     from.sin_addr.s_addr = htonl(0x7f000000u | source);
-    const bool ok = ::bind(fd, reinterpret_cast<sockaddr *>(&from), sizeof from) == 0;
-    ::close(fd);
+    const bool ok = sys::bind(fd, reinterpret_cast<sockaddr *>(&from), sizeof from) == 0;
+    sys::close(fd);
     return ok;
 }
 
@@ -188,21 +190,25 @@ struct Tls {
         sockaddr_in from{};
         from.sin_family = AF_INET;
         from.sin_addr.s_addr = htonl(0x7f000000u | static_cast<unsigned>(g_aliases ? source : 1));
-        ::bind(fd, reinterpret_cast<sockaddr *>(&from), sizeof from);
+        sys::bind(fd, reinterpret_cast<sockaddr *>(&from), sizeof from);
         sockaddr_in to{};
         to.sin_family = AF_INET;
         to.sin_port = htons(static_cast<uint16_t>(g_port));
         to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        if (::connect(fd, reinterpret_cast<sockaddr *>(&to), sizeof to) != 0)
+        if (sys::connect(fd, reinterpret_cast<sockaddr *>(&to), sizeof to) != 0)
             return;
+#ifdef _WIN32
+        const DWORD limit = 3000; // milliseconds there
+#else
         timeval limit{3, 0};
-        ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
+#endif
+        sys::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
         ssl = SSL_new(ctx);
-        SSL_set_fd(ssl, fd);
+        SSL_set_fd(ssl, sys::sslFd(fd));
         handshake = SSL_connect(ssl) == 1;
         if (handshake) {
             serverFp = fingerprint(SSL_get0_peer_certificate(ssl));
-            ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) | O_NONBLOCK);
+            sys::setNonBlocking(fd);
         }
         ERR_clear_error();
     }
@@ -213,7 +219,7 @@ struct Tls {
         if (ctx)
             SSL_CTX_free(ctx);
         if (fd >= 0)
-            ::close(fd);
+            sys::close(fd);
     }
     Tls(const Tls &) = delete;
     Tls &operator=(const Tls &) = delete;
@@ -230,7 +236,7 @@ struct Tls {
             const int error = SSL_get_error(ssl, 0);
             if (error != SSL_ERROR_WANT_WRITE && error != SSL_ERROR_WANT_READ)
                 return false;
-            pollfd p{fd, static_cast<short>(error == SSL_ERROR_WANT_WRITE ? POLLOUT : POLLIN), 0};
+            pvai::pollfd p{fd, static_cast<short>(error == SSL_ERROR_WANT_WRITE ? POLLOUT : POLLIN), 0};
             ::poll(&p, 1, 2000);
         }
         return handshake;
@@ -248,7 +254,7 @@ struct Tls {
                 return false;
             if (!SSL_pending(ssl)) {
                 const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(until - std::chrono::steady_clock::now()).count();
-                pollfd p{fd, POLLIN, 0};
+                pvai::pollfd p{fd, POLLIN, 0};
                 if (left <= 0 || ::poll(&p, 1, static_cast<int>(left)) <= 0)
                     return done();
             }
@@ -492,8 +498,7 @@ int main(int argc, char **argv)
               && std::llabs(stored["expires"].get<long long>() - (std::time(nullptr) + 7 * 86400)) < 60,
           "the guest entry: session, assistant, conversation at grant, expiry 7 days, dialogs off, active: " + stored.dump());
     {
-        struct stat st;
-        check(::stat((configDir() + "/devices.json").c_str(), &st) == 0 && (st.st_mode & 0777) == 0600, "devices.json is 0600");
+        check(privateMode(configDir() + "/devices.json", 0600), "devices.json is 0600");
     }
     check(pvaiRun("devices").find("guest of session wa (active)") != std::string::npos, "pvai devices marks the guest");
 
@@ -700,9 +705,8 @@ int main(int argc, char **argv)
     }
     {
         const std::string file = configDir() + "/guest-prompts.json";
-        struct stat st;
         const std::string content = readFile(file);
-        check(::stat(file.c_str(), &st) == 0 && (st.st_mode & 0777) == 0600, "guest-prompts.json is 0600");
+        check(privateMode(file, 0600), "guest-prompts.json is 0600");
         const json parsed = json::parse(content, nullptr, false);
         check(parsed.is_object() && parsed.contains("c-wa") && parsed["c-wa"].size() >= 3 && content.find("same words") == std::string::npos
                   && content.find("Wie spaet") == std::string::npos,
