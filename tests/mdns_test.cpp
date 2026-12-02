@@ -4,8 +4,10 @@
 #include "mdns.h"
 #include "support.h"
 
-#include <arpa/inet.h>
+#include "sys.h"
+#ifndef _WIN32
 #include <net/if.h>
+#endif
 
 #include <cstring>
 

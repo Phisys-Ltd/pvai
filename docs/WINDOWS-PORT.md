@@ -18,8 +18,10 @@ cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build-win
 ```
 
-The tests are off on Windows (`BUILD_TESTING` defaults to OFF there) until
-phase 7. `pvai.exe` still needs the MSYS2 runtime DLLs next to it or on the
+The tests are off on Windows by default (`BUILD_TESTING` OFF there); with
+`-DBUILD_TESTING=ON` the programs ported so far are built and run by ctest
+(`PVAI_WINDOWS_TESTS` in CMakeLists.txt): direct-access, screen, skill, mdns,
+service-plist, transcript. `pvai.exe` still needs the MSYS2 runtime DLLs next to it or on the
 PATH (libssl/libcrypto, libstdc++, libgcc_s, libwinpthread); a static build
 for distribution is part of phase 8.
 
@@ -68,12 +70,34 @@ So the loops keep their shape and Linux/macOS keep their code paths.
 4. Hooks: `install-hooks`, hook quoting for the shell Claude Code uses on
    Windows, statusline chain.          hooks ✅; status line not checked yet
 5. Direct TLS (7471), pairing, mDNS (port 5353 sharing with Windows' own
-   responder).
+   responder).        TLS + pairing ✅ (direct-access test); mDNS unit ✅,
+   live announcement on the LAN not tried yet
 6. Autostart: a Scheduled Task at logon (`install-service`).
 7. Tests on Windows (fake agents as .cmd/Python instead of `#!/bin/sh`).
+   6 of 14 ported; open: agent, peers, sessions, upload, app-socket, fetch,
+   share, common.
 8. Later: Codex, Kimi, setup/installer (PowerShell), MSVC build, packaging.
 
 ## Findings
+
+- Phase 5: OpenSSL's SSL_set_fd wants the SOCKET on Windows, not a CRT
+  descriptor (`sys::sslFd`). Without that no TLS connection would work.
+- Socket descriptors: the CRT slot now holds a placeholder (a NUL handle)
+  and the registry maps descriptor -> SOCKET. Before, closesocket() and
+  _close() closed the same handle value twice; with threads, the second
+  close could hit a handle another thread had just been given.
+- Winsock starts in a static initializer too, for programs without
+  sys::init() (the tests).
+- Pair codes came from /dev/urandom directly (pairing.cpp): BCryptGenRandom.
+- `st_ino` is always 0 on Windows: `sys::fileIdentity()` (volume serial +
+  NTFS file index) tells a replaced transcript or devices.json from the same
+  file.
+- mDNS: IP_MULTICAST_TTL takes a DWORD on Windows (one byte fails silently
+  and leaves TTL 1). UDP 5353 can be bound with SO_REUSEADDR next to the
+  Windows DNS client, which holds it.
+- Tests: cmd.exe drops the first and last quote of a `/c` line that starts
+  with one (runCommand quotes the whole line); a file that is still open
+  cannot be removed (a test home with the redirected stderr in it).
 
 - Phase 2/3/4 checked end to end on Windows 11 (26200), Claude Code 2.1.334:
   daemon starts on demand (`pvai token`), refuses a second one (LockFileEx),

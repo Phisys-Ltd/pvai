@@ -66,12 +66,17 @@ int main()
     lines = asLines(installSkills(home.path));
     check(slurp(a) == mine && lines[1].find("user file") != std::string::npos, "user file without marker untouched");
 
+#ifdef _WIN32
+    // Symlinks need developer mode there, and pvai does not look for them.
+    std::printf("skip symlink cases (Windows)\n");
+#else
     fs::remove(c);
     put(home.path + "/target.md", "x");
     fs::create_symlink(home.path + "/target.md", c);
     check(checkSkills(home.path)[0].status == "symlink", "check: symlink");
     check(installSkills(home.path)[0].status == "symlink", "install: symlink");
     check(fs::is_symlink(c) && slurp(home.path + "/target.md") == "x", "symlink left alone");
+#endif
 
     TestHome ro; // unwritable parent: no throw, one line each
     fs::permissions(ro.path, fs::perms::owner_read | fs::perms::owner_exec);

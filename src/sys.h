@@ -79,6 +79,11 @@
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
 #endif
+#ifndef SHUT_WR
+#define SHUT_RD SD_RECEIVE
+#define SHUT_WR SD_SEND
+#define SHUT_RDWR SD_BOTH
+#endif
 
 // The POSIX signals Windows lacks. They are only ever sent to processes
 // through sys::kill* (which maps them to a termination) or compared; never
@@ -129,6 +134,9 @@ struct winsize {
 
 #ifndef IFF_POINTOPOINT
 #define IFF_POINTOPOINT IFF_POINTTOPOINT
+#endif
+#ifndef IFF_RUNNING
+#define IFF_RUNNING 0x40 // as on Linux; Windows has no such flag (ws2ipdef.h uses 0x1-0x10)
 #endif
 
 // getifaddrs() as on POSIX, from GetAdaptersAddresses: one entry per unicast
@@ -193,6 +201,7 @@ int poll(pvai::pollfd *fds, nfds_t count, int timeoutMs);
 
 #endif
 
+#include <cstdint>
 #include <functional>
 #include <string>
 
@@ -230,6 +239,12 @@ void setCloseOnExec(int fd);
 
 bool isSocket(int fd);
 SOCKET toSocket(int fd);       // INVALID_SOCKET for a non-socket
+// A file's identity, to tell a replaced file from the same one: the
+// volume's serial and the NTFS file index (st_ino is always 0 there).
+bool fileIdentity(const std::string &path, std::uint64_t &device, std::uint64_t &file);
+// What OpenSSL's SSL_set_fd wants for a socket descriptor: on Windows the
+// SOCKET itself (OpenSSL calls recv/send on it), as OpenSSL casts it.
+inline int sslFd(int fd) { return static_cast<int>(toSocket(fd)); }
 HANDLE toHandle(int fd);       // the OS handle of any descriptor
 int adoptSocket(SOCKET s);     // wraps a socket into a descriptor; -1 on failure
 // A thread copies what `source` yields into a socket until EOF or an error,
@@ -330,6 +345,16 @@ inline int rename(const char *from, const char *to) { return ::rename(from, to);
 inline bool tryLock(int fd) { return ::flock(fd, LOCK_EX | LOCK_NB) == 0; }
 inline pid_t waitpid(pid_t pid, int *status, int options) { return ::waitpid(pid, status, options); }
 inline int kill(pid_t pid, int sig) { return ::kill(pid, sig); }
+inline int sslFd(int fd) { return fd; }
+inline bool fileIdentity(const std::string &path, std::uint64_t &device, std::uint64_t &file)
+{
+    struct stat st;
+    if (::stat(path.c_str(), &st) != 0)
+        return false;
+    device = static_cast<std::uint64_t>(st.st_dev);
+    file = static_cast<std::uint64_t>(st.st_ino);
+    return true;
+}
 
 #endif
 

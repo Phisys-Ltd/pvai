@@ -451,10 +451,8 @@ void TranscriptTail::follow(const std::string &path)
     offset_ = 0;
     dev_ = 0;
     ino_ = 0;
-    if (struct stat st; !path_.empty() && ::stat(path_.c_str(), &st) == 0) {
-        dev_ = st.st_dev;
-        ino_ = st.st_ino;
-    }
+    if (!path_.empty() && !sys::fileIdentity(path_, dev_, ino_))
+        dev_ = ino_ = 0;
     first_ = true;
     partial_.clear();
     recent_.clear();
@@ -495,11 +493,13 @@ std::vector<json> TranscriptTail::poll()
     struct stat st;
     if (::stat(path_.c_str(), &st) != 0)
         return out;
+    std::uint64_t dev = 0, ino = 0;
+    sys::fileIdentity(path_, dev, ino);
     if (ino_ == 0) { // not seen at follow(): this is the file
-        dev_ = st.st_dev;
-        ino_ = st.st_ino;
+        dev_ = dev;
+        ino_ = ino;
     }
-    if (st.st_size < offset_ || st.st_ino != ino_ || st.st_dev != dev_) // rewritten or replaced: start over
+    if (st.st_size < offset_ || ino != ino_ || dev != dev_) // rewritten or replaced: start over
         follow(std::string(path_));
     if (st.st_size == offset_)
         return out;

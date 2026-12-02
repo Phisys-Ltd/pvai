@@ -22,13 +22,22 @@ namespace pvai::sys {
 
 namespace {
 
+// Descriptors that stand for a socket, and the socket. The descriptor's CRT
+// slot holds a placeholder handle of its own (NUL), not the socket:
+// close() then frees two different handles. With the socket in the slot,
+// closesocket() and _close() would close the same handle value twice, and
+// between the two another thread may already have been given that value.
 std::mutex g_mutex;
-std::unordered_set<int> g_sockets; // descriptors that wrap a socket
+std::unordered_map<int, SOCKET> g_sockets;
 
 // Files are binary everywhere, as on POSIX: _open, fopen and so the
 // iostreams would otherwise turn "\n" into "\r\n".
+// Binary files, and Winsock up before any socket: also in programs that do
+// not call sys::init() (the tests).
 const bool g_binary = [] {
     _set_fmode(_O_BINARY);
+    WSADATA data;
+    WSAStartup(MAKEWORD(2, 2), &data);
     return true;
 }();
 
@@ -41,16 +50,22 @@ struct Child {
 std::mutex g_childMutex;
 std::unordered_map<pid_t, Child> g_children;
 
-void remember(int fd)
+void remember(int fd, SOCKET s)
 {
     std::lock_guard lock(g_mutex);
-    g_sockets.insert(fd);
+    g_sockets[fd] = s;
 }
 
-void forget(int fd)
+// The socket of `fd`, taken off the registry; INVALID_SOCKET for none.
+SOCKET forget(int fd)
 {
     std::lock_guard lock(g_mutex);
-    g_sockets.erase(fd);
+    const auto it = g_sockets.find(fd);
+    if (it == g_sockets.end())
+        return INVALID_SOCKET;
+    const SOCKET s = it->second;
+    g_sockets.erase(it);
+    return s;
 }
 
 int errnoFromWsa(int code)
@@ -258,13 +273,32 @@ bool isSocket(int fd)
 
 SOCKET toSocket(int fd)
 {
-    if (!isSocket(fd))
-        return INVALID_SOCKET;
-    return static_cast<SOCKET>(_get_osfhandle(fd));
+    std::lock_guard lock(g_mutex);
+    const auto it = g_sockets.find(fd);
+    return it == g_sockets.end() ? INVALID_SOCKET : it->second;
+}
+
+bool fileIdentity(const std::string &path, std::uint64_t &device, std::uint64_t &file)
+{
+    // No access rights asked for: works on a file another program writes.
+    HANDLE h = CreateFileW(widen(path).c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                           OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (h == INVALID_HANDLE_VALUE)
+        return false;
+    BY_HANDLE_FILE_INFORMATION info;
+    const bool ok = GetFileInformationByHandle(h, &info) != 0;
+    CloseHandle(h);
+    if (!ok)
+        return false;
+    device = info.dwVolumeSerialNumber;
+    file = (static_cast<std::uint64_t>(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
+    return true;
 }
 
 HANDLE toHandle(int fd)
 {
+    if (const SOCKET s = toSocket(fd); s != INVALID_SOCKET)
+        return reinterpret_cast<HANDLE>(s);
     return reinterpret_cast<HANDLE>(_get_osfhandle(fd));
 }
 
@@ -272,13 +306,21 @@ int adoptSocket(SOCKET s)
 {
     if (s == INVALID_SOCKET)
         return -1;
-    const int fd = _open_osfhandle(static_cast<intptr_t>(s), _O_BINARY | _O_RDWR);
+    // Sockets are not inherited unless asked for (setCloseOnExec's default).
+    SetHandleInformation(reinterpret_cast<HANDLE>(s), HANDLE_FLAG_INHERIT, 0);
+    // NUL: _open_osfhandle takes only handles with a file type (no event).
+    HANDLE placeholder = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (placeholder == INVALID_HANDLE_VALUE)
+        placeholder = nullptr;
+    const int fd = placeholder ? _open_osfhandle(reinterpret_cast<intptr_t>(placeholder), _O_BINARY | _O_RDWR) : -1;
     if (fd < 0) {
+        if (placeholder)
+            CloseHandle(placeholder);
         closesocket(s);
         errno = EMFILE;
         return -1;
     }
-    remember(fd);
+    remember(fd, s);
     return fd;
 }
 
@@ -403,13 +445,9 @@ int close(int fd)
         errno = EBADF;
         return -1;
     }
-    if (isSocket(fd)) {
-        forget(fd);
-        const SOCKET s = static_cast<SOCKET>(_get_osfhandle(fd));
+    if (const SOCKET s = forget(fd); s != INVALID_SOCKET) {
         closesocket(s);
-        // The CRT slot still holds the (now closed) handle: _close frees the
-        // slot; its CloseHandle on the dead handle fails, which is expected.
-        ::_close(fd);
+        ::_close(fd); // the placeholder
         return 0;
     }
     return ::_close(fd);

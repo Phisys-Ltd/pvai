@@ -356,7 +356,11 @@ bool Announcer::openSockets()
         sys::setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one);
 #endif
         if (family == AF_INET) {
+#ifdef _WIN32
+            const DWORD ttl = 255; // a DWORD there; one byte fails and leaves TTL 1
+#else
             const unsigned char ttl = 255;
+#endif
             sys::setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof ttl);
             sys::setsockopt(fd, IPPROTO_IP, IP_MULTICAST_LOOP, &one, sizeof one);
             sockaddr_in any{};

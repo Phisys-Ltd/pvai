@@ -3,6 +3,9 @@
 #include "text.h"
 
 #include "sys.h"
+#ifdef _WIN32
+#include <bcrypt.h>
+#endif
 
 
 #include <algorithm>
@@ -111,9 +114,14 @@ std::optional<std::string> base32Decode(std::string_view text)
 std::string pairCode()
 {
     unsigned char bytes[16];
+#ifdef _WIN32
+    if (!BCRYPT_SUCCESS(BCryptGenRandom(nullptr, bytes, sizeof bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG)))
+        throw std::runtime_error("no random numbers (BCryptGenRandom)");
+#else
     std::ifstream random("/dev/urandom", std::ios::binary);
     if (!random.read(reinterpret_cast<char *>(bytes), sizeof bytes))
         throw std::runtime_error("no /dev/urandom");
+#endif
     return base32(bytes, sizeof bytes);
 }
 
