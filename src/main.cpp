@@ -52,10 +52,11 @@ const char *kUsage =
     "                                                  direct access without ssh (TLS, port 7471), or show it;\n"
     "                                                  the host is announced on the local network (mDNS) unless --no-announce\n"
     "       pvai announce [on | off]                   announce the host on the local network, or not; shows it without an argument\n"
-    "       pvai pair [--name N] [--host H] [--link]   let one device pair within 10 minutes (link and QR code)\n"
+    "       pvai pair [--name N] [--host H] [--port N] [--link]\n"
+    "                                                  let one device pair within 10 minutes (link and QR code)\n"
     "       pvai devices                               list paired devices\n"
     "       pvai revoke NAME|FINGERPRINT               remove a paired device and close its connections\n"
-    "       pvai share SESSION [--name N] [--host H] [--ttl DURATION|none] [--dialogs] [--link]\n"
+    "       pvai share SESSION [--name N] [--host H] [--port N] [--ttl DURATION|none] [--dialogs] [--link]\n"
     "                                                  invite a guest to one session (link and QR code); default 7 days\n"
     "       pvai share list                            guests and open invitations\n"
     "       pvai share revoke NAME|ID                  end a guest's share (or cancel an invitation) at once\n"
@@ -850,6 +851,18 @@ void printQr(const std::string &text)
     }
 }
 
+// --port for pair/share: 1..65535, else a message and -1.
+static int parsePortArg(const std::string &text)
+{
+    char *end = nullptr;
+    const long value = std::strtol(text.c_str(), &end, 10);
+    if (text.empty() || *end != 0 || value < 1 || value > 65535) {
+        std::fprintf(stderr, "pvai: --port takes a port number from 1 to 65535\n");
+        return -1;
+    }
+    return static_cast<int>(value);
+}
+
 int runPair(const std::vector<std::string> &args)
 {
     json request = {{"type", "pair-open"}, {"wait", true}};
@@ -861,6 +874,12 @@ int runPair(const std::vector<std::string> &args)
             request["name"] = args[++i];
         else if (args[i] == "--host" && i + 1 < args.size())
             request["host"] = args[++i];
+        else if (args[i] == "--port" && i + 1 < args.size()) {
+            const int port = parsePortArg(args[++i]);
+            if (port < 0)
+                return 2;
+            request["port"] = port;
+        }
         else if (args[i] == "--seconds" && i + 1 < args.size())
             request["ttl"] = std::atoi(args[++i].c_str());
         else {
@@ -959,6 +978,11 @@ int runShare(const std::vector<std::string> &args)
                 request["name"] = args[++i];
             } else if (args[i] == "--host" && i + 1 < args.size()) {
                 request["host"] = args[++i];
+            } else if (args[i] == "--port" && i + 1 < args.size()) {
+                const int port = parsePortArg(args[++i]);
+                if (port < 0)
+                    return 2;
+                request["port"] = port;
             } else if (args[i] == "--ttl" && i + 1 < args.size()) {
                 const std::string ttl = args[++i];
                 if (ttl != "none" && !parseDuration(ttl)) {
