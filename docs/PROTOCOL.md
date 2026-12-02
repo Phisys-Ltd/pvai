@@ -150,6 +150,67 @@ Over an ssh link the app may pair itself: it runs `pvai pair --link` over
 ssh (prints only the link and returns; the window stays open for its 10
 minutes) and pairs at once, without the owner typing.
 
+### Pairing by comparison code (since 0.9.6)
+
+Pairing without a link or QR code. The owner runs `pvai pair` (without
+`--link`) on the host. While that window is open and the command waits, the
+mDNS TXT record carries `pair=1` (see "Local discovery"); the app lists the
+hosts with the flag, the owner taps one, and both sides show the same six
+digits. The owner confirms on both. Link pairing is unchanged and works at
+the same time.
+
+1. The app connects to the announced `host:port`. It has no pinned
+   fingerprint yet; it may compare the TXT `fp` with the presented
+   certificate, but the comparison code is what authenticates. After the
+   handshake it sends one line:
+   `{"type": "pair-request", "name": "<device name>"}` (`name` is cleaned as
+   in `pair`: control characters removed, cut to 64 bytes).
+2. The daemon answers `{"type": "pair-compare", "code": "123456", "seconds": 60}`.
+3. The comparison code is derived by both sides: 32 bytes of TLS exporter
+   output (RFC 8446 7.5, label `EXPORTER-pvai-compare`, empty context); the
+   first 4 bytes as a big-endian unsigned integer, modulo 1000000, as 6 digits
+   with leading zeros. The app computes it itself and shows its own value;
+   it refuses (and closes) if the `code` of the daemon differs. The terminal
+   shows it as `123 456`.
+4. The daemon tells the waiting `pvai pair`
+   `{"type": "pair-request", "name": ..., "code": "123456", "address": "<peer ip>"}`.
+   The command prints `Device "iPhone" (192.168.1.50) wants to pair. Code:
+   123 456. Pair? [y/N]` and reads one line from the terminal (without a
+   terminal the answer is no). It replies on its connection with
+   `{"type": "pair-accept"}` or `{"type": "pair-deny"}`.
+5. When the owner tapped OK in the app, the app sends
+   `{"type": "pair-confirm"}`; `{"type": "pair-cancel"}` if not. The app
+   connection is allowed one line after the request, at most 256 bytes; any
+   line other than `pair-confirm` counts as `pair-cancel`.
+6. Only when both accepted: the daemon adds the device (its client
+   certificate fingerprint and the name), answers `paired` exactly as for
+   `pair` (`host`, `fingerprint`), closes the connection and the window;
+   `pvai pair` prints the name and exits.
+
+Rejections (`{"type": "rejected", "reason": ...}`, then the connection is closed):
+
+- `no-window`: no window, or one without a waiting terminal.
+- `busy`: another request is pending (one at a time).
+- `not-local`: the peer address is not private or link-local (IPv4 10/8,
+  172.16/12, 192.168/16, 169.254/16; IPv6 fc00::/7 and fe80::/10; an
+  IPv4-mapped IPv6 address counts as its IPv4 one). Loopback is not local,
+  because SSH reverse tunnels arrive from 127.0.0.1 or ::1.
+- `denied`: the terminal answered no.
+- `timeout`: 60 s after the request not both had confirmed. During those 60
+  s the pre-login time (10 s) does not apply to this connection.
+
+An app that cancels simply closes the connection (after `pair-cancel`). A
+denied, cancelled or timed-out request leaves the window open for another
+try, until its 10 minutes; the third such request closes the window
+(`pvai pair` prints that it closed). `pvai pair` is told each of these with
+`{"type": "pair-denied", "reason": "denied" | "cancelled" | "timeout"}`.
+
+Security: the TXT record is unauthenticated, so anyone on the network can
+fake the announcement; the exporter value ties the code to this one TLS
+connection, so a man in the middle has two connections and the two sides
+show different codes. What grants access is the owner's confirmation in the
+terminal on the host, after comparing the codes.
+
 ### Devices and limits
 
 - `pvai devices` lists paired devices with their last contact;
@@ -157,7 +218,8 @@ minutes) and pairs at once, without the owner typing.
   In `devices.json`, `added` and `lastSeen` are Unix time (`lastSeen` 0
   before the first login).
 - Before login only the handshake and, in a pairing window, one line of at
-  most 4 KiB are read, all within 10 s of the connection.
+  most 4 KiB are read, all within 10 s of the connection. (A comparison
+  request, since 0.9.6, extends this to 60 s and one more line of at most 256 bytes.)
 - Failed handshakes, proofs and pre-login timeouts count per source
   address: after 5 in a minute that address is dropped for 60 s, doubling
   up to an hour; a blocked address is closed right after `accept`, before
@@ -188,6 +250,10 @@ the announcements; `listening.announce` tells which it is.
   unusable without a scope).
 - TXT: `txtvers=1`, `fp=` the TLS fingerprint exactly as pairing shows it
   (base32), `host=` the host name, `v=` the daemon's version.
+  Since 0.9.6, `pair=1` is added while a pairing window is open and a
+  terminal `pvai pair` (not `--link`) waits in it, and removed when the window
+  closes, is replaced or is used; the announcement is repeated at each change
+  (see "Pairing by comparison code").
 - Interfaces: when direct access is bound to `0.0.0.0` (IPv4 addresses) or
   `::` (all), every interface that is up, multicast-capable, not loopback
   and not point-to-point (VPN and tunnels are left out); when it is bound to

@@ -95,6 +95,10 @@ private:
 // RFC 8446 7.5 exporter output for pairing: 32 bytes, label
 // EXPORTER-pvai-pair, empty context. Empty on failure.
 std::string pairExporter(SSL *ssl);
+// The 6 digits both sides show in pairing by comparison (docs/PROTOCOL.md): the
+// first 4 bytes of the exporter output labelled EXPORTER-pvai-compare, big
+// endian, modulo 1000000; empty when the exporter fails.
+std::string pairCompareCode(SSL *ssl);
 // HMAC-SHA256 over `message` with `key`, as lowercase hex.
 std::string hmacHex(const std::string &key, const std::string &message);
 

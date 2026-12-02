@@ -58,7 +58,14 @@ int logCount(const std::string &text)
 }
 
 // PVAI_PREAUTH_MS: the time before a hello is 2 s here, to test it without waiting 10.
-void startDaemon() { g_daemon.start(g_pvai, g_port + 1, 500, false, {{"PVAI_PREAUTH_MS", "2000"}}); }
+// The comparison cases restart it with extraEnv: loopback counts as a local
+// address (PVAI_TEST_LOOPBACK_LOCAL, test only) and a request times out after 2.5 s.
+void startDaemon(const std::vector<std::pair<std::string, std::string>> &extraEnv = {})
+{
+    std::vector<std::pair<std::string, std::string>> env = {{"PVAI_PREAUTH_MS", "2000"}};
+    env.insert(env.end(), extraEnv.begin(), extraEnv.end());
+    g_daemon.start(g_pvai, g_port + 1, 500, false, env);
+}
 
 void stopDaemon() { g_daemon.stop(); }
 
@@ -224,6 +231,19 @@ struct Client {
         return readLine();
     }
 };
+
+// The comparison code from the client's own exporter (RFC 8446 7.5).
+std::string clientCompareCode(SSL *ssl)
+{
+    static const char label[] = "EXPORTER-pvai-compare";
+    unsigned char out[32];
+    if (SSL_export_keying_material(ssl, out, sizeof out, label, sizeof label - 1, nullptr, 0, 0) != 1)
+        return {};
+    const unsigned value = ((static_cast<unsigned>(out[0]) << 24) | (out[1] << 16) | (out[2] << 8) | out[3]) % 1000000u;
+    char text[8];
+    std::snprintf(text, sizeof text, "%06u", value);
+    return text;
+}
 
 std::string typeOf(const std::string &line)
 {
@@ -564,6 +584,98 @@ int main(int argc, char **argv)
         const std::string line = idle.readLine();
         const auto waited = std::chrono::steady_clock::now() - start;
         check(line.empty() && waited < std::chrono::milliseconds(2800), "a logged-in device without a hello is dropped in time");
+    }
+
+    // Pairing by comparison code. A request from loopback is not local.
+    {
+        freshAddress();
+        LineClient terminal;
+        terminal.send({{"type", "pair-open"}, {"wait", true}, {"ttl", 30}});
+        check(!terminal.next("pair-window").empty(), "comparison: a waiting window");
+        const TestDevice d = newDevice("cmp-loopback");
+        Client client(d, 110);
+        client.sendLine(R"({"type":"pair-request","name":"Loop"})");
+        check(typeOf(client.readLine()) == "rejected:not-local", "comparison: a request from loopback is not-local");
+    }
+    {
+        freshAddress();
+        link = parseLink(run("pair --link"));
+        const TestDevice d = newDevice("cmp-nowindow");
+        Client client(d, 111);
+        client.sendLine(R"({"type":"pair-request","name":"NoTerminal"})");
+        check(typeOf(client.readLine()) == "rejected:no-window", "comparison: a window without a waiting `pvai pair` is no-window");
+    }
+    stopDaemon();
+    startDaemon({{"PVAI_TEST_LOOPBACK_LOCAL", "1"}, {"PVAI_PAIR_COMPARE_MS", "2500"}});
+    run("listen 127.0.0.1:" + std::to_string(g_port));
+    {
+        // Both accept: the code is the client's own exporter value, the device is stored.
+        freshAddress();
+        LineClient terminal;
+        terminal.send({{"type", "pair-open"}, {"wait", true}, {"ttl", 60}});
+        check(!terminal.next("pair-window").empty(), "comparison: window for both-accept");
+        const TestDevice d = newDevice("cmp-ok");
+        Client client(d, 112);
+        client.sendLine(std::string(R"({"type":"pair-request","name":"Cmp)") + "\\u0001" + R"( Phone"})");
+        const json compare = json::parse(client.readLine(), nullptr, false);
+        const std::string mine = clientCompareCode(client.ssl);
+        check(compare.is_object() && compare.value("type", "") == "pair-compare" && compare.value("code", "") == mine && mine.size() == 6
+                  && compare.value("seconds", 0) >= 1,
+              "comparison: the daemon's code equals the client's exporter value: " + compare.dump() + " / " + mine);
+        const json asked = terminal.next("pair-request");
+        check(asked.value("code", "") == mine && asked.value("name", "") == "Cmp Phone" && asked.value("address", "").rfind("127.0.0.", 0) == 0,
+              "comparison: the terminal sees name, code and address: " + asked.dump());
+        client.sendLine(R"({"type":"pair-confirm"})");
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        check(terminal.next(200).empty(), "comparison: the app's confirm alone pairs nothing");
+        terminal.send({{"type", "pair-accept"}});
+        check(typeOf(client.readLine()) == "paired", "comparison: both accepted, the device is paired");
+        check(terminal.next("pair-done").value("device", "") == "Cmp Phone", "comparison: the terminal is told");
+        check(run("devices").find("Cmp Phone") != std::string::npos, "comparison: the device is in the list");
+        Client again(d, 112);
+        check(again.login(), "comparison: the paired device logs in");
+    }
+    {
+        // Deny in the terminal, cancel in the app, busy, timeout; the third failure closes the window.
+        freshAddress();
+        LineClient terminal;
+        terminal.send({{"type", "pair-open"}, {"wait", true}, {"ttl", 60}});
+        check(!terminal.next("pair-window").empty(), "comparison: window for refusals");
+        {
+            const TestDevice d = newDevice("cmp-deny");
+            Client client(d, 113);
+            client.sendLine(R"({"type":"pair-request","name":"Deny"})");
+            check(typeOf(client.readLine()) == "pair-compare", "comparison: deny case gets a code");
+            terminal.next("pair-request");
+            client.sendLine(R"({"type":"pair-confirm"})");
+            terminal.send({{"type", "pair-deny"}});
+            check(typeOf(client.readLine()) == "rejected:denied", "comparison: a deny in the terminal is rejected:denied");
+            check(terminal.next("pair-denied").value("reason", "") == "denied", "comparison: the terminal hears it");
+        }
+        {
+            const TestDevice d = newDevice("cmp-cancel");
+            Client client(d, 114);
+            client.sendLine(R"({"type":"pair-request","name":"Cancel"})");
+            check(typeOf(client.readLine()) == "pair-compare", "comparison: the window stays open after a deny");
+            terminal.next("pair-request");
+            client.sendLine(R"({"type":"pair-cancel"})");
+            check(terminal.next("pair-denied").value("reason", "") == "cancelled", "comparison: an app cancel reaches the terminal");
+        }
+        {
+            const TestDevice d1 = newDevice("cmp-busy1"), d2 = newDevice("cmp-busy2");
+            Client first(d1, 115);
+            first.sendLine(R"({"type":"pair-request","name":"First"})");
+            check(typeOf(first.readLine()) == "pair-compare", "comparison: a request is pending");
+            Client second(d2, 116);
+            second.sendLine(R"({"type":"pair-request","name":"Second"})");
+            check(typeOf(second.readLine()) == "rejected:busy", "comparison: a second request is busy");
+            // Nobody answers: past the pre-login time (2 s) the connection lives, then times out.
+            check(typeOf(first.readLine()) == "rejected:timeout", "comparison: no confirmation in time is rejected:timeout");
+            check(terminal.next("pair-closed").value("reason", "") == "denied", "comparison: the third failure closes the window");
+        }
+        const TestDevice d = newDevice("cmp-late");
+        Client late(d, 117);
+        check(!late.login() && typeOf(late.pair(link.code, "Late")) != "paired", "comparison: afterwards the window is closed");
     }
 
     stopDaemon();

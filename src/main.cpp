@@ -477,6 +477,14 @@ int adminRequest(const json &request, bool startDaemon, const std::function<bool
     return talk == Talk::NoDaemon ? -1 : talk == Talk::Done ? 0 : 1;
 }
 
+// The same, for an answer that needs a reply on the same connection.
+int adminDialogue(const json &request, bool startDaemon, const std::function<bool(Conn &, const json &)> &each)
+{
+    const Talk talk = talkToDaemon(startDaemon, false, request, -1,
+                                   [&](Conn &conn, const json &message) { return message.is_object() && each(conn, message); }, true);
+    return talk == Talk::NoDaemon ? -1 : talk == Talk::Done ? 0 : 1;
+}
+
 // "12 min ago", "3 h ago", "2 days ago".
 static std::string agoText(long long seconds)
 {
@@ -889,8 +897,37 @@ int runPair(const std::vector<std::string> &args)
     }
     request["wait"] = !linkOnly;
     int result = 1;
-    const int status = adminRequest(request, false, [&](const json &answer) {
+    const int status = adminDialogue(request, false, [&](Conn &conn, const json &answer) {
         const std::string type = answer.value("type", "");
+        if (type == "pair-request") {
+            // A device picked this host in its app: both sides show the same code.
+            std::string code = answer.value("code", "");
+            if (code.size() == 6)
+                code.insert(3, " ");
+            std::printf("Device \"%s\" (%s) wants to pair. Code: %s. Pair? [y/N] ", answer.value("name", "").c_str(),
+                        answer.value("address", "").c_str(), code.c_str());
+            std::fflush(stdout);
+            bool yes = false;
+            if (::isatty(STDIN_FILENO)) {
+                char line[64];
+                if (std::fgets(line, sizeof line, stdin)) {
+                    const char *p = line;
+                    while (*p == ' ' || *p == '\t')
+                        ++p;
+                    yes = *p == 'y' || *p == 'Y';
+                }
+            } else {
+                std::printf("no (no terminal)\n");
+            }
+            conn.send({{"type", yes ? "pair-accept" : "pair-deny"}});
+            return false;
+        }
+        if (type == "pair-denied") {
+            const std::string reason = answer.value("reason", "");
+            std::printf("not paired (%s); the window stays open\n", reason.c_str());
+            std::fflush(stdout);
+            return false;
+        }
         if (type == "pair-window") {
             const std::string link = answer.value("link", "");
             if (linkOnly) {
@@ -901,7 +938,7 @@ int runPair(const std::vector<std::string> &args)
             std::printf("Open this on the device, or scan the code, within %d minutes:\n\n%s\n\n",
                         (answer.value("seconds", 600) + 59) / 60, link.c_str());
             printQr(link);
-            std::printf("\nwaiting for the device...\n");
+            std::printf("\nwaiting for the device (or for it to pick this host in the app)...\n");
             std::fflush(stdout);
             return false;
         }

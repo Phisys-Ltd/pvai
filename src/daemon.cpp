@@ -247,6 +247,57 @@ std::chrono::milliseconds preAuth()
     }();
     return every;
 }
+// How long a comparison request waits for both confirmations;
+// PVAI_PAIR_COMPARE_MS overrides it, for tests.
+std::chrono::milliseconds compareTime()
+{
+    static const std::chrono::milliseconds every = [] {
+        const char *text = std::getenv("PVAI_PAIR_COMPARE_MS");
+        const long ms = text ? std::atol(text) : 0;
+        return ms > 0 ? std::chrono::milliseconds(ms) : std::chrono::milliseconds(60000);
+    }();
+    return every;
+}
+constexpr int kMaxFailedRequests = 3;
+constexpr std::size_t kCompareLineMax = 256;
+
+// Private or link-local: where a comparison request may come from. Loopback
+// is not local (SSH reverse tunnels arrive from there); PVAI_TEST_LOOPBACK_LOCAL=1
+// counts it, for tests only.
+bool isLocalAddress(const std::string &text)
+{
+    static const bool testLoopback = [] {
+        const char *value = std::getenv("PVAI_TEST_LOOPBACK_LOCAL");
+        return value && *value == '1';
+    }();
+    in_addr v4;
+    in6_addr v6;
+    unsigned char b[4];
+    if (::inet_pton(AF_INET6, text.c_str(), &v6) == 1) {
+        const unsigned char *a = v6.s6_addr;
+        if (IN6_IS_ADDR_V4MAPPED(&v6)) {
+            std::memcpy(b, a + 12, 4);
+        } else {
+            return (a[0] & 0xfe) == 0xfc || (a[0] == 0xfe && (a[1] & 0xc0) == 0x80) || (testLoopback && IN6_IS_ADDR_LOOPBACK(&v6));
+        }
+    } else if (::inet_pton(AF_INET, text.c_str(), &v4) == 1) {
+        std::memcpy(b, &v4, 4);
+    } else {
+        return false;
+    }
+    return b[0] == 10 || (b[0] == 172 && (b[1] & 0xf0) == 16) || (b[0] == 192 && b[1] == 168) || (b[0] == 169 && b[1] == 254)
+        || (testLoopback && b[0] == 127);
+}
+
+// The string at `key`, or empty for a missing key or another JSON type.
+std::string stringAt(const json &message, const char *key)
+{
+    if (!message.is_object())
+        return {};
+    const auto it = message.find(key);
+    return it != message.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+
 // An app on TCP pings every 15 s; one silent for this long is gone.
 constexpr auto kAppSilence = std::chrono::seconds(60);
 constexpr std::size_t kMaxOut = 4 * 1024 * 1024; // unsent bytes of one peer
@@ -317,6 +368,17 @@ struct PairWindow {
     std::string code;
     std::chrono::steady_clock::time_point until;
     unsigned long long waiter = 0; // the `pvai pair` that waits for the result
+    int failed = 0;                // comparison requests denied, cancelled or timed out
+};
+
+// A device that asked to pair by comparison code (PROTOCOL.md, "Pairing by
+// comparison code"): one at a time, until both sides confirmed or one refused.
+struct PairAttempt {
+    unsigned long long app = 0; // the device's connection
+    std::string name, code, address;
+    std::chrono::steady_clock::time_point deadline;
+    bool appOk = false;
+    bool termOk = false;
 };
 
 // An open invitation to one session (PROTOCOL.md, "Sharing a session"): a
@@ -863,7 +925,7 @@ private:
                 if (!peer->pairing.empty() && window_) {
                     // Counts as a bad proof: the window closes.
                     const unsigned long long waiter = window_->waiter;
-                    window_.reset();
+                    closeWindow();
                     directFailure(peer->address, "bad proof");
                     notifyWaiter(waiter, {{"type", "pair-closed"}, {"reason", "bad-proof"}});
                 }
@@ -1283,9 +1345,12 @@ private:
         std::sort(dead_.begin(), dead_.end());
         dead_.erase(std::unique(dead_.begin(), dead_.end()), dead_.end());
         for (Peer *peer : dead_) {
+            // A device that left in the middle of a comparison request.
+            if (attempt_ && attempt_->app == peer->serial)
+                refuseAttempt("cancelled");
             // A `pvai pair` that gave up closes its window.
             if (window_ && window_->waiter && window_->waiter == peer->serial) {
-                window_.reset();
+                closeWindow();
                 logLine("pairing window closed");
             }
             // The session holds the wrapper's connection: it goes first.
@@ -1689,6 +1754,10 @@ private:
                                   {"socket", appSocket_.empty() ? json(nullptr) : json(appSocket_)},
                                   {"port", tcpFd_ >= 0 ? json(port_) : json(nullptr)}});
                 peer->conn->closeAfterFlush();
+                return;
+            }
+            if (!peer->tcp && (type == "pair-accept" || type == "pair-deny")) {
+                onTerminalAnswer(peer, type == "pair-accept");
                 return;
             }
             if (!peer->tcp && (type == "pair-open" || type == "revoke" || type == "listen")) {
@@ -2748,10 +2817,30 @@ private:
             if (mdns_.active())
                 logLine("mdns: announcing off");
             mdns_.stop();
-        } else if (!mdns_.active()) {
-            logLine("announcing on the local network");
-            mdns_.start(mdns::makeService(hostName(), direct_.port, tls_->fingerprint(), kVersion), direct_.address);
+        } else if (!mdns_.active() || announcedPair_ != pairAnnounced()) {
+            if (!mdns_.active())
+                logLine("announcing on the local network");
+            announcedPair_ = pairAnnounced();
+            mdns_.start(mdns::makeService(hostName(), direct_.port, tls_->fingerprint(), kVersion, announcedPair_), direct_.address);
         }
+    }
+
+    // `pair=1` in the TXT record: a window is open and a `pvai pair` waits in it.
+    bool pairAnnounced() const { return window_ && window_->waiter && Clock::now() < window_->until; }
+
+    // The window ends: a request in it is refused, the announcement follows.
+    void closeWindow()
+    {
+        if (attempt_) {
+            const PairAttempt gone = *attempt_;
+            attempt_.reset();
+            if (Peer *app = peerBySerial(gone.app)) {
+                rejectUnnumbered(app, "no-window");
+                app->conn->closeAfterFlush();
+            }
+        }
+        window_.reset();
+        announceNow();
     }
 
     static bool parseListen(const std::string &spec, std::string &address, int &port)
@@ -2945,6 +3034,15 @@ private:
     // The one line a client in a pairing window sends.
     void onPair(Peer *peer, const json &message)
     {
+        // Pairing by comparison code: the one request, then one answer.
+        if (attempt_ && attempt_->app == peer->serial) {
+            onCompareAnswer(peer, stringAt(message, "type"));
+            return;
+        }
+        if (stringAt(message, "type") == "pair-request") {
+            onPairRequest(peer, message);
+            return;
+        }
         peer->conn->closeAfterFlush();
         auto reject = [&](const char *reason) { rejectUnnumbered(peer, reason); };
         const bool windowOpen = window_ && Clock::now() < window_->until;
@@ -2977,7 +3075,7 @@ private:
         }
         const bool good = proves(window_->code);
         const unsigned long long waiter = window_->waiter;
-        window_.reset();
+        closeWindow();
         if (!good) {
             reject("bad-proof");
             directFailure(peer->address, "bad proof");
@@ -2993,6 +3091,123 @@ private:
         peer->conn->send({{"type", "paired"}, {"host", hostName()}, {"fingerprint", peer->pairing}});
         logLine(peer->address + ": paired \"" + request->name + "\" " + peer->pairing);
         notifyWaiter(waiter, {{"type", "pair-done"}, {"device", request->name}, {"fingerprint", peer->pairing}});
+    }
+
+    // `pair-request`: a device asks to pair; both sides get the comparison code.
+    void onPairRequest(Peer *peer, const json &message)
+    {
+        auto refuse = [&](const char *reason) {
+            rejectUnnumbered(peer, reason);
+            peer->conn->closeAfterFlush();
+        };
+        Peer *terminal = window_ && window_->waiter && Clock::now() < window_->until ? peerBySerial(window_->waiter) : nullptr;
+        if (!terminal) {
+            refuse("no-window");
+            logLine(peer->address + ": comparison request without a waiting `pvai pair`");
+            return;
+        }
+        if (!isLocalAddress(peer->address)) {
+            refuse("not-local");
+            logLine(peer->address + ": comparison request from a non-local address");
+            return;
+        }
+        if (attempt_) {
+            refuse("busy");
+            return;
+        }
+        const std::string code = peer->ssl ? pairCompareCode(peer->ssl) : std::string();
+        if (code.empty()) {
+            refuse("no-window");
+            return;
+        }
+        const std::string name = cleanName(stringAt(message, "name"));
+        const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(compareTime() + std::chrono::milliseconds(999));
+        attempt_ = PairAttempt{peer->serial, name, code, peer->address, Clock::now() + compareTime(), false, false};
+        peer->deadline = attempt_->deadline + std::chrono::seconds(5); // the attempt's own timeout comes first
+        peer->conn->setMaxLine(kCompareLineMax);
+        peer->conn->send({{"type", "pair-compare"}, {"code", code}, {"seconds", seconds.count()}});
+        terminal->conn->send({{"type", "pair-request"}, {"name", name}, {"code", code}, {"address", peer->address}});
+        logLine(peer->address + ": asks to pair as \"" + name + "\" by comparison code");
+    }
+
+    // The device's one answer: confirm, or anything else (cancel).
+    void onCompareAnswer(Peer *peer, const std::string &type)
+    {
+        if (type != "pair-confirm" || attempt_->appOk) {
+            refuseAttempt("cancelled");
+            peer->conn->closeAfterFlush();
+            return;
+        }
+        attempt_->appOk = true;
+        completeAttempt();
+    }
+
+    // The waiting `pvai pair`'s answer.
+    void onTerminalAnswer(Peer *peer, bool accept)
+    {
+        if (!attempt_ || !window_ || window_->waiter != peer->serial || attempt_->termOk)
+            return;
+        if (!accept) {
+            refuseAttempt("denied");
+            return;
+        }
+        attempt_->termOk = true;
+        completeAttempt();
+    }
+
+    // Both confirmed: the device is paired as by `pair`, the window is used up.
+    void completeAttempt()
+    {
+        if (!attempt_ || !attempt_->appOk || !attempt_->termOk)
+            return;
+        const PairAttempt done = *attempt_;
+        attempt_.reset();
+        Peer *app = peerBySerial(done.app);
+        const unsigned long long waiter = window_ ? window_->waiter : 0;
+        if (!app) {
+            closeWindow();
+            return;
+        }
+        if (!Devices(devicesPath()).add({app->pairing, done.name, unixNow(), 0, std::nullopt})) {
+            logLine(done.address + ": pairing \"" + done.name + "\" failed: cannot write " + devicesPath());
+            const json failure = {{"type", "error"}, {"code", "save-failed"}, {"text", "the device list could not be written"}};
+            app->conn->send(failure);
+            app->conn->closeAfterFlush();
+            closeWindow();
+            notifyWaiter(waiter, failure);
+            return;
+        }
+        app->conn->send({{"type", "paired"}, {"host", hostName()}, {"fingerprint", app->pairing}});
+        app->conn->closeAfterFlush();
+        logLine(done.address + ": paired \"" + done.name + "\" " + app->pairing + " by comparison code");
+        closeWindow();
+        notifyWaiter(waiter, {{"type", "pair-done"}, {"device", done.name}, {"fingerprint", app->pairing}});
+    }
+
+    // The request ends without a pairing: reason is denied (the terminal said
+    // no), cancelled (the device did) or timeout. The window stays open for
+    // another try, until the third refusal.
+    void refuseAttempt(const std::string &reason)
+    {
+        if (!attempt_)
+            return;
+        const PairAttempt gone = *attempt_;
+        attempt_.reset();
+        if (reason != "cancelled")
+            if (Peer *app = peerBySerial(gone.app)) {
+                rejectUnnumbered(app, reason);
+                app->conn->closeAfterFlush();
+            }
+        logLine(gone.address + ": comparison request ended: " + reason);
+        if (!window_)
+            return;
+        const unsigned long long waiter = window_->waiter;
+        if (Peer *terminal = waiter ? peerBySerial(waiter) : nullptr)
+            terminal->conn->send({{"type", "pair-denied"}, {"reason", reason}});
+        if (++window_->failed >= kMaxFailedRequests) {
+            closeWindow();
+            notifyWaiter(waiter, {{"type", "pair-closed"}, {"reason", "denied"}});
+        }
     }
 
     void notifyWaiter(unsigned long long serial, const json &message)
@@ -3033,8 +3248,10 @@ private:
             peer->conn->closeAfterFlush();
             return;
         }
-        if (window_)
+        if (window_) {
             notifyWaiter(window_->waiter, {{"type", "pair-closed"}, {"reason", "replaced"}});
+            closeWindow();
+        }
         const int ttl = std::clamp(message.value("ttl", kPairWindowSeconds), 1, kPairWindowSeconds);
         std::string host = message.value("host", "");
         if (host.empty())
@@ -3049,6 +3266,7 @@ private:
                           {"seconds", ttl}});
         if (!window_->waiter)
             peer->conn->closeAfterFlush();
+        announceNow();
         logLine("pairing window open for " + std::to_string(ttl) + " s");
     }
 
@@ -3682,9 +3900,11 @@ private:
                 dead_.push_back(peer.get());
             }
         }
+        if (attempt_ && now >= attempt_->deadline)
+            refuseAttempt("timeout");
         if (window_ && now >= window_->until) {
             notifyWaiter(window_->waiter, {{"type", "pair-closed"}, {"reason", "expired"}});
-            window_.reset();
+            closeWindow();
             logLine("pairing window closed");
         }
         lockout_.prune(now);
@@ -3717,6 +3937,8 @@ private:
                 take(peer->lastReceived + kAppSilence);
         if (window_)
             take(window_->until);
+        if (attempt_)
+            take(attempt_->deadline);
         return next;
     }
 
@@ -3757,6 +3979,8 @@ private:
     std::unique_ptr<TlsServer> tls_;
     std::vector<Handshake> handshakes_;
     std::optional<PairWindow> window_;
+    std::optional<PairAttempt> attempt_;
+    bool announcedPair_ = false; // the TXT record in the air carries pair=1
     Lockout lockout_;
 
     // Sharing a session: open invitations, the guests (the devices that have
