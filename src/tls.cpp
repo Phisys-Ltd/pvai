@@ -15,6 +15,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <sstream>
@@ -287,6 +289,18 @@ std::string pairExporter(SSL *ssl)
     if (SSL_export_keying_material(ssl, out, sizeof out, kPairLabel, std::strlen(kPairLabel), nullptr, 0, 0) != 1)
         return {};
     return std::string(reinterpret_cast<const char *>(out), sizeof out);
+}
+
+std::string pairCompareCode(SSL *ssl)
+{
+    static const char kLabel[] = "EXPORTER-pvai-compare";
+    unsigned char out[32];
+    if (SSL_export_keying_material(ssl, out, sizeof out, kLabel, sizeof kLabel - 1, nullptr, 0, 0) != 1)
+        return {};
+    const std::uint32_t value = (std::uint32_t{out[0]} << 24 | std::uint32_t{out[1]} << 16 | std::uint32_t{out[2]} << 8 | out[3]) % 1000000u;
+    char text[8];
+    std::snprintf(text, sizeof text, "%06u", value);
+    return text;
 }
 
 std::string hmacHex(const std::string &key, const std::string &message)

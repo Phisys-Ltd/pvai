@@ -133,6 +133,15 @@ int main()
 
     const mdns::Service service = mdns::makeService("taifun", 7471, "ABCDEFGH23456723", "0.9.0");
     check(service.port == 7471 && service.fqdn() == "taifun._pvai._tcp.local.", "service fqdn");
+    {
+        auto has = [](const mdns::Service &s) {
+            for (const auto &kv : s.txt)
+                if (kv.first == "pair" && kv.second == "1")
+                    return true;
+            return false;
+        };
+        check(!has(service) && has(mdns::makeService("taifun", 7471, "ABCDEFGH23456723", "0.9.6", true)), "TXT pair=1 only when asked");
+    }
 
     // The announcement, parsed back.
     mdns::Interface iface;

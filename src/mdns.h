@@ -41,7 +41,8 @@ struct Service {
 
 // The service for a host: names by the two rules above, and the TXT keys
 // `txtvers=1`, `fp` (the TLS fingerprint as pairing shows it), `host`, `v`.
-Service makeService(const std::string &host, int port, const std::string &fingerprint, const std::string &version);
+// `pair` adds the flag `pair=1`: a `pvai pair` waits for a device that picks this host.
+Service makeService(const std::string &host, int port, const std::string &fingerprint, const std::string &version, bool pair = false);
 
 // What getifaddrs() reports, one entry per address.
 struct IfAddr {
