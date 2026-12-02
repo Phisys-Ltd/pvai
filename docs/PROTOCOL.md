@@ -219,7 +219,7 @@ daemon knows every live one on its host.
 ```json
 {"id": "w1a2b3c4d", "assistant": "claude", "label": "phi-core", "cwd": "/root/projects/phi-core",
  "state": "idle", "queued": 0, "draft": false, "detached": false, "stoppable": false, "restartable": true, "inputClearable": true,
- "dialog": null, "dialogInfo": null, "usage": null, "claudeSession": "4f3b744c-...", "subagents": [], "limited": null}
+ "dialog": null, "dialogInfo": null, "retry": null, "usage": null, "claudeSession": "4f3b744c-...", "subagents": [], "limited": null}
 ```
 
 - `id`: opaque, stable while it lives: chosen by the wrapper (`w` + 8 hex
@@ -372,6 +372,16 @@ daemon knows every live one on its host.
   `idle` (with or without a `draft`) or `waiting` on a `screen` dialog that
   a prompt which did not go in opened. The app offers it where the box
   holds something: a `draft`, or the box as `dialogInfo.text` shows it.
+- `retry`: `null`, or while the assistant retries a throttled or broken
+  provider request on its own (since 0.9.6), `{"attempt": 1, "of": 5, "at":
+  1796200501, "status": 429, "text": "..."}`: the attempt and the limit, the
+  Unix time of the next try, the HTTP status and the provider's short message
+  (at most 200 bytes). Each of `attempt`, `of`, `at`, `status`, `text` is
+  left out when the assistant does not say it: Claude Code gives all of
+  them (its `api_error` transcript lines), Codex gives no `at` (it sends
+  the delay nowhere in the app-server protocol). The session stays `busy`
+  and the member goes back to `null` as soon as answers flow again, or the
+  turn ends or is interrupted. Pure memory; a restart of the daemon forgets it.
 - `restartable`: `restart` can start this session again in place, going on
   with the same conversation: Claude Code sessions (in a terminal or
   detached) once Claude Code's own session id is known (`claudeSession`,

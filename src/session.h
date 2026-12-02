@@ -188,6 +188,11 @@ protected:
     void sendEntries(std::vector<json> entries);
     // The session list moved; a new state goes into the daemon's log.
     void changed();
+    // The assistant retries on its own: `attempt`, `of`, `at` (epoch seconds),
+    // `status` (HTTP) and `text` (at most 200 bytes) are set when known.
+    // Broadcast when it changes; clearRetry when answers flow again or the turn ends.
+    void setRetry(json retry);
+    void clearRetry() { setRetry(nullptr); }
     // `usage` to every app.
     void usageChanged();
     // The owner or the assistant answered a dialog the session waited on:
@@ -203,6 +208,7 @@ protected:
     virtual void labelPushed(const std::string &) {}
     std::string state_ = "starting";
     std::string dialog_; // while waiting: "permission", "question" or "trust"
+    json retry_;         // the assistant retries a throttled or broken request (retryJson); null otherwise
     json dialogInfo_;    // what the dialog is about (dialogInfo()); shown while dialog_ is set
     std::deque<Prompt> queue_;
     bool draft_ = false;     // the owner has typed into the prompt and not sent it
@@ -223,6 +229,7 @@ protected:
     // A turn ended or was given up: the next one starts clean.
     void turnOver()
     {
+        retry_ = nullptr;
         voiceTurn_ = false;
         prompted_ = false;
     }

@@ -803,6 +803,7 @@ esac
             std::vector<std::string> says;
             int logins = 0;
             std::string state; // the last state of the session in a `sessions` list
+            json retry = "unseen"; // its last `retry` there
         };
         auto gather = [&](int ms) {
             Heard heard;
@@ -816,7 +817,10 @@ esac
                     return heard;
                 if (m.value("type", "") == "sessions") {
                     if (const json s = sessionIn(m, "t-new"); !s.empty())
+                    {
                         heard.state = s.value("state", "");
+                        heard.retry = s.contains("retry") ? s["retry"] : json("missing");
+                    }
                     continue;
                 }
                 if (m.value("session", "") != "t-new")
@@ -855,6 +859,26 @@ esac
         // An `error` that is a retry says nothing; the last one ends the turn (no turn/completed follows), a
         // login problem: entry, say, attention. The turn/completed that may follow adds nothing.
         const json authInfo = {{"httpConnectionFailed", {{"httpStatusCode", 401}}}};
+        check(prompt(3020, "retry me"), "a prompt to retry");
+        codex.send({{"method", "turn/started"}, {"params", {{"threadId", "t-new"}, {"turn", {{"id", "u20r"}}}}}});
+        codex.send({{"method", "error"}, {"params", {{"threadId", "t-new"}, {"turnId", "u20r"}, {"willRetry", true},
+                    {"error", {{"message", "Reconnecting... 2/5"}, {"codexErrorInfo", {{"responseStreamDisconnected", {{"httpStatusCode", 401}}}}}}}}}});
+        heard = gather(500);
+        check(heard.retry == json({{"attempt", 2}, {"of", 5}, {"status", 401}, {"text", "Reconnecting... 2/5"}}),
+              "a retrying error sets retry (no `at`: Codex sends no delay): " + heard.retry.dump());
+        // An answer delta ends it; a second retry sets it again, turn/completed ends that.
+        codex.send({{"method", "item/agentMessage/delta"}, {"params", {{"threadId", "t-new"}, {"turnId", "u20r"}, {"itemId", "i1"}, {"delta", "x"}}}});
+        heard = gather(500);
+        check(heard.retry.is_null(), "an answer delta clears retry: " + heard.retry.dump());
+        codex.send({{"method", "error"}, {"params", {{"threadId", "t-new"}, {"turnId", "u20r"}, {"willRetry", true},
+                    {"error", {{"message", "Reconnecting... 3/5"}, {"additionalDetails", "exceeded retry limit, last status: 429 Too Many Requests"},
+                               {"codexErrorInfo", {{"responseStreamDisconnected", {{"httpStatusCode", 429}}}}}}}}}});
+        heard = gather(500);
+        check(heard.retry == json({{"attempt", 3}, {"of", 5}, {"status", 429}, {"text", "exceeded retry limit, last status: 429 Too Many Requests"}}),
+              "retry again, with the provider's text: " + heard.retry.dump());
+        codex.send({{"method", "turn/completed"}, {"params", {{"threadId", "t-new"}, {"turn", {{"id", "u20r"}, {"status", "interrupted"}}}}}});
+        heard = gather(600);
+        check(heard.retry.is_null(), "turn/completed clears retry: " + heard.retry.dump());
         check(prompt(302, "login lost"), "next prompt");
         codex.send({{"method", "turn/started"}, {"params", {{"threadId", "t-new"}, {"turn", {{"id", "u21"}}}}}});
         codex.send({{"method", "error"}, {"params", {{"threadId", "t-new"}, {"turnId", "u21"}, {"willRetry", true},
@@ -3239,6 +3263,31 @@ esac
     hook("wterm", {{"hook_event_name", "Stop"}, {"last_assistant_message", "ok"}});
     check(!waitSession(a, "wterm", [](const json &s) { return s.value("state", "") == "idle" && s.value("dialogInfo", json()).is_null(); }).empty(),
           "dialogInfo goes with the dialog");
+
+    // Claude Code retries a throttled request on its own and writes an api_error
+    // system line each time; the next assistant line ends the wait.
+    {
+        char stamp[40];
+        const std::time_t now = std::time(nullptr);
+        std::tm utc{};
+        gmtime_r(&now, &utc);
+        std::strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%S.000Z", &utc);
+        const json retryLine = {{"type", "system"}, {"subtype", "api_error"}, {"level", "error"}, {"uuid", "u-retry"}, {"timestamp", stamp},
+                                {"retryInMs", 180000}, {"retryAttempt", 1}, {"maxRetries", 5},
+                                {"error", {{"status", 429}, {"message", "Rate limited, try again later"}}}};
+        a.drain();
+        hook("wterm", {{"hook_event_name", "UserPromptSubmit"}, {"prompt", "throttled job"}});
+        append(retryLine.dump());
+        json term2 = waitSession(a, "wterm", [](const json &s) { return sub(s, "retry").value("attempt", 0) == 1; });
+        check(!term2.empty() && term2["retry"].value("of", 0) == 5 && term2["retry"].value("status", 0) == 429
+                  && term2["retry"].value("at", 0LL) == static_cast<long long>(now) + 180
+                  && term2["retry"].value("text", "") == "Rate limited, try again later" && term2.value("state", "") == "busy",
+              "an api_error line sets retry: " + term2.dump());
+        append(R"({"type":"assistant","uuid":"u-after-retry","message":{"content":[{"type":"text","text":"back"}]}})");
+        check(!waitSession(a, "wterm", [](const json &s) { return s["retry"].is_null(); }).empty(), "the next assistant line clears retry");
+        hook("wterm", {{"hook_event_name", "Stop"}, {"last_assistant_message", "back"}});
+        check(!waitSession(a, "wterm", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "idle after the retry turn");
+    }
 
     // The usage limit: Claude Code writes the 429 as an assistant line and a
     // turn end, then goes on by itself at the reset (a dequeue line, no hook).

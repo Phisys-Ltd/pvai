@@ -4,6 +4,7 @@
 #include "transcript.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 
@@ -183,6 +184,42 @@ json decision(const std::string &method, const json &params, bool allow, const j
     return {{"answers", answers}};
 }
 
+// What a `willRetry` error says about the retry. Codex sends the attempt only
+// in the message ("Reconnecting... 2/5", parsed here), the status in
+// codexErrorInfo (responseStreamDisconnected.httpStatusCode) and the provider's
+// words in additionalDetails. The delay is in no field (only in Codex's log),
+// so `at` stays out.
+json retryOf(const json &error)
+{
+    json retry = json::object();
+    const std::string message = str(error, "message");
+    const auto dots = message.find("... ");
+    if (dots != std::string::npos) {
+        int attempt = 0, of = 0;
+        if (std::sscanf(message.c_str() + dots + 4, "%d/%d", &attempt, &of) == 2 && attempt > 0 && of > 0) {
+            retry["attempt"] = attempt;
+            retry["of"] = of;
+        }
+    }
+    const json info = member(error, "codexErrorInfo");
+    if (info.is_object())
+        for (const auto &[name, detail] : info.items())
+            if (detail.is_object() && detail.contains("httpStatusCode") && detail["httpStatusCode"].is_number_integer())
+                retry["status"] = detail["httpStatusCode"];
+    std::string text = str(error, "additionalDetails");
+    if (text.empty())
+        text = message;
+    if (text.size() > 200) {
+        size_t cut = 200;
+        while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80)
+            --cut;
+        text.resize(cut);
+    }
+    if (!text.empty())
+        retry["text"] = text;
+    return retry;
+}
+
 // A login problem in a failure Codex reports: its codexErrorInfo (`unauthorized`,
 // or a connection variant such as {"httpConnectionFailed": {"httpStatusCode":
 // 401}}), else a "401 Unauthorized" in the failure's own message. Anything else
@@ -343,6 +380,7 @@ void CodexSession::failTurn(const std::string &turn, const std::string &message,
 
 void CodexSession::finishTurn()
 {
+    retry_ = nullptr; // changed() below tells the apps
     turnId_.clear();
     request_ = nullptr;
     queued_.clear();
@@ -608,6 +646,7 @@ std::string CodexSession::stop()
 
 void CodexSession::interrupt()
 {
+    retry_ = nullptr; // changed() at the end tells the apps
     host_.log(id_ + ": interrupt from the app (state " + state_ + (turnPending_ ? ", a turn/start in flight" : "") + ")");
     if (!request_.is_null())
         reply(false);
@@ -793,8 +832,11 @@ void CodexSession::onNotification(const std::string &method, const json &params)
         // A failure of the turn. `willRetry` ones ("Reconnecting... 2/5") are
         // not the end. The last one may be all there is: Codex has sent no
         // turn/completed after it (checked against codex 0.166 with no login).
-        if (flag(params, "willRetry"))
+        if (flag(params, "willRetry")) {
+            setRetry(retryOf(member(params, "error")));
             return;
+        }
+        clearRetry();
         const json error = member(params, "error");
         const std::string turn = str(params, "turnId");
         if (!turn.empty() && (turn == failedTurn_ || turn == endedTurn_ || (!turnId_.empty() && turn != turnId_)))
@@ -815,7 +857,10 @@ void CodexSession::onNotification(const std::string &method, const json &params)
             for (const auto &e : entries(item, 0))
                 promptVoice(str(e, "text"));
         pushEntries(entries(item, integer(params, "completedAtMs")));
+    } else if (method == "item/agentMessage/delta") {
+        clearRetry();
     } else if (method == "item/started") {
+        clearRetry();
         // A file change's approval names only the item: its paths are here.
         const json item = member(params, "item");
         if (str(item, "type") == "fileChange" && item.contains("changes") && item["changes"].is_array()) {
