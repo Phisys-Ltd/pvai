@@ -62,11 +62,11 @@ So the loops keep their shape and Linux/macOS keep their code paths.
 1. Platform layer; `pvai_core` and `pvai.exe` compile on Windows; Linux and
    macOS still build and pass the tests (checked on the Mac via ssh).      ✅
 2. Daemon on Windows: runtime dir, AF_UNIX listeners, TCP 7470, token,
-   `pvai watch`/`sessions`; `forkJob` as a thread or a re-exec.
+   `pvai watch`/`sessions`; `forkJob` as a thread or a re-exec.            ✅
 3. `pvai run` on ConPTY + `pvai attach`; screen spotting checked against
-   ConPTY output.
+   ConPTY output.          detached sessions ✅; interactive run/attach open
 4. Hooks: `install-hooks`, hook quoting for the shell Claude Code uses on
-   Windows, statusline chain.
+   Windows, statusline chain.          hooks ✅; status line not checked yet
 5. Direct TLS (7471), pairing, mDNS (port 5353 sharing with Windows' own
    responder).
 6. Autostart: a Scheduled Task at logon (`install-service`).
@@ -74,6 +74,31 @@ So the loops keep their shape and Linux/macOS keep their code paths.
 8. Later: Codex, Kimi, setup/installer (PowerShell), MSVC build, packaging.
 
 ## Findings
+
+- Phase 2/3/4 checked end to end on Windows 11 (26200), Claude Code 2.1.334:
+  daemon starts on demand (`pvai token`), refuses a second one (LockFileEx),
+  owner-only ACLs on `%LOCALAPPDATA%/pvai/run` and `%APPDATA%/pvai`, wrong
+  token refused on 7470; `pvai start` launches `pvai run --detached` with
+  Claude Code in a ConPTY; the trust dialog and a screen dialog are spotted
+  from ConPTY output and answered over the app protocol; hooks reach the
+  daemon (Claude Code runs `'D:/.../pvai.exe' hook` fine); a prompt typed
+  through the app protocol is answered and read back from the transcript;
+  stop leaves no processes behind.
+- ConPTY: without `STARTF_USESTDHANDLES` (and empty handles) the child takes
+  the parent's redirected std handles (the daemon's NUL) instead of the
+  pseudo console; Claude Code then thinks it has no terminal and wants
+  `--print` input.
+- A blocking `recv()` on an AF_UNIX socket held up a `send()` on the same
+  socket from another thread: the ConPTY copy threads use a non-blocking
+  socket and WSAPoll.
+- Absolute paths are checked with `isAbsolutePath()` (`C:/...` too), program
+  names with `programName()` (`claude.exe` is `claude`).
+- On Windows the home folder is not trusted in Claude Code, so the
+  `--add-dir` of pvai's inbox (`~/.cache/pvai/inbox`) asks once per session
+  ("Adding a new directory", default "No, exit"). The app can answer it;
+  pre-trusting the inbox would be nicer (open).
+- The cwd of a session is reported with backslashes (the wrapper's getcwd);
+  the app shows it as it is. Open whether to normalise it.
 
 - Phase 1 on macOS (M4, macOS 26.6, Homebrew OpenSSL 3): builds without a
   warning; ctest gives exactly the same result as the unchanged base commit

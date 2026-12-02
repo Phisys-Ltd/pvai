@@ -67,7 +67,7 @@ std::string sanitizeUploadName(const std::string &name)
 std::string inboxFile(const std::string &session, const std::string &path)
 {
     const std::string dir = inboxDir(session);
-    if (dir.empty() || path.empty() || path[0] != '/' || path.find('\0') != std::string::npos)
+    if (dir.empty() || !isAbsolutePath(path) || path.find('\0') != std::string::npos)
         return {};
     char real[PATH_MAX], root[PATH_MAX];
     if (!::realpath(dir.c_str(), root) || !::realpath(path.c_str(), real))
@@ -349,7 +349,7 @@ void cleanOutbox(const std::set<std::string> &live, std::chrono::seconds minAge)
 
 std::string checkOutboxSource(const std::string &path, unsigned long long &size)
 {
-    if (path.empty() || path[0] != '/' || path.find('\0') != std::string::npos)
+    if (!isAbsolutePath(path) || path.find('\0') != std::string::npos)
         return "bad-file";
     struct stat st;
     if (::stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode) || ::access(path.c_str(), R_OK) != 0)

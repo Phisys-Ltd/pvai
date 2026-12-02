@@ -95,6 +95,10 @@ bool inheritedClaudeToken();
 // no token of its own, else nothing.
 std::vector<std::pair<std::string, std::string>> claudeTokenEnv();
 
+// The program a command names, without its directory: "claude" for
+// /usr/bin/claude; on Windows also lower case and without .exe, .cmd or .bat
+// ("claude" for C:/Users/me/.local/bin/Claude.exe).
+std::string programName(const std::string &command);
 // True when `command` (argv[0] of a `pvai run`) is Claude Code: its basename
 // is `claude`, or it is claudeBinary(). Only that gets the stored token.
 bool isClaudeCommand(const std::string &command);
@@ -112,6 +116,9 @@ void spawnDetached(const std::string &cwd, const std::vector<std::string> &argv)
 
 // $HOME, "/" when it is not set.
 std::string homeDir();
+// An absolute path: "/..." on POSIX; on Windows also "C:/...", "C:\..." and
+// "//server/share" (pvai keeps paths with forward slashes there, sys.h).
+bool isAbsolutePath(const std::string &path);
 
 // Where one of a child's standard streams goes.
 struct Stdio {

@@ -144,8 +144,7 @@ bool isOurProgram(const std::string &path)
         return false;
     if (path == selfExe() || path == stableExe())
         return true;
-    const auto slash = path.rfind('/');
-    return path.substr(slash == std::string::npos ? 0 : slash + 1) == "pvai";
+    return programName(path) == "pvai";
 }
 
 bool isPvaiHook(const json &hook)
@@ -1434,7 +1433,7 @@ int main(int argc, char **argv)
             // upgrade) is pointed at the stable path again.
             if (!options.detached)
                 refreshServiceBinary();
-            const auto program = std::filesystem::path(options.command[0]).filename();
+            const std::string program = programName(options.command[0]);
             // A bare "claude" is looked up the way the daemon looks it up, so
             // a program the app installed under ~/.local/bin runs from a
             // shell or a daemon whose PATH does not hold that directory.

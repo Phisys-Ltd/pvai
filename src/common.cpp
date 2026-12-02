@@ -344,22 +344,29 @@ std::string callerSessionId()
     return {};
 }
 
-bool isClaudeCommand(const std::string &command)
+std::string programName(const std::string &command)
 {
-    if (command.empty())
-        return false;
 #ifdef _WIN32
     const auto slash = command.find_last_of("/\\");
     std::string base = command.substr(slash == std::string::npos ? 0 : slash + 1);
     for (auto &c : base)
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    if (base == "claude" || base == "claude.exe")
-        return true;
+    for (const char *extension : {".exe", ".cmd", ".bat"})
+        if (base.size() > 4 && base.compare(base.size() - 4, 4, extension) == 0)
+            return base.substr(0, base.size() - 4);
+    return base;
 #else
     const auto slash = command.rfind('/');
-    if (command.substr(slash == std::string::npos ? 0 : slash + 1) == "claude")
-        return true;
+    return command.substr(slash == std::string::npos ? 0 : slash + 1);
 #endif
+}
+
+bool isClaudeCommand(const std::string &command)
+{
+    if (command.empty())
+        return false;
+    if (programName(command) == "claude")
+        return true;
     // The PATH search runs once per process (PVAI_CLAUDE is read each time: it is cheap).
     static const std::string found = findBinary("claude");
     std::string binary = found;
@@ -645,6 +652,18 @@ std::string homeDir()
     return "C:/";
 #else
     return h && *h ? h : "/";
+#endif
+}
+
+bool isAbsolutePath(const std::string &path)
+{
+#ifdef _WIN32
+    if (path.size() >= 3 && std::isalpha(static_cast<unsigned char>(path[0])) && path[1] == ':'
+        && (path[2] == '/' || path[2] == '\\'))
+        return true;
+    return path.size() >= 2 && (path[0] == '/' || path[0] == '\\') && (path[1] == '/' || path[1] == '\\');
+#else
+    return !path.empty() && path[0] == '/';
 #endif
 }
 
