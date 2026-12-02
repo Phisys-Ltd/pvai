@@ -4,9 +4,7 @@
 #include "files.h"
 #include "text.h"
 
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#include "sys.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -158,9 +156,9 @@ std::string fileSha256(const std::string &path)
     EVP_MD_CTX *md = EVP_MD_CTX_new();
     EVP_DigestInit_ex(md, EVP_sha256(), nullptr);
     char chunk[65536];
-    for (ssize_t n; (n = ::read(fd, chunk, sizeof chunk)) > 0;)
+    for (ssize_t n; (n = sys::read(fd, chunk, sizeof chunk)) > 0;)
         EVP_DigestUpdate(md, chunk, static_cast<std::size_t>(n));
-    ::close(fd);
+    sys::close(fd);
     unsigned char digest[EVP_MAX_MD_SIZE];
     unsigned int length = 0;
     EVP_DigestFinal_ex(md, digest, &length);
@@ -261,7 +259,7 @@ std::string InboxUpload::finish()
 {
     if (fd_ < 0 || received_ != size_)
         return "short";
-    ::close(fd_);
+    sys::close(fd_);
     fd_ = -1;
     unsigned char digest[EVP_MAX_MD_SIZE];
     unsigned int length = 0;
@@ -278,7 +276,7 @@ std::string InboxUpload::finish()
     // No clobbering: the final name appears by a link, the .part goes after.
     if (::link(part_.c_str(), path_.c_str()) == 0) {
         ::unlink(part_.c_str());
-    } else if (errno == EEXIST || ::rename(part_.c_str(), path_.c_str()) != 0) {
+    } else if (errno == EEXIST || sys::rename(part_.c_str(), path_.c_str()) != 0) {
         abort();
         return "write-failed";
     }
@@ -289,7 +287,7 @@ std::string InboxUpload::finish()
 void InboxUpload::abort()
 {
     if (fd_ >= 0)
-        ::close(fd_);
+        sys::close(fd_);
     fd_ = -1;
     if (!part_.empty())
         ::unlink(part_.c_str());
@@ -379,12 +377,12 @@ std::string copyToOutbox(const std::string &proposal, std::size_t index, const s
         return "bad-file";
     struct stat st;
     if (::fstat(in, &st) != 0 || !S_ISREG(st.st_mode)) {
-        ::close(in);
+        sys::close(in);
         return "bad-file";
     }
     const int dst = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (dst < 0) {
-        ::close(in);
+        sys::close(in);
         return "bad-file";
     }
     EVP_MD_CTX *md = EVP_MD_CTX_new();
@@ -393,7 +391,7 @@ std::string copyToOutbox(const std::string &proposal, std::size_t index, const s
     unsigned long long total = 0;
     char chunk[65536];
     for (;;) {
-        const ssize_t n = ::read(in, chunk, sizeof chunk);
+        const ssize_t n = sys::read(in, chunk, sizeof chunk);
         if (n < 0 && errno == EINTR)
             continue;
         if (n < 0) {
@@ -413,8 +411,8 @@ std::string copyToOutbox(const std::string &proposal, std::size_t index, const s
         }
         EVP_DigestUpdate(md, chunk, static_cast<std::size_t>(n));
     }
-    ::close(in);
-    if (::close(dst) != 0 && reason.empty())
+    sys::close(in);
+    if (sys::close(dst) != 0 && reason.empty())
         reason = "bad-file";
     unsigned char digest[EVP_MAX_MD_SIZE];
     unsigned int length = 0;

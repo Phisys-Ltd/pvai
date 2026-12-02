@@ -6,7 +6,7 @@
 #include "session.h"
 #include "transcript.h"
 
-#include <sys/types.h>
+#include "sys.h"
 
 #include <filesystem>
 #include <map>

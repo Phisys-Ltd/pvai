@@ -1,4 +1,5 @@
 #include "text.h"
+#include "sys.h"
 
 #include <cctype>
 

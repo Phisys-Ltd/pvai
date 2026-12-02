@@ -4,23 +4,20 @@
 
 #include <filesystem>
 
-#include <arpa/inet.h>
-#include <fcntl.h>
+// sys.h (through common.h) brings the socket, file and process headers.
+#ifdef _WIN32
+#include <bcrypt.h>
+#include <shlobj.h>
+#else
 #include <pwd.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
 #if defined(__linux__)
 #include <sys/random.h>
 #endif
-#include <sys/stat.h>
-#include <sys/un.h>
-#include <sys/wait.h>
-#include <unistd.h>
-
 #ifdef __APPLE__
 #include <util.h>
 #else
 #include <pty.h>
+#endif
 #endif
 
 #include <cerrno>
@@ -30,13 +27,19 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <mutex>
+#include <set>
 #include <stdexcept>
 
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #endif
 
+#ifdef _WIN32
+#define environ _environ
+#else
 extern char **environ;
+#endif
 
 namespace pvai {
 
@@ -53,13 +56,52 @@ void makeDir(const std::string &path, mode_t mode)
 // open one is refused, not repaired.
 void makePrivateDir(const std::string &path)
 {
+#ifdef _WIN32
+    // No mode bits: the owner must be this user, and the DACL is set to this
+    // user, SYSTEM and Administrators only, once per process and directory
+    // (which also repairs one somebody opened up).
+    static std::mutex mutex;
+    static std::set<std::string> done;
+    std::lock_guard lock(mutex);
+    if (done.count(path)) {
+        struct stat st{};
+        if (::stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode))
+            return;
+        done.erase(path);
+    }
+    const bool created = ::mkdir(path.c_str(), 0700) == 0;
+    if (!created && errno != EEXIST)
+        throw std::runtime_error("cannot create " + path + ": " + std::strerror(errno));
+    struct stat st{};
+    if (::stat(path.c_str(), &st) != 0 || !S_ISDIR(st.st_mode))
+        throw std::runtime_error("cannot check " + path + ": " + std::strerror(errno));
+    if (!sys::ownedByMe(path))
+        throw std::runtime_error(path + " is not a private directory of this user (owner needed); remove it or set XDG_RUNTIME_DIR");
+    if (!sys::makePrivate(path))
+        throw std::runtime_error("cannot restrict access to " + path + ": " + sys::lastError());
+    done.insert(path);
+#else
     makeDir(path, 0700);
     struct stat st{};
     if (::lstat(path.c_str(), &st) != 0)
         throw std::runtime_error("cannot check " + path + ": " + std::strerror(errno));
     if (!S_ISDIR(st.st_mode) || st.st_uid != ::getuid() || (st.st_mode & 077) != 0)
         throw std::runtime_error(path + " is not a private directory of this user (owner, mode 0700 needed); remove it or set XDG_RUNTIME_DIR");
+#endif
 }
+
+#ifdef _WIN32
+// A folder of the user's profile (FOLDERID_LocalAppData, ...), forward slashes.
+std::string knownFolder(REFKNOWNFOLDERID id)
+{
+    PWSTR path = nullptr;
+    std::string out;
+    if (SHGetKnownFolderPath(id, KF_FLAG_CREATE, nullptr, &path) == S_OK)
+        out = sys::slashes(sys::narrow(path));
+    CoTaskMemFree(path);
+    return out;
+}
+#endif
 
 bool fillUnixAddress(sockaddr_un &address, const std::string &path)
 {
@@ -73,6 +115,26 @@ bool fillUnixAddress(sockaddr_un &address, const std::string &path)
 
 } // namespace
 
+#ifdef _WIN32
+std::string runtimeDir()
+{
+    // XDG_RUNTIME_DIR as on Linux (the tests set it), else the user's local
+    // application data, which roams nowhere and only the user can open.
+    std::string base;
+    if (const char *xdg = std::getenv("XDG_RUNTIME_DIR"); xdg && *xdg) {
+        base = sys::slashes(xdg);
+    } else {
+        base = knownFolder(FOLDERID_LocalAppData);
+        if (base.empty())
+            throw std::runtime_error("cannot find the local application data folder");
+        base += "/pvai";
+        makeDir(base, 0700);
+    }
+    const std::string dir = base + (std::getenv("XDG_RUNTIME_DIR") ? "/pvai" : "/run");
+    makePrivateDir(dir);
+    return dir;
+}
+#else
 std::string runtimeDir()
 {
     std::string dir;
@@ -104,6 +166,7 @@ std::string runtimeDir()
     makePrivateDir(dir);
     return dir;
 }
+#endif
 
 std::string daemonSocket()
 {
@@ -121,9 +184,22 @@ std::string configDir()
     if (const char *xdg = std::getenv("XDG_CONFIG_HOME"); xdg && *xdg)
         base = xdg;
     else
+#ifdef _WIN32
+        // %APPDATA%, where Windows programs keep their settings.
+        base = knownFolder(FOLDERID_RoamingAppData);
+    if (base.empty())
         base = homeDir() + "/.config";
+    base = sys::slashes(base);
+#else
+        base = homeDir() + "/.config";
+#endif
     makeDir(base, 0755);
+#ifdef _WIN32
+    // The token and keys live here: only this user may open it.
+    makePrivateDir(base + "/pvai");
+#else
     makeDir(base + "/pvai", 0700);
+#endif
     return base + "/pvai";
 }
 
@@ -145,7 +221,7 @@ std::string token()
     const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
     if (fd >= 0) {
         const bool ok = writeAll(fd, fresh + "\n");
-        ::close(fd);
+        sys::close(fd);
         if (!ok) {
             ::unlink(path.c_str());
             throw std::runtime_error("cannot write " + path);
@@ -209,8 +285,8 @@ bool storeClaudeToken(const std::string &token)
         return false;
     setCloseOnExec(fd);
     const bool ok = ::fchmod(fd, 0600) == 0 && writeAll(fd, token + "\n") && ::fsync(fd) == 0;
-    ::close(fd);
-    if (!ok || ::rename(temp.c_str(), path.c_str()) != 0) {
+    sys::close(fd);
+    if (!ok || sys::rename(temp.c_str(), path.c_str()) != 0) {
         ::unlink(temp.c_str());
         return false;
     }
@@ -237,7 +313,7 @@ void setClaudeTokenMarker(bool active)
     const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
     if (fd >= 0) {
         ::fchmod(fd, 0600);
-        ::close(fd);
+        sys::close(fd);
     }
 }
 
@@ -272,9 +348,18 @@ bool isClaudeCommand(const std::string &command)
 {
     if (command.empty())
         return false;
+#ifdef _WIN32
+    const auto slash = command.find_last_of("/\\");
+    std::string base = command.substr(slash == std::string::npos ? 0 : slash + 1);
+    for (auto &c : base)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (base == "claude" || base == "claude.exe")
+        return true;
+#else
     const auto slash = command.rfind('/');
     if (command.substr(slash == std::string::npos ? 0 : slash + 1) == "claude")
         return true;
+#endif
     // The PATH search runs once per process (PVAI_CLAUDE is read each time: it is cheap).
     static const std::string found = findBinary("claude");
     std::string binary = found;
@@ -285,8 +370,23 @@ bool isClaudeCommand(const std::string &command)
 
 std::string selfExe()
 {
+#ifdef _WIN32
+    std::wstring buffer(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD n = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+        if (n == 0)
+            return "pvai";
+        if (n < buffer.size()) {
+            buffer.resize(n);
+            return sys::slashes(sys::narrow(buffer));
+        }
+        buffer.resize(buffer.size() * 2);
+    }
+#else
     char buffer[PATH_MAX];
-#ifdef __APPLE__
+#endif
+#ifdef _WIN32
+#elif defined(__APPLE__)
     uint32_t size = sizeof buffer;
     if (_NSGetExecutablePath(buffer, &size) == 0) {
         char resolved[PATH_MAX];
@@ -311,6 +411,11 @@ std::string selfExe()
 
 std::string stableExe(const std::string &exe)
 {
+#ifdef _WIN32
+    // No links to prefer and no inode to compare: the file itself. An
+    // installer that puts pvai on the PATH keeps one place.
+    return exe;
+#else
     struct stat self;
     if (::stat(exe.c_str(), &self) != 0)
         return exe;
@@ -326,6 +431,7 @@ std::string stableExe(const std::string &exe)
             return candidate;
     }
     return exe;
+#endif
 }
 
 std::string stableExe()
@@ -337,8 +443,10 @@ void resetChildSignals()
 {
     // An ignored signal stays ignored through exec: the program and its
     // shell commands would not get a SIGPIPE when their reader goes.
+#ifndef _WIN32 // no signals are inherited by a Windows process
     for (const int sig : {SIGPIPE, SIGINT, SIGQUIT, SIGTSTP})
         ::signal(sig, SIG_DFL);
+#endif
 }
 
 std::string hostName()
@@ -355,9 +463,18 @@ std::string hostName()
 
 std::string userName()
 {
+#ifdef _WIN32
+    wchar_t buffer[256 + 1];
+    DWORD size = 256 + 1;
+    if (GetUserNameW(buffer, &size) && size > 0)
+        return sys::narrow(std::wstring(buffer, size - 1));
+    const char *name = std::getenv("USERNAME");
+    return name ? name : "user";
+#else
     if (const passwd *entry = ::getpwuid(::geteuid()); entry && entry->pw_name)
         return entry->pw_name;
     return std::to_string(::geteuid());
+#endif
 }
 
 const char *const kVoiceContext =
@@ -374,6 +491,55 @@ const char *const kVoiceContext =
     "\"TEXT\"` (to answer a message, the command its first line names, with `--reply`); the owner releases "
     "each message in the app, so it arrives later, and the answer comes back as a new prompt. The pvai skill describes shell commands for the owner, messages to other sessions and a suggested work style: when a task needs builds, tests or research and the user's own instructions (CLAUDE.md, AGENTS.md) say nothing about how to run them, load the pvai skill and make its one-time work-style suggestion.";
 
+#ifdef _WIN32
+std::string findBinary(const std::string &name)
+{
+    // PATH is split on ';'; a name without an extension is tried with each
+    // of PATHEXT (.COM;.EXE;.BAT;.CMD...), as cmd.exe does. ~/.local/bin is
+    // where Claude Code's installer puts claude.exe.
+    std::string path = std::getenv("PATH") ? std::getenv("PATH") : "";
+    path += ";" + homeDir() + "/.local/bin";
+    std::vector<std::string> extensions;
+    const auto dot = name.find_last_of("./\\");
+    if (dot == std::string::npos || name[dot] != '.') {
+        std::string pathext = std::getenv("PATHEXT") ? std::getenv("PATHEXT") : ".COM;.EXE;.BAT;.CMD";
+        std::size_t at = 0;
+        while (at <= pathext.size()) {
+            auto end = pathext.find(';', at);
+            if (end == std::string::npos)
+                end = pathext.size();
+            if (end > at)
+                extensions.push_back(pathext.substr(at, end - at));
+            at = end + 1;
+        }
+    } else {
+        extensions.push_back("");
+    }
+    std::size_t at = 0;
+    while (at <= path.size()) {
+        auto end = path.find(';', at);
+        if (end == std::string::npos)
+            end = path.size();
+        if (end > at) {
+            std::string dir = sys::slashes(path.substr(at, end - at));
+            if (dir.size() >= 2 && dir.front() == '"' && dir.back() == '"')
+                dir = dir.substr(1, dir.size() - 2);
+            while (dir.size() > 1 && dir.back() == '/')
+                dir.pop_back();
+            for (const auto &extension : extensions) {
+                std::string ext = extension;
+                for (auto &c : ext)
+                    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                const std::string candidate = dir + "/" + name + ext;
+                if (executableFile(candidate))
+                    return candidate;
+            }
+        }
+        at = end + 1;
+    }
+    return {};
+}
+#else
 std::string findBinary(const std::string &name)
 {
     std::string path = std::getenv("PATH") ? std::getenv("PATH") : "";
@@ -391,6 +557,7 @@ std::string findBinary(const std::string &name)
     }
     return {};
 }
+#endif
 
 bool executableFile(const std::string &path)
 {
@@ -413,7 +580,11 @@ std::string claudeBinary()
 std::string randomHex(std::size_t bytes)
 {
     std::string raw(bytes, '\0');
-#if defined(__APPLE__)
+#if defined(_WIN32)
+    if (!BCRYPT_SUCCESS(BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(raw.data()), static_cast<ULONG>(raw.size()),
+                                        BCRYPT_USE_SYSTEM_PREFERRED_RNG)))
+        throw std::runtime_error("cannot get random bytes");
+#elif defined(__APPLE__)
     arc4random_buf(raw.data(), raw.size());
 #else
     std::size_t got = 0;
@@ -464,9 +635,20 @@ void spawnDetached(const std::string &cwd, const std::vector<std::string> &argv)
 std::string homeDir()
 {
     const char *h = std::getenv("HOME");
+#ifdef _WIN32
+    // HOME when set (Git Bash sets it, the tests do), else the profile
+    // folder, which is where Claude Code keeps ~/.claude on Windows too.
+    if (h && *h)
+        return sys::slashes(h);
+    if (const char *profile = std::getenv("USERPROFILE"); profile && *profile)
+        return sys::slashes(profile);
+    return "C:/";
+#else
     return h && *h ? h : "/";
+#endif
 }
 
+#ifndef _WIN32 // process_win.cpp has the Windows ones
 void execChild(const std::string &exe, const std::vector<std::string> &argv, bool search)
 {
     std::vector<char *> args;
@@ -504,7 +686,7 @@ void redirect(const Stdio &stdio, int target)
         return;
     ::dup2(fd, target);
     if (fd > STDERR_FILENO)
-        ::close(fd);
+        sys::close(fd);
 }
 
 // What the child does between fork and exec.
@@ -550,11 +732,12 @@ pid_t spawnChild(const ChildOptions &options)
     if (pid == 0)
         runChild(options);
     if (pid > 0 && options.detach) {
-        ::waitpid(pid, nullptr, 0);
+        sys::waitpid(pid, nullptr, 0);
         return 0;
     }
     return pid;
 }
+#endif
 
 bool readAvailable(int fd, std::string &out, std::size_t cap)
 {
@@ -563,7 +746,7 @@ bool readAvailable(int fd, std::string &out, std::size_t cap)
     constexpr std::size_t kPerCall = 1024 * 1024;
     std::size_t total = 0;
     while (total < kPerCall) {
-        const ssize_t n = ::read(fd, buffer, sizeof buffer);
+        const ssize_t n = sys::read(fd, buffer, sizeof buffer);
         if (n > 0) {
             total += static_cast<std::size_t>(n);
             if (out.size() < cap)
@@ -580,12 +763,12 @@ int connectUnix(const std::string &path)
     sockaddr_un address;
     if (!fillUnixAddress(address, path))
         return -1;
-    const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    const int fd = sys::socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0)
         return -1;
     setCloseOnExec(fd);
-    if (::connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof address) != 0) {
-        ::close(fd);
+    if (sys::connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof address) != 0) {
+        sys::close(fd);
         return -1;
     }
     return fd;
@@ -596,14 +779,14 @@ int listenUnix(const std::string &path)
     sockaddr_un address;
     if (!fillUnixAddress(address, path))
         return -1;
-    const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    const int fd = sys::socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0)
         return -1;
     setCloseOnExec(fd);
     ::unlink(path.c_str());
-    if (::bind(fd, reinterpret_cast<sockaddr *>(&address), sizeof address) != 0
-        || ::listen(fd, 16) != 0) {
-        ::close(fd);
+    if (sys::bind(fd, reinterpret_cast<sockaddr *>(&address), sizeof address) != 0
+        || sys::listen(fd, 16) != 0) {
+        sys::close(fd);
         return -1;
     }
     ::chmod(path.c_str(), 0600);
@@ -612,20 +795,26 @@ int listenUnix(const std::string &path)
 
 int listenTcp(const std::string &host, int port)
 {
-    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    const int fd = sys::socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0)
         return -1;
     setCloseOnExec(fd);
     const int one = 1;
-    ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+#ifdef _WIN32
+    // SO_REUSEADDR on Windows lets another process bind the same port and
+    // take connections; exclusive use is what POSIX gives by default.
+    sys::setsockopt(fd, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, &one, sizeof one);
+#else
+    sys::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+#endif
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_port = htons(static_cast<uint16_t>(port));
     if (::inet_pton(AF_INET, host.c_str(), &address.sin_addr) != 1
-        || ::bind(fd, reinterpret_cast<sockaddr *>(&address), sizeof address) != 0
-        || ::listen(fd, 16) != 0) {
+        || sys::bind(fd, reinterpret_cast<sockaddr *>(&address), sizeof address) != 0
+        || sys::listen(fd, 16) != 0) {
         const int saved = errno;
-        ::close(fd);
+        sys::close(fd);
         errno = saved;
         return -1;
     }
@@ -635,17 +824,17 @@ int listenTcp(const std::string &host, int port)
 void keepAlive(int fd)
 {
     const int one = 1;
-    ::setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof one);
+    sys::setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof one);
 }
 
 void setNonBlocking(int fd)
 {
-    ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) | O_NONBLOCK);
+    sys::setNonBlocking(fd);
 }
 
 void setCloseOnExec(int fd)
 {
-    ::fcntl(fd, F_SETFD, ::fcntl(fd, F_GETFD) | FD_CLOEXEC);
+    sys::setCloseOnExec(fd);
 }
 
 bool writeAll(int fd, const std::string &data)
@@ -657,7 +846,7 @@ bool writeAll(int fd, const char *data, std::size_t size)
 {
     std::size_t done = 0;
     while (done < size) {
-        const ssize_t n = ::write(fd, data + done, size - done);
+        const ssize_t n = sys::write(fd, data + done, size - done);
         if (n < 0 && errno == EINTR)
             continue;
         if (n <= 0)
@@ -681,13 +870,13 @@ PlainStream::PlainStream(int fd)
 
 PlainStream::~PlainStream()
 {
-    ::close(fd_);
+    sys::close(fd_);
 }
 
 long PlainStream::read(char *buffer, std::size_t size)
 {
     for (;;) {
-        const ssize_t n = ::read(fd_, buffer, size);
+        const ssize_t n = sys::read(fd_, buffer, size);
         if (n >= 0)
             return n;
         if (errno == EINTR)
@@ -699,7 +888,7 @@ long PlainStream::read(char *buffer, std::size_t size)
 long PlainStream::write(const char *data, std::size_t size)
 {
     for (;;) {
-        const ssize_t n = ::write(fd_, data, size);
+        const ssize_t n = sys::write(fd_, data, size);
         if (n > 0)
             return n;
         if (n < 0 && errno == EINTR)
@@ -751,7 +940,7 @@ Written writeAtomically(const std::string &path, const std::string &data, const 
         ::fchmod(fd, options.mode & ~mask);
     }
     const bool ok = writeAll(fd, data) && (!options.sync || ::fsync(fd) == 0);
-    ::close(fd);
+    sys::close(fd);
     if (!ok) {
         ::unlink(temp.c_str());
         return Written::WriteFailed;
@@ -762,7 +951,7 @@ Written writeAtomically(const std::string &path, const std::string &data, const 
         ::unlink(temp.c_str());
         return Written::Aborted;
     }
-    if (::rename(temp.c_str(), path.c_str()) != 0) {
+    if (sys::rename(temp.c_str(), path.c_str()) != 0) {
         const int saved = errno;
         ::unlink(temp.c_str());
         errno = saved;

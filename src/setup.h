@@ -10,7 +10,7 @@
 
 #include "common.h"
 
-#include <sys/types.h>
+#include "sys.h"
 
 #include <chrono>
 #include <functional>

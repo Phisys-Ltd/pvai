@@ -3,8 +3,7 @@
 
 #include "common.h"
 
-#include <sys/stat.h>
-#include <unistd.h>
+#include "sys.h"
 
 #include <cerrno>
 #include <cstring>

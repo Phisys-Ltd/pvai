@@ -3,10 +3,7 @@
 
 #include "common.h"
 
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <sys/wait.h>
-#include <unistd.h>
+#include "sys.h"
 
 #include <cerrno>
 #include <cstdio>
@@ -125,21 +122,21 @@ int runQuiet(const std::vector<std::string> &argv, bool quiet, int timeoutMs = 0
         // A helper that hangs (no user bus, a stuck manager) is killed.
         int waited = 0;
         for (;;) {
-            const pid_t r = ::waitpid(pid, &status, WNOHANG);
+            const pid_t r = sys::waitpid(pid, &status, WNOHANG);
             if (r == pid)
                 break;
             if (r < 0 && errno != EINTR)
                 return -1;
             if (r == 0 && waited >= timeoutMs) {
-                ::kill(pid, SIGKILL);
-                while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+                sys::kill(pid, SIGKILL);
+                while (sys::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
                 }
                 return -1;
             }
             ::usleep(20 * 1000);
             waited += 20;
         }
-    } else if (::waitpid(pid, &status, 0) < 0) {
+    } else if (sys::waitpid(pid, &status, 0) < 0) {
         return -1;
     }
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
@@ -248,7 +245,7 @@ int installLaunchAgent()
     if (!loaded) {
         const int fd = connectUnix(daemonSocket());
         if (fd >= 0) {
-            ::close(fd);
+            sys::close(fd);
             std::puts("installed; a daemon already runs outside launchd: pvai daemon restart moves it in");
             return 0;
         }
@@ -335,7 +332,7 @@ int installService()
     }
     const int fd = connectUnix(daemonSocket());
     if (fd >= 0) {
-        ::close(fd);
+        sys::close(fd);
         std::puts("enabled; a daemon already runs outside the service: pvai daemon restart moves it in");
         return 0;
     }

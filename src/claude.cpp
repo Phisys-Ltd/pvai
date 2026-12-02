@@ -2,8 +2,7 @@
 #include "backend_util.h"
 #include "screen.h"
 
-#include <sys/stat.h>
-#include <unistd.h>
+#include "sys.h"
 
 #include <algorithm>
 #include <cctype>

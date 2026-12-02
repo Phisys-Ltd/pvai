@@ -2,14 +2,11 @@
 
 #include "session.h" // trim, cut, oneLine
 
-#include <fcntl.h>
-#include <signal.h>
-#include <sys/wait.h>
-#include <unistd.h>
+#include "sys.h"
 
-#ifdef __APPLE__
+#if defined(__APPLE__)
 #include <util.h>
-#else
+#elif !defined(_WIN32)
 #include <pty.h>
 #endif
 
@@ -232,15 +229,15 @@ Setup::~Setup()
 {
     // The daemon is going down: a short, bounded wait, then SIGKILL.
     for (auto &[name, task] : tasks_) {
-        ::kill(-task.pid, SIGTERM);
-        ::close(task.fd);
+        sys::kill(-task.pid, SIGTERM);
+        sys::close(task.fd);
     }
     const auto until = Clock::now() + std::chrono::milliseconds(500);
     for (auto &[name, task] : tasks_) {
-        while (::waitpid(task.pid, nullptr, WNOHANG) == 0) {
+        while (sys::waitpid(task.pid, nullptr, WNOHANG) == 0) {
             if (Clock::now() >= until) {
-                ::kill(-task.pid, SIGKILL);
-                ::waitpid(task.pid, nullptr, 0); // SIGKILL cannot be ignored
+                sys::kill(-task.pid, SIGKILL);
+                sys::waitpid(task.pid, nullptr, 0); // SIGKILL cannot be ignored
                 break;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -318,7 +315,7 @@ std::string Setup::loginCode(const std::string &assistant, const std::string &co
     if (clean.empty())
         return "empty";
     const std::string keys = clean + "\r";
-    if (::write(it->second.fd, keys.data(), keys.size()) < 0)
+    if (sys::write(it->second.fd, keys.data(), keys.size()) < 0)
         return "no-login";
     it->second.state = "waiting";
     event(assistant, it->second, "waiting");
@@ -351,7 +348,7 @@ void Setup::spawn(const std::string &assistant, Task task, const std::vector<std
         options.ptyRows = 40;
         options.ptyCols = task.token ? kTokenCols : 200; // a long link on one line
         options.ptyMaster = &fd;
-    } else if (::pipe(out) == 0) {
+    } else if (sys::pipe(out) == 0) {
         fd = out[0];
         options.ownGroup = true;
         options.in = Stdio::null();
@@ -361,13 +358,13 @@ void Setup::spawn(const std::string &assistant, Task task, const std::vector<std
     const pid_t pid = pty || out[0] >= 0 ? spawnChild(options) : -1;
     if (pid < 0) {
         if (out[0] >= 0) {
-            ::close(out[0]);
-            ::close(out[1]);
+            sys::close(out[0]);
+            sys::close(out[1]);
         }
         return;
     }
     if (!pty)
-        ::close(out[1]);
+        sys::close(out[1]);
     setNonBlocking(fd);
     setCloseOnExec(fd);
     task.pid = pid;
@@ -420,7 +417,7 @@ void Setup::service(int fd)
 void Setup::stopTask(const std::string &assistant, Task &task, const std::string &why)
 {
     (void)assistant;
-    ::kill(-task.pid, SIGTERM);
+    sys::kill(-task.pid, SIGTERM);
     task.ending = true;
     task.forced = why;
     task.killAt = Clock::now() + kKillAfter;
@@ -434,10 +431,10 @@ void Setup::reapEnding(const std::string &assistant)
         return;
     Task &task = it->second;
     int status = 0;
-    const pid_t got = ::waitpid(task.pid, &status, WNOHANG);
+    const pid_t got = sys::waitpid(task.pid, &status, WNOHANG);
     if (got == 0) {
         if (task.killAt && Clock::now() >= *task.killAt && !task.killed) {
-            ::kill(-task.pid, SIGKILL);
+            sys::kill(-task.pid, SIGKILL);
             task.killed = true;
         }
         return;
@@ -540,7 +537,7 @@ void Setup::end(const std::string &assistant, int status, const std::string &why
         return;
     Task task = std::move(it->second);
     tasks_.erase(it);
-    ::close(task.fd);
+    sys::close(task.fd);
     const bool ok = status == 0;
     std::string error;
     if (!ok)

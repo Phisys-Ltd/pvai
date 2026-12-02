@@ -1,0 +1,96 @@
+# Windows port (work in progress, branch `windows-port`)
+
+Goal: a native `pvai.exe` (no Cygwin) for Windows 10 1809+ / 11, built with
+MinGW-w64 (MSYS2 UCRT64, GCC) first and MSVC later. Linux and macOS behaviour
+must not change.
+
+First scope: Claude Code (`pvai run`, hooks, daemon sessions, `pvai attach`)
+and the app connections (local TCP 7470, direct TLS 7471, pairing, mDNS).
+Codex and Kimi come later; on Windows they are compiled but report
+"not supported on this platform" until then.
+
+## Build (Windows)
+
+```
+# MSYS2 UCRT64 packages: gcc gdb cmake ninja openssl nlohmann-json python
+export PATH=/c/msys64/ucrt64/bin:$PATH
+cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Debug
+cmake --build build-win
+```
+
+The tests are off on Windows (`BUILD_TESTING` defaults to OFF there) until
+phase 7. `pvai.exe` still needs the MSYS2 runtime DLLs next to it or on the
+PATH (libssl/libcrypto, libstdc++, libgcc_s, libwinpthread); a static build
+for distribution is part of phase 8.
+
+## Design
+
+**One rule for the event loops: everything a loop polls is a socket.**
+`WSAPoll` only handles sockets, but the loops (daemon.cpp, run.cpp and the
+small ones) poll pipes, PTY masters and the terminal as well. On Windows those
+are bridged into sockets by small threads:
+
+| POSIX fd                     | Windows                                                        |
+|------------------------------|----------------------------------------------------------------|
+| PTY master (`forkpty`)       | ConPTY; output pipe -> bridge thread -> socket; input written to the pipe |
+| child stdout pipe            | anonymous pipe -> bridge thread -> socket                      |
+| terminal stdin (`pvai run`, `attach`) | console in VT input mode -> bridge thread -> socket     |
+| SIGWINCH self-pipe           | the console bridge reports size changes on its own socket      |
+| unix socket                  | AF_UNIX (Windows 10 1803+)                                     |
+| `socketpair`                 | AF_UNIX listen/connect pair                                    |
+
+So the loops keep their shape and Linux/macOS keep their code paths.
+
+**Platform layer** `src/sys.h` (POSIX: inline pass-throughs), `src/sys_win.cpp`,
+`src/process_win.cpp` (CreateProcess, ConPTY), `src/console_win.cpp`:
+- descriptors: `sys::closeFd`, `sys::readFd`, `sys::writeFd`, `sys::poll`
+  (socket vs file on Windows), `setNonBlocking`, `socketPair`
+- processes: `spawnChild` on `CreateProcessW` + Job Objects (groups, kill on
+  close), detach via `CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS`,
+  `waitChild`/`killChild`/`killGroup` instead of `waitpid`/`kill(-pgid)`
+- PTY: `ConPty` (CreatePseudoConsole, ResizePseudoConsole)
+- files: private directory/file (owner-only DACL instead of 0700/0600),
+  atomic replace (`MoveFileExW` with retry on sharing violations), file
+  identity (volume serial + file index instead of dev/ino), `realPath`
+- misc: random (BCryptGenRandom), `selfExe`, `homeDir` (USERPROFILE),
+  `findBinary` (`;`, PATHEXT), time (`localtime_s`, `_mkgmtime`), user/host
+  name, auth log (Event Log or a log file instead of syslog)
+
+## Phases
+
+0. Toolchain (MSYS2), branch, this plan.                                   ✅
+1. Platform layer; `pvai_core` and `pvai.exe` compile on Windows; Linux and
+   macOS still build and pass the tests (checked on the Mac via ssh).      ✅
+2. Daemon on Windows: runtime dir, AF_UNIX listeners, TCP 7470, token,
+   `pvai watch`/`sessions`; `forkJob` as a thread or a re-exec.
+3. `pvai run` on ConPTY + `pvai attach`; screen spotting checked against
+   ConPTY output.
+4. Hooks: `install-hooks`, hook quoting for the shell Claude Code uses on
+   Windows, statusline chain.
+5. Direct TLS (7471), pairing, mDNS (port 5353 sharing with Windows' own
+   responder).
+6. Autostart: a Scheduled Task at logon (`install-service`).
+7. Tests on Windows (fake agents as .cmd/Python instead of `#!/bin/sh`).
+8. Later: Codex, Kimi, setup/installer (PowerShell), MSVC build, packaging.
+
+## Findings
+
+- Phase 1 on macOS (M4, macOS 26.6, Homebrew OpenSSL 3): builds without a
+  warning; ctest gives exactly the same result as the unchanged base commit
+  (036da06): 11 of 14 pass, the same three checks fail in both:
+  `sessions` ("the same arguments plus --add-dir, --continue gives way to
+  --resume"), `upload` ("at the start: old files and empty directories are
+  gone") and `app-socket` ("the test holds the direct port", which collides
+  with the host's own running daemon on 7471). Not caused by the port.
+- Two fixes found on the way that are not Windows-only: OpenSSL 4 returns
+  the certificate's subject name as const (tls.cpp now builds its own
+  X509_NAME), and `100L * 365 * 86400` overflows a 32-bit `long` (Windows),
+  which would have given the TLS certificate a wrong expiry; now
+  `X509_time_adj_ex` with days.
+- `SO_REUSEADDR` on Windows allows another process to bind the same port;
+  the listeners use `SO_EXCLUSIVEADDRUSE` there.
+
+- Claude Code on Windows: `claude.exe` in `%USERPROFILE%\.local\bin`; project
+  directories under `~/.claude/projects` are mangled the same way
+  (`C:\Users\x` -> `C--Users-x`), so `projectDir` needs no change.
+- MSYS2 ships OpenSSL 4.1; pvai builds against it unchanged so far.

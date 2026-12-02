@@ -8,8 +8,7 @@
 #include <filesystem>
 #include <fstream>
 
-#include <poll.h>
-#include <sys/stat.h>
+#include "sys.h"
 
 namespace pvai {
 

@@ -5,7 +5,7 @@
 // policy: names, interfaces, the announce/goodbye schedule.
 #pragma once
 
-#include <netinet/in.h>
+#include "sys.h"
 
 #include <array>
 #include <chrono>

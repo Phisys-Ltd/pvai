@@ -51,6 +51,9 @@ add_library(pvai_core STATIC
     src/transcript.cpp
     src/text.cpp
     src/files.cpp
+    src/sys_win.cpp
+    src/process_win.cpp
+    src/console_win.cpp
     third_party/qrcodegen/qrcodegen.cpp
 )
 target_include_directories(pvai_core PUBLIC src PRIVATE third_party/qrcodegen)
@@ -59,15 +62,31 @@ target_link_libraries(pvai_core PUBLIC nlohmann_json::nlohmann_json OpenSSL::SSL
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(pvai_core PUBLIC util)
 endif()
+if(WIN32)
+    # Windows 10 1809 or later: ConPTY and AF_UNIX sockets. Paths, the
+    # environment and console text are UTF-8 inside pvai (sys.h).
+    target_compile_definitions(pvai_core PUBLIC _WIN32_WINNT=0x0A00 WINVER=0x0A00 UNICODE _UNICODE
+                                                WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_link_libraries(pvai_core PUBLIC ws2_32 iphlpapi bcrypt advapi32 userenv shell32 ole32)
+endif()
 
 add_executable(pvai src/main.cpp)
 target_include_directories(pvai PRIVATE third_party/qrcodegen)
 target_compile_options(pvai PRIVATE -Wall -Wextra)
 target_link_libraries(pvai PRIVATE pvai_core)
+if(WIN32)
+    # The manifest makes the narrow APIs UTF-8 (src/windows/pvai.manifest).
+    enable_language(RC)
+    target_sources(pvai PRIVATE src/windows/pvai.rc)
+endif()
 
 install(TARGETS pvai RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 # Tests: direct access against a real daemon (ctest). Off in the package.
+# On Windows off by default until the tests are ported (docs/WINDOWS-PORT.md).
+if(WIN32)
+    option(BUILD_TESTING "Build the tests" OFF)
+endif()
 include(CTest)
 if(BUILD_TESTING)
     function(pvai_test name source)

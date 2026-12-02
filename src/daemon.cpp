@@ -23,26 +23,20 @@
 #include "share.h"
 #include "tls.h"
 
-#include <arpa/inet.h>
+#include "sys.h"
+#ifndef _WIN32
 #include <ifaddrs.h>
 #include <net/if.h>
-#include <netdb.h>
+#endif
 
-#include <fcntl.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <signal.h>
 #include <dirent.h>
 #ifdef __linux__
 #include <sys/prctl.h>
 #endif
+#ifndef _WIN32
 #include <sys/file.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
-#include <sys/un.h>
-#include <sys/wait.h>
 #include <syslog.h>
-#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -94,7 +88,7 @@ struct DownloadState {
     ~DownloadState()
     {
         if (fd >= 0)
-            ::close(fd);
+            sys::close(fd);
     }
 };
 
@@ -731,7 +725,7 @@ public:
                     const std::vector<std::pair<std::string, std::string>> &env) override
     {
         int out[2];
-        if (argv.empty() || ::pipe(out) != 0) {
+        if (argv.empty() || sys::pipe(out) != 0) {
             done(127, "cannot start");
             return;
         }
@@ -744,9 +738,9 @@ public:
         options.out = Stdio::descriptor(out[1]);
         options.err = Stdio::sameAsOut();
         const pid_t pid = spawnChild(options);
-        ::close(out[1]);
+        sys::close(out[1]);
         if (pid < 0) {
-            ::close(out[0]);
+            sys::close(out[0]);
             done(127, "cannot start");
             return;
         }
@@ -764,15 +758,45 @@ public:
                  std::function<void(int status, const std::string &output)> done)
     {
         int out[2];
-        if (::pipe(out) != 0) {
+        if (sys::pipe(out) != 0) {
             done(127, "cannot start");
             return;
         }
+#ifdef _WIN32
+        // No fork: a thread of the daemon (sys::startThread). It shares the
+        // daemon's descriptors, but closes only its own write end; a timeout
+        // abandons it (the result is dropped) instead of killing it.
+        const int writeEnd = out[1];
+        const pid_t pid = sys::startThread([work = std::move(work), writeEnd]() {
+            std::string result;
+            int code = 0;
+            try {
+                result = work();
+            } catch (...) {
+                code = 1;
+            }
+            if (code == 0) {
+                if (result.size() > kMaxJobOutput)
+                    result.resize(kMaxJobOutput);
+                writeAll(writeEnd, result);
+            }
+            sys::close(writeEnd);
+            return code;
+        });
+        if (pid < 0) {
+            sys::close(out[0]);
+            sys::close(out[1]);
+            done(127, "cannot start");
+            return;
+        }
+        setNonBlocking(out[0]);
+        jobs_.push_back({pid, out[0], {}, Clock::now() + timeout, std::move(done)});
+#else
         std::fflush(nullptr);
         const pid_t pid = ::fork();
         if (pid < 0) {
-            ::close(out[0]);
-            ::close(out[1]);
+            sys::close(out[0]);
+            sys::close(out[1]);
             done(127, "cannot start");
             return;
         }
@@ -791,7 +815,7 @@ public:
             }
             for (const int fd : open)
                 if (fd > 2 && fd != out[1])
-                    ::close(fd);
+                    sys::close(fd);
             std::string result;
             try {
                 result = work();
@@ -804,10 +828,11 @@ public:
             ::_exit(0);
         }
         ::setpgid(pid, pid);
-        ::close(out[1]);
+        sys::close(out[1]);
         setNonBlocking(out[0]);
         setCloseOnExec(out[0]);
         jobs_.push_back({pid, out[0], {}, Clock::now() + timeout, std::move(done)});
+#endif
     }
 
     void log(const std::string &text) override { logLine(text); }
@@ -883,14 +908,14 @@ private:
     // over TCP, not the app socket.
     void accept(int listenFd, bool tcp, bool inet = false)
     {
-        const int fd = ::accept(listenFd, nullptr, nullptr);
+        const int fd = sys::accept(listenFd, nullptr, nullptr);
         if (fd < 0) {
             pauseOnFdLimit(listenFd);
             return;
         }
         // Local (unix socket) peers are the owner's own programs; the network and the app are capped.
         if (tcp && peers_.size() >= kMaxPeers) {
-            ::close(fd);
+            sys::close(fd);
             return;
         }
         auto peer = std::make_unique<Peer>();
@@ -1049,7 +1074,7 @@ private:
         for (;;) {
             while (down.remaining > 0 && peer->conn->pending() < kChunk) {
                 char buffer[kChunk];
-                const ssize_t n = ::read(down.fd, buffer, static_cast<std::size_t>(std::min<unsigned long long>(sizeof buffer, down.remaining)));
+                const ssize_t n = sys::read(down.fd, buffer, static_cast<std::size_t>(std::min<unsigned long long>(sizeof buffer, down.remaining)));
                 if (n < 0 && errno == EINTR)
                     continue;
                 if (n <= 0) {
@@ -1199,7 +1224,7 @@ private:
             bool failed = false;
             char chunk[65536];
             for (std::size_t slice = 0; down.toHash > 0 && slice < kHashSlice && !failed;) {
-                const ssize_t n = ::read(down.fd, chunk, static_cast<std::size_t>(std::min<unsigned long long>(sizeof chunk, down.toHash)));
+                const ssize_t n = sys::read(down.fd, chunk, static_cast<std::size_t>(std::min<unsigned long long>(sizeof chunk, down.toHash)));
                 if (n < 0 && errno == EINTR)
                     continue;
                 if (n <= 0) {
@@ -1514,7 +1539,7 @@ private:
                     job.ended = true;
                     job.deadline = now + kJobKillAfter;
                 } else if (now >= job.deadline) {
-                    ::kill(-job.pid, SIGKILL);
+                    sys::kill(-job.pid, SIGKILL);
                     job.ended = job.timedOut = job.killed = true;
                     job.deadline = now + kJobKillAfter;
                 } else {
@@ -1522,16 +1547,16 @@ private:
                 }
             }
             int status = 0;
-            const pid_t got = ::waitpid(job.pid, &status, WNOHANG);
+            const pid_t got = sys::waitpid(job.pid, &status, WNOHANG);
             if (got == 0) {
                 if (now >= job.deadline && !job.killed) {
-                    ::kill(-job.pid, SIGKILL);
+                    sys::kill(-job.pid, SIGKILL);
                     job.killed = true;
                 }
                 continue; // looked at again in 20 ms
             }
             status = job.timedOut || got < 0 || !WIFEXITED(status) ? -1 : WEXITSTATUS(status);
-            ::close(job.fd);
+            sys::close(job.fd);
             job.fd = -1;
             finished.push_back({std::move(job.done), {status, std::move(job.output)}});
         }
@@ -2784,7 +2809,7 @@ private:
         }
         listenError_.clear();
         if (direct_.fd >= 0) {
-            ::close(direct_.fd);
+            sys::close(direct_.fd);
             direct_.fd = -1;
             mdns_.stop();
             logLine("direct access off" + (listenSpec_.empty() ? "" : " (was " + listenSpec_ + ")"));
@@ -2903,23 +2928,23 @@ private:
         addrinfo *found = nullptr;
         if (::getaddrinfo(address.c_str(), std::to_string(port).c_str(), &hints, &found) != 0 || !found)
             return -1;
-        const int fd = ::socket(found->ai_family, SOCK_STREAM, 0);
+        const int fd = sys::socket(found->ai_family, SOCK_STREAM, 0);
         if (fd >= 0) {
             setCloseOnExec(fd);
             const int one = 1;
-            ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+            sys::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
             // At boot the address may not be up yet; bind to it anyway.
 #ifdef IP_FREEBIND
             if (found->ai_family == AF_INET)
-                ::setsockopt(fd, IPPROTO_IP, IP_FREEBIND, &one, sizeof one);
+                sys::setsockopt(fd, IPPROTO_IP, IP_FREEBIND, &one, sizeof one);
 #endif
 #ifdef IPV6_FREEBIND
             if (found->ai_family == AF_INET6)
-                ::setsockopt(fd, IPPROTO_IPV6, IPV6_FREEBIND, &one, sizeof one);
+                sys::setsockopt(fd, IPPROTO_IPV6, IPV6_FREEBIND, &one, sizeof one);
 #endif
-            if (::bind(fd, found->ai_addr, found->ai_addrlen) != 0 || ::listen(fd, 16) != 0) {
+            if (sys::bind(fd, found->ai_addr, found->ai_addrlen) != 0 || sys::listen(fd, 16) != 0) {
                 const int saved = errno;
-                ::close(fd);
+                sys::close(fd);
                 ::freeaddrinfo(found);
                 errno = saved;
                 return -1;
@@ -2960,7 +2985,7 @@ private:
     {
         sockaddr_storage from{};
         socklen_t length = sizeof from;
-        const int fd = ::accept(direct_.fd, reinterpret_cast<sockaddr *>(&from), &length);
+        const int fd = sys::accept(direct_.fd, reinterpret_cast<sockaddr *>(&from), &length);
         if (fd < 0) {
             pauseOnFdLimit(direct_.fd);
             return;
@@ -2970,7 +2995,7 @@ private:
         const auto fromThere = std::count_if(handshakes_.begin(), handshakes_.end(), [&](const Handshake &h) { return h.address == address; });
         if (lockout_.blocked(address, now) || !tls_ || handshakes_.size() >= kMaxHandshakes
             || static_cast<std::size_t>(fromThere) >= kMaxHandshakesPerAddress || peers_.size() >= kMaxPeers) {
-            ::close(fd);
+            sys::close(fd);
             return;
         }
         keepAlive(fd);
@@ -2984,10 +3009,14 @@ private:
     void directFailure(const std::string &address, const std::string &reason, const std::string &detail = {})
     {
         logLine(address + ": rejected: " + reason + (detail.empty() ? "" : " (" + detail + ")"));
+#ifndef _WIN32 // no system log for fail2ban on Windows: the daemon's log has the line
         ::syslog(LOG_NOTICE, "rejected %s: %s", address.c_str(), reason.c_str());
+#endif
         if (lockout_.fail(address, Clock::now())) {
             logLine(address + ": blocked after repeated failures");
+#ifndef _WIN32
             ::syslog(LOG_NOTICE, "blocked %s: repeated failures", address.c_str());
+#endif
         }
     }
 
@@ -3353,8 +3382,10 @@ private:
         struct stat st;
         if (::stat(devicesFile_.c_str(), &st) != 0)
             return {};
-#ifdef __APPLE__
+#if defined(__APPLE__)
         const long long nanos = st.st_mtimespec.tv_nsec;
+#elif defined(_WIN32)
+        const long long nanos = 0; // seconds only; the size and the content check carry the rest
 #else
         const long long nanos = st.st_mtim.tv_nsec;
 #endif
@@ -4031,11 +4062,13 @@ private:
 
 int runDaemon(int port)
 {
+#ifndef _WIN32
     ::openlog("pvai", LOG_PID, LOG_AUTH);
+#endif
     // One daemon per user and host: whoever holds the lock owns the socket.
     const std::string lockPath = runtimeDir() + "/daemon.lock";
     const int lock = ::open(lockPath.c_str(), O_RDWR | O_CREAT, 0600);
-    if (lock < 0 || ::flock(lock, LOCK_EX | LOCK_NB) != 0) {
+    if (lock < 0 || !sys::tryLock(lock)) {
         std::fprintf(stderr, "pvai daemon: already running\n");
         return 1;
     }
