@@ -1194,7 +1194,7 @@ esac
           "PermissionRequest asks the owner: " + asked.dump());
     hook("wterm", {{"hook_event_name", "Notification"}, {"notification_type", "permission_prompt"}, {"message", "Claude needs your permission"}});
     check(!waitSession(a, "wterm", [](const json &s) {
-              return s.value("dialog", "") == "permission"
+              return s.value("dialog", json()) == "permission"
                   && s.value("dialogInfo", json()) == json({{"tool", "Bash"}, {"text", "git push"}, {"description", "Push the branch"},
                                                              {"message", "Claude needs your permission"}});
           }).empty(), "the Notification after it adds its words to dialogInfo");
@@ -1815,7 +1815,7 @@ esac
         LineClient tw;
         tw.send({{"type", "register"}, {"version", kVersion}, {"id", "wtrust"}, {"cwd", project}, {"label", "trust"}, {"restart", true}, {"verify", true}});
         tw.send({{"type", "dialog"}, {"kind", "trust"}});
-        check(!waitSession(a, "wtrust", [](const json &s) { return s.value("dialog", "") == "trust"; }).empty(), "trust: the dialog is shown");
+        check(!waitSession(a, "wtrust", [](const json &s) { return s.value("dialog", json()) == "trust"; }).empty(), "trust: the dialog is shown");
         hook("wtrust", {{"hook_event_name", "SessionStart"}, {"session_id", "t-1"}, {"source", "startup"}});
         check(!waitSession(a, "wtrust", [](const json &s) { return s.value("state", "") == "idle" && s.value("dialog", json()).is_null(); }).empty(),
               "trust: answered in the terminal, the next SessionStart makes it idle");
@@ -1835,7 +1835,7 @@ esac
             LineClient w;
             w.send({{"type", "register"}, {"version", kVersion}, {"id", c.id}, {"cwd", project}, {"label", "add"}, {"restart", true}, {"verify", true}});
             w.send({{"type", "dialog"}, {"kind", "trust"}});
-            check(!waitSession(a, c.id, [](const json &s) { return s.value("dialog", "") == "trust"; }).empty(), std::string(c.id) + ": trust shown");
+            check(!waitSession(a, c.id, [](const json &s) { return s.value("dialog", json()) == "trust"; }).empty(), std::string(c.id) + ": trust shown");
             a.send({{"type", "answer"}, {"ref", 90}, {"session", c.id}, {"choice", "allow"}});
             check(w.next("keys").value("data", "") == "\x1b[B\r", std::string(c.id) + ": the trust answer's keys");
             check(!waitSession(a, c.id, [](const json &s) { return s.value("state", "") == "starting"; }).empty(), std::string(c.id) + ": starting after trust");
@@ -1860,7 +1860,7 @@ esac
         LineClient w;
         w.send({{"type", "register"}, {"version", kVersion}, {"id", "wadd3"}, {"cwd", project}, {"label", "add"}, {"detached", true}, {"restart", true}, {"verify", true}});
         w.send({{"type", "dialog"}, {"kind", "trust"}});
-        waitSession(a, "wadd3", [](const json &s) { return s.value("dialog", "") == "trust"; });
+        waitSession(a, "wadd3", [](const json &s) { return s.value("dialog", json()) == "trust"; });
         a.send({{"type", "answer"}, {"ref", 93}, {"session", "wadd3"}, {"choice", "allow"}});
         w.next("keys"); // the trust answer
         waitSession(a, "wadd3", [](const json &s) { return s.value("state", "") == "starting"; });

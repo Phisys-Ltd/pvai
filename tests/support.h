@@ -86,6 +86,7 @@ inline int &failures()
 inline void check(bool ok, const std::string &what)
 {
     std::printf("%s %s\n", ok ? "ok  " : "FAIL", what.c_str());
+    std::fflush(stdout); // an abort must not hide the last checks
     if (!ok)
         ++failures();
 }
