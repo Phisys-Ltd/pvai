@@ -612,6 +612,21 @@ std::string surveyAbove(const Screen &screen, int top)
 // The mark of the prompt box and of a focused select row: ❯.
 const std::string kPromptMark = "\xE2\x9D\xAF";
 
+// The length of the prompt box's mark at `at` in `row`, 0 for none: ❯, and
+// on Windows also ">" with a space or a no-break space after it (or at the
+// end of the row), which Claude Code draws there instead of ❯.
+std::size_t promptMarkAt(const std::string &row, std::size_t at)
+{
+    if (row.compare(at, kPromptMark.size(), kPromptMark) == 0)
+        return kPromptMark.size();
+#ifdef _WIN32
+    if (at < row.size() && row[at] == '>'
+        && (at + 1 == row.size() || row[at + 1] == ' ' || row.compare(at + 1, 2, "\xC2\xA0") == 0))
+        return 1;
+#endif
+    return 0;
+}
+
 // Claude Code draws a no-break space after the mark: `text` with each as a space.
 std::string spaceNbsp(std::string text)
 {
@@ -965,7 +980,7 @@ bool promptBox(const Screen &screen, std::string &text, bool *shell, int *topRul
         // "!" and a space; Claude Code draws a no-break space there.
         const bool bang = from != std::string::npos
             && (first.compare(from, 2, "! ") == 0 || first.compare(from, 3, "!\xC2\xA0") == 0);
-        if (from == std::string::npos || (!bang && first.compare(from, kPromptMark.size(), kPromptMark) != 0)) {
+        if (from == std::string::npos || (!bang && promptMarkAt(first, from) == 0)) {
             below = r;
             continue;
         }
@@ -1001,9 +1016,10 @@ int promptLinesShown(const Screen &screen, const std::string &text)
         const std::string row = spaceNbsp(screen.row(r));
         // A sent prompt starts at the left edge; an indented mark is the
         // highlighted row of the slash command menu over the box.
-        if (row.compare(0, kPromptMark.size(), kPromptMark) != 0)
+        const std::size_t mark = promptMarkAt(row, 0);
+        if (mark == 0)
             continue;
-        const auto start = row.find_first_not_of(' ', kPromptMark.size());
+        const auto start = row.find_first_not_of(' ', mark);
         if (start != std::string::npos && row.compare(start, first.size(), first) == 0)
             ++count;
     }
@@ -1047,8 +1063,8 @@ bool promptStands(const Screen &screen, const std::string &text)
     if (!promptBox(screen, box))
         return false;
     std::string shown = flat(box);
-    if (shown.compare(0, kPromptMark.size(), kPromptMark) == 0)
-        shown = trim(shown.substr(kPromptMark.size()), " ");
+    if (const std::size_t mark = promptMarkAt(shown, 0); mark > 0)
+        shown = trim(shown.substr(mark), " ");
     const std::string want = flat(text);
     if (want.empty())
         return false;
