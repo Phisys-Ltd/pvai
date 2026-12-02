@@ -1,3 +1,15 @@
+pvai (0.9.6-1) trixie; urgency=medium
+
+  * Provider retries are visible: sessions carry retry (attempt, of, at, status, text, each when known) while Codex or Claude Code waits to retry a throttled or broken request; it clears when answers flow again or the turn ends. Codex's willRetry errors were dropped silently.
+  * The inbox add-dir start dialog is recognised by its structure (heading, the inbox path, a Yes option) instead of its wording, case-insensitive; Claude Code 2.1.334 changed the wording and the dialog went to the owner. The repository variant still goes to the owner.
+  * Start screens: the ASCII pointer ">" counts like "❯" (Claude Code on Windows); while no prompt box has been seen, the screen is checked again every 2 s and soon after an answer, so an answered start dialog no longer leaves the session waiting.
+  * Pairing by comparison code: while pvai pair waits in a terminal, the host announces pair=1; the app sends pair-request, both sides show a 6-digit code from the TLS exporter, and the device is paired only after the terminal and the app confirm. Local network only.
+  * pvai pair and pvai share take --port, so a host behind a reverse tunnel or port forward pairs with its public port.
+  * Skill: after a non-blocking question, end the turn instead of waiting for the answer.
+  * Tests: a dialog that may be null is compared safely, and every check is flushed at once.
+
+ -- Marius Schumacher <marius.schumacher@phisys.com>  Wed, 02 Dec 2026 16:50:38 +0100
+
 pvai (0.9.5-1) trixie; urgency=medium
 
   * Codex questions reach the app like Claude's: blocking request_user_input questions carry dialogInfo.questions with options, answered with option:<n> or, when the question allows its own text (isOther) or has no options, with text:; allow picks the first option for every unanswered question.
