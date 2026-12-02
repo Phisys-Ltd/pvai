@@ -108,9 +108,17 @@ int main(int argc, char **argv)
     writeFile(realHome + "/.config/pvai/devices.json", "[]");
     writeFile(realHome + "/homefile.txt", "in the home directory");
     writeFile(proj + "/big.bin", std::string(50 * 1024 * 1024 + 1, 'b'));
-    check(::symlink((outside + "/secret.txt").c_str(), (proj + "/escape.txt").c_str()) == 0, "symlink made");
-    check(::symlink((realHome + "/.ssh/id_test").c_str(), (proj + "/ssh-link").c_str()) == 0, "symlink to a protected file");
-    check(::symlink(proj.c_str(), (realHome + "/projlink").c_str()) == 0, "symlink to the cwd");
+    const bool links = makeSymlink(outside + "/secret.txt", proj + "/escape.txt");
+#ifdef _WIN32
+    if (!links)
+        linksSkipped("the symlink checks");
+#else
+    check(links, "symlink made");
+#endif
+    if (links) {
+        check(makeSymlink(realHome + "/.ssh/id_test", proj + "/ssh-link"), "symlink to a protected file");
+        check(makeSymlink(proj, realHome + "/projlink"), "symlink to the cwd");
+    }
     ::mkdir((proj + "/dir").c_str(), 0755);
     // A transcript in which the session printed two paths outside its cwd.
     writeFile(realHome + "/t.jsonl",
@@ -143,8 +151,10 @@ int main(int argc, char **argv)
     check(got == body && sha256(got) == h.value("sha256", ""), "bytes and sha256 match");
     h = fetch(req("wf", proj + "/empty.txt"), &got);
     check(h.value("size", 1ull) == 0 && got.empty(), "an empty file: " + h.dump());
-    h = fetch(req("wf", realHome + "/projlink/src/manifest.ts"), &got);
-    check(h.value("path", "") == proj + "/src/manifest.ts" && got == body, "path is the realpath: " + h.dump());
+    if (links) {
+        h = fetch(req("wf", realHome + "/projlink/src/manifest.ts"), &got);
+        check(h.value("path", "") == proj + "/src/manifest.ts" && got == body, "path is the realpath: " + h.dump());
+    }
 
     // ---- Rejections, in order.
     check(reason(fetch(req("nosuch", proj + "/src/manifest.ts"))) == "unknown-session", "unknown-session");
@@ -161,13 +171,15 @@ int main(int argc, char **argv)
 
     // ---- not-allowed.
     check(reason(fetch(req("wf", outside + "/other.txt"))) == "not-allowed", "outside the cwd, not mentioned");
-    check(reason(fetch(req("wf", proj + "/escape.txt"))) == "not-allowed", "a symlink out of the cwd");
+    if (links)
+        check(reason(fetch(req("wf", proj + "/escape.txt"))) == "not-allowed", "a symlink out of the cwd");
     check(reason(fetch(req("wf", realHome + "/.claude/.credentials.json"))) == "not-allowed", "credentials");
     check(reason(fetch(req("wf", realHome + "/.codex/auth.json"))) == "not-allowed", "codex auth");
     check(reason(fetch(req("wf", realHome + "/.ssh/id_test"))) == "not-allowed", "~/.ssh");
     check(reason(fetch(req("wf", realHome + "/.config/phi-secrets/api.env"))) == "not-allowed", "phi-secrets");
     check(reason(fetch(req("wf", realHome + "/.config/pvai/devices.json"))) == "not-allowed", "pvai config");
-    check(reason(fetch(req("wf", proj + "/ssh-link"))) == "not-allowed", "a symlink to a protected file inside the cwd");
+    if (links)
+        check(reason(fetch(req("wf", proj + "/ssh-link"))) == "not-allowed", "a symlink to a protected file inside the cwd");
     // A working directory of / or the home directory grants nothing.
     check(reason(fetch(req("wroot", proj + "/empty.txt"))) == "not-allowed", "cwd / grants nothing");
     check(reason(fetch(req("whome", realHome + "/homefile.txt"))) == "not-allowed", "cwd = home grants nothing");
@@ -187,7 +199,7 @@ int main(int argc, char **argv)
     // ---- Conn takes lines by an offset: many in one batch, a partial one kept, raw bytes after.
     {
         int pair[2];
-        check(::socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0, "socketpair");
+        check(sys::socketPair(pair) == 0, "socketpair");
         Conn conn(pair[0]);
         std::string batch;
         for (int i = 0; i < 20000; ++i)
@@ -197,7 +209,7 @@ int main(int argc, char **argv)
         std::vector<json> messages;
         const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (messages.size() < 20001 && std::chrono::steady_clock::now() < until) {
-            pollfd p{pair[0], POLLIN, 0};
+            pvai::pollfd p{pair[0], POLLIN, 0};
             ::poll(&p, 1, 100);
             conn.readMessages(messages);
         }
@@ -205,7 +217,7 @@ int main(int argc, char **argv)
         check(messages.size() == 20001 && messages[19999].value("n", -9) == 19999 && messages[20000].value("n", 0) == -1,
               "20001 lines in order: " + std::to_string(messages.size()));
         check(conn.takeBuffered() == "rest", "the partial line stays buffered");
-        ::close(pair[1]);
+        sys::close(pair[1]);
     }
 
     // ---- At most four transfers at once for one device (here: the local side).

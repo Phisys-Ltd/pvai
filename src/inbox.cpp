@@ -129,7 +129,7 @@ unsigned long long dirUsage(const std::string &dir, const std::string &except)
     std::error_code ec;
     for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
         std::error_code e2;
-        if (it->path().string() == except || !it->is_regular_file(e2))
+        if (it->path().generic_string() == except || !it->is_regular_file(e2))
             continue;
         total += it->file_size(e2);
     }

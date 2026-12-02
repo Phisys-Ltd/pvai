@@ -522,7 +522,7 @@ int runPropose(const std::string &to, std::string text, bool fromStdin, const st
                 std::fprintf(stderr, "pvai: not proposed: cannot resolve %s\n", file.c_str());
                 return 1;
             }
-            list.push_back(absolute.lexically_normal().string());
+            list.push_back(absolute.lexically_normal().generic_string());
         }
         propose["files"] = list;
     }

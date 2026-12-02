@@ -199,6 +199,10 @@ int poll(pvai::pollfd *fds, nfds_t count, int timeoutMs);
 #include <cstddef>
 #include <cstdio>
 
+namespace pvai {
+using ::pollfd; // (Windows has a pollfd of its own: pvai::pollfd works on both)
+}
+
 #endif
 
 #include <cstdint>
@@ -242,6 +246,10 @@ SOCKET toSocket(int fd);       // INVALID_SOCKET for a non-socket
 // A file's identity, to tell a replaced file from the same one: the
 // volume's serial and the NTFS file index (st_ino is always 0 there).
 bool fileIdentity(const std::string &path, std::uint64_t &device, std::uint64_t &file);
+// open(path, O_RDONLY | O_CLOEXEC [| O_NOFOLLOW]), with FILE_SHARE_DELETE: the
+// file and its directory can still be renamed and deleted while it is open,
+// as on POSIX (a download streams on after its proposal was dismissed).
+int openRead(const std::string &path, bool noFollow = false);
 // What OpenSSL's SSL_set_fd wants for a socket descriptor: on Windows the
 // SOCKET itself (OpenSSL calls recv/send on it), as OpenSSL casts it.
 inline int sslFd(int fd) { return static_cast<int>(toSocket(fd)); }
@@ -346,6 +354,10 @@ inline bool tryLock(int fd) { return ::flock(fd, LOCK_EX | LOCK_NB) == 0; }
 inline pid_t waitpid(pid_t pid, int *status, int options) { return ::waitpid(pid, status, options); }
 inline int kill(pid_t pid, int sig) { return ::kill(pid, sig); }
 inline int sslFd(int fd) { return fd; }
+inline int openRead(const std::string &path, bool noFollow = false)
+{
+    return ::open(path.c_str(), O_RDONLY | O_CLOEXEC | (noFollow ? O_NOFOLLOW : 0));
+}
 inline bool fileIdentity(const std::string &path, std::uint64_t &device, std::uint64_t &file)
 {
     struct stat st;

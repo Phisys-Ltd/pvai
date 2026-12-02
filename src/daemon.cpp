@@ -1129,7 +1129,7 @@ private:
         if (file == proposal->files.end())
             return fail("unknown-file");
         struct stat st;
-        down.fd = ::open(file->path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+        down.fd = sys::openRead(file->path, true);
         if (down.fd < 0 || ::fstat(down.fd, &st) != 0 || !S_ISREG(st.st_mode) || static_cast<unsigned long long>(st.st_size) != file->size)
             return fail("read-failed");
         down.remaining = file->size;
@@ -1200,7 +1200,7 @@ private:
             return fail("too-large");
         // The file is opened now and hashed in slices by hashTick(); the header
         // follows with the digest, then the bytes stream from the same descriptor.
-        down.fd = ::open(real.c_str(), O_RDONLY | O_CLOEXEC);
+        down.fd = sys::openRead(real);
         if (down.fd < 0 || ::fstat(down.fd, &down.before) != 0 || !S_ISREG(down.before.st_mode)
             || static_cast<unsigned long long>(down.before.st_size) > kMaxUploadFile)
             return fail("read-failed");
@@ -1329,9 +1329,18 @@ private:
     {
         if (dir.empty())
             return;
-        const std::string trash = fs::path(dir).parent_path().string() + "/.trash-" + randomHex(4);
+        const std::string trash = fs::path(dir).parent_path().generic_string() + "/.trash-" + randomHex(4);
         std::error_code ec;
         fs::rename(dir, trash, ec);
+#ifdef _WIN32
+        // Windows refuses to move a directory while a file in it is open (a
+        // download streaming on). Deleting works: the file is opened with
+        // FILE_SHARE_DELETE (sys::openRead) and leaves the directory at once.
+        if (ec && fs::exists(dir)) {
+            fs::remove_all(dir, ec);
+            return;
+        }
+#endif
         if (ec)
             return; // not there
         doomed_.push_back(trash);
@@ -2932,7 +2941,13 @@ private:
         if (fd >= 0) {
             setCloseOnExec(fd);
             const int one = 1;
+#ifdef _WIN32
+            // SO_REUSEADDR on Windows lets another process bind the same port
+            // and take the app's connections: exclusive use, as on POSIX.
+            sys::setsockopt(fd, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, &one, sizeof one);
+#else
             sys::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+#endif
             // At boot the address may not be up yet; bind to it anyway.
 #ifdef IP_FREEBIND
             if (found->ai_family == AF_INET)

@@ -5,9 +5,11 @@
 // usage: pvai-appsocket-test /path/to/pvai
 #include "support.h"
 
+#ifndef _WIN32 // (sys.h has them on Windows)
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/stat.h>
+#endif
 
 #include <fstream>
 
@@ -20,12 +22,6 @@ namespace {
 json helloWith(const std::string &token)
 {
     return {{"type", "hello"}, {"client", "test-app"}, {"version", "0"}, {"token", token}};
-}
-
-mode_t modeOf(const std::string &path)
-{
-    struct stat st{};
-    return ::stat(path.c_str(), &st) == 0 ? (st.st_mode & 0777) : 0;
 }
 
 } // namespace
@@ -46,20 +42,25 @@ int main(int argc, char **argv)
     const int port = freePortPair();
     const int blocker = cloexecSocket(AF_INET); // not inherited by the daemon and its helpers
     const int one = 1;
-    ::setsockopt(blocker, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    sys::setsockopt(blocker, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
     sockaddr_in in{};
     in.sin_family = AF_INET;
     in.sin_port = htons(static_cast<uint16_t>(port));
     ::inet_pton(AF_INET, "127.0.0.1", &in.sin_addr);
-    check(::bind(blocker, reinterpret_cast<sockaddr *>(&in), sizeof in) == 0 && ::listen(blocker, 4) == 0, "the test holds the TCP port");
+    check(sys::bind(blocker, reinterpret_cast<sockaddr *>(&in), sizeof in) == 0 && sys::listen(blocker, 4) == 0, "the test holds the TCP port");
 
     DaemonProcess daemon;
     daemon.start(pvai, port, 500, false, {{"PVAI_CODEX", ""}});
     const std::string app = runtimeDir() + "/app.sock";
     check(app == appSocket(), "appSocket() is runtimeDir()/app.sock");
+#ifdef _WIN32
+    // (an AF_UNIX socket is a reparse point there, no S_IFSOCK; the hello below shows it serves)
+    check(fs::exists(app), "the daemon serves app.sock although the TCP port is taken");
+#else
     check(fs::is_socket(app), "the daemon serves app.sock although the TCP port is taken");
-    check(modeOf(runtimeDir()) == 0700, "the runtime directory is 0700");
-    check(modeOf(app) == 0600, "app.sock is 0600");
+#endif
+    check(privateMode(runtimeDir(), 0700), "the runtime directory is 0700");
+    check(privateMode(app, 0600), "app.sock is 0600");
 
     const std::string token = pvai::token();
     {
@@ -121,7 +122,7 @@ int main(int argc, char **argv)
     std::ifstream log(runtimeDir() + "/daemon.log");
     (void)log;
     daemon.stop();
-    ::close(blocker);
+    sys::close(blocker);
 
     // With the port free: both.
     DaemonProcess second;
@@ -138,14 +139,14 @@ int main(int argc, char **argv)
     // Direct access on a port in use.
     const int busy = cloexecSocket(AF_INET);
     in.sin_port = htons(static_cast<uint16_t>(port + 1));
-    ::setsockopt(busy, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-    check(::bind(busy, reinterpret_cast<sockaddr *>(&in), sizeof in) == 0 && ::listen(busy, 4) == 0, "the test holds the direct port");
+    sys::setsockopt(busy, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    check(sys::bind(busy, reinterpret_cast<sockaddr *>(&in), sizeof in) == 0 && sys::listen(busy, 4) == 0, "the test holds the direct port");
     DaemonProcess third;
     third.start(pvai, port, 500, false, {{"PVAI_CODEX", ""}});
     const RunResult listen = runPvai(pvai, "listen 127.0.0.1:" + std::to_string(port + 1));
     check(listen.status == 1 && listen.out.find("is in use (another user's daemon?); choose another port with pvai listen 127.0.0.1:PORT") != std::string::npos,
           "pvai listen reports the port in use: " + listen.out);
     third.stop();
-    ::close(busy);
+    sys::close(busy);
     return finish();
 }

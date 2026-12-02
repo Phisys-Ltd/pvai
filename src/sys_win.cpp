@@ -295,6 +295,30 @@ bool fileIdentity(const std::string &path, std::uint64_t &device, std::uint64_t 
     return true;
 }
 
+int openRead(const std::string &path, bool noFollow)
+{
+    HANDLE h = CreateFileW(widen(path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, noFollow ? FILE_FLAG_OPEN_REPARSE_POINT : FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        setErrnoFromWin32();
+        return -1;
+    }
+    if (noFollow) {
+        // A reparse point opened as itself is a link: refused like O_NOFOLLOW.
+        FILE_ATTRIBUTE_TAG_INFO tag{};
+        if (GetFileInformationByHandleEx(h, FileAttributeTagInfo, &tag, sizeof tag)
+            && (tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+            CloseHandle(h);
+            errno = ELOOP;
+            return -1;
+        }
+    }
+    const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(h), _O_RDONLY | _O_BINARY | _O_NOINHERIT);
+    if (fd < 0)
+        CloseHandle(h);
+    return fd;
+}
+
 HANDLE toHandle(int fd)
 {
     if (const SOCKET s = toSocket(fd); s != INVALID_SOCKET)
