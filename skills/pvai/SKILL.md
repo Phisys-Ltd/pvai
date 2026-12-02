@@ -20,6 +20,17 @@ and hear the end of each turn. The owner is often away from the screen.
   conversation's language. No code, paths, markdown or lists in that line.
 - Once the owner types a prompt again, stop adding the line.
 
+## Questions to the owner
+
+- A non-blocking question (Codex's `request_user_input_async`) returns once
+  it is shown; `accepted` means shown, not answered. The owner's answer comes
+  as a new prompt.
+- When the next step needs that answer and no independent work is left, end
+  the turn at once with a short note that the question is shown. Do not keep
+  the turn open with sleep, polling or a timed wait: the answer is only
+  delivered after the turn ends.
+- Do not read a timeout, a no or an approval into elapsed time.
+
 ## Shell commands for the owner
 
 When the owner has to run a command (it needs their login, a tty, or the
