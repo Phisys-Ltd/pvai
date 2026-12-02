@@ -3130,7 +3130,14 @@ private:
 #else
         const long long nanos = st.st_mtim.tv_nsec;
 #endif
-        return {static_cast<long long>(st.st_mtime), nanos, static_cast<long long>(st.st_size), static_cast<long long>(st.st_ino)};
+#ifdef _WIN32
+        std::uint64_t device = 0, file = 0; // st_ino is always 0 there
+        sys::fileIdentity(devicesFile_, device, file);
+        const long long ino = static_cast<long long>(file);
+#else
+        const long long ino = static_cast<long long>(st.st_ino);
+#endif
+        return {static_cast<long long>(st.st_mtime), nanos, static_cast<long long>(st.st_size), ino};
     }
 
     // The guests of devices.json, read again when the file changed.
@@ -3807,7 +3814,7 @@ int runDaemon(int port)
     setCloseOnExec(lock);
     const int unixFd = listenUnix(daemonSocket());
     if (unixFd < 0) {
-        std::fprintf(stderr, "pvai daemon: cannot listen on %s\n", daemonSocket().c_str());
+        std::fprintf(stderr, "pvai daemon: cannot listen on %s: %s\n", daemonSocket().c_str(), std::strerror(errno));
         return 1;
     }
     // The app socket: the same apps as on 127.0.0.1, for a host with several

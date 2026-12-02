@@ -189,7 +189,7 @@ TlsAccept::TlsAccept(SSL_CTX *context, int fd)
     setNonBlocking(fd_);
     setCloseOnExec(fd_);
     if (ssl_)
-        SSL_set_fd(ssl_, fd_);
+        SSL_set_fd(ssl_, sys::sslFd(fd_));
 }
 
 TlsAccept::~TlsAccept()

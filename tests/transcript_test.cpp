@@ -396,7 +396,7 @@ int main()
         t.follow(file);
         check(t.poll().size() == 2, "the old file");
         std::ofstream(other) << userLine(92, "new one") << userLine(93, "new two") << userLine(94, "new three");
-        std::rename(other.c_str(), file.c_str());
+        pvai::sys::rename(other.c_str(), file.c_str()); // replaces on Windows too
         std::string seen;
         for (const auto &e : t.poll())
             seen += e.value("text", "") + "|";

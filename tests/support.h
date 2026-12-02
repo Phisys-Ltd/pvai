@@ -4,19 +4,11 @@
 #pragma once
 
 #include "common.h"
+#include "sys.h"
 
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <signal.h>
 #ifdef __linux__
 #include <sys/prctl.h>
 #endif
-#include <sys/socket.h>
-#include <sys/un.h>
-#include <sys/wait.h>
-#include <unistd.h>
 
 #include <atomic>
 #include <chrono>
@@ -39,27 +31,27 @@ namespace pvai::test {
 inline int freePortPair()
 {
     for (int attempt = 0; attempt < 50; ++attempt) {
-        int first = socket(AF_INET, SOCK_STREAM, 0), second = socket(AF_INET, SOCK_STREAM, 0);
+        int first = sys::socket(AF_INET, SOCK_STREAM, 0), second = sys::socket(AF_INET, SOCK_STREAM, 0);
         int port = 0;
         sockaddr_in addr{};
         addr.sin_family = AF_INET;
         addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         socklen_t len = sizeof addr;
-        if (first >= 0 && ::bind(first, reinterpret_cast<sockaddr *>(&addr), sizeof addr) == 0
-            && ::getsockname(first, reinterpret_cast<sockaddr *>(&addr), &len) == 0) {
+        if (first >= 0 && sys::bind(first, reinterpret_cast<sockaddr *>(&addr), sizeof addr) == 0
+            && sys::getsockname(first, reinterpret_cast<sockaddr *>(&addr), &len) == 0) {
             port = ntohs(addr.sin_port);
             addr.sin_port = htons(static_cast<uint16_t>(port + 1));
-            if (port >= 65535 || second < 0 || ::bind(second, reinterpret_cast<sockaddr *>(&addr), sizeof addr) != 0)
+            if (port >= 65535 || second < 0 || sys::bind(second, reinterpret_cast<sockaddr *>(&addr), sizeof addr) != 0)
                 port = 0;
         }
         if (first >= 0)
-            ::close(first);
+            sys::close(first);
         if (second >= 0)
-            ::close(second);
+            sys::close(second);
         if (port)
             return port;
     }
-    return 20000 + static_cast<int>(::getpid() % 20000);
+    return 20000 + static_cast<int>(getpid() % 20000);
 }
 
 // ---- check() and the summary
@@ -67,13 +59,10 @@ inline int freePortPair()
 // A close-on-exec stream socket; SOCK_CLOEXEC is Linux only, so set the flag afterwards.
 inline int cloexecSocket(int domain)
 {
-    const int fd = ::socket(domain, SOCK_STREAM, 0);
+    const int fd = sys::socket(domain, SOCK_STREAM, 0);
     if (fd < 0)
         return -1;
-    if (::fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) {
-        ::close(fd);
-        return -1;
-    }
+    sys::setCloseOnExec(fd);
     return fd;
 }
 
@@ -100,14 +89,35 @@ inline int finish()
 // ---- A temporary directory. With `setEnv` it is HOME, and its run/ is
 // XDG_RUNTIME_DIR. Removed with the object.
 
+// A fresh directory: `prefix` plus six random characters (mkdtemp).
+inline std::string makeTempDir(const std::string &prefix)
+{
+#ifdef _WIN32
+    // /tmp/ is %TEMP% there.
+    std::error_code ec;
+    const std::string base = prefix.rfind("/tmp/", 0) == 0
+        ? sys::slashes(std::filesystem::temp_directory_path(ec).string()) + "/" + prefix.substr(5)
+        : prefix;
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        const std::string path = base + randomHex(3);
+        if (::_mkdir(path.c_str()) == 0)
+            return path;
+    }
+    std::exit(2);
+#else
+    std::string pattern = prefix + "XXXXXX";
+    if (!::mkdtemp(pattern.data()))
+        std::exit(2);
+    return pattern;
+#endif
+}
+
 class TestHome {
 public:
+    // "/tmp/" is %TEMP% on Windows (makeTempDir).
     explicit TestHome(const std::string &prefix = "/tmp/pvai-test-", bool setEnv = true)
     {
-        std::string pattern = prefix + "XXXXXX";
-        if (!::mkdtemp(pattern.data()))
-            std::exit(2);
-        path = pattern;
+        path = makeTempDir(prefix);
         if (!setEnv)
             return;
         runtime = path + "/run";
@@ -115,6 +125,9 @@ public:
         std::filesystem::permissions(runtime, std::filesystem::perms::owner_all);
         ::setenv("HOME", path.c_str(), 1);
         ::setenv("XDG_RUNTIME_DIR", runtime.c_str(), 1);
+        // The config (token, devices) below HOME too: on Windows it would be
+        // the real %APPDATA% otherwise.
+        ::setenv("XDG_CONFIG_HOME", (path + "/.config").c_str(), 1);
         ::setenv("PVAI_HOST", "testhost", 1); // daemons and CLIs see one host name everywhere
     }
     ~TestHome()
@@ -144,6 +157,18 @@ public:
     void start(const std::string &pvai, int port, int settleMs = 500, bool dieWithParent = false,
                const std::vector<std::pair<std::string, std::string>> &env = {})
     {
+#ifdef _WIN32
+        // A Job Object of its own (ownGroup): stop() ends it with whatever
+        // it started. Dying with a crashed test is not wired up there.
+        (void)dieWithParent;
+        ChildOptions options;
+        options.argv = {pvai, "daemon", "--port", std::to_string(port)};
+        options.exe = pvai;
+        options.ownGroup = true;
+        options.dropEnv = false;
+        options.env = env;
+        pid_ = spawnChild(options);
+#else
         pid_ = ::fork();
         if (pid_ == 0) {
 #ifdef __linux__
@@ -158,6 +183,7 @@ public:
             ::execl(pvai.c_str(), "pvai", "daemon", "--port", portText.c_str(), static_cast<char *>(nullptr));
             ::_exit(127);
         }
+#endif
         const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (!socketUp() && std::chrono::steady_clock::now() < until)
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -169,8 +195,8 @@ public:
     {
         if (pid_ <= 0)
             return;
-        ::kill(pid_, SIGTERM);
-        ::waitpid(pid_, nullptr, 0);
+        sys::kill(pid_, SIGTERM);
+        sys::waitpid(pid_, nullptr, 0);
         pid_ = -1;
     }
 
@@ -181,7 +207,7 @@ public:
     {
         int status = -1;
         if (pid_ > 0)
-            ::waitpid(pid_, &status, 0);
+            sys::waitpid(pid_, &status, 0);
         pid_ = -1;
         return status;
     }
@@ -189,13 +215,11 @@ public:
 private:
     static bool socketUp()
     {
-        const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
-        sockaddr_un addr{};
-        addr.sun_family = AF_UNIX;
-        std::snprintf(addr.sun_path, sizeof addr.sun_path, "%s", daemonSocket().c_str());
-        const bool up = ::connect(fd, reinterpret_cast<sockaddr *>(&addr), sizeof addr) == 0;
-        ::close(fd);
-        return up;
+        const int fd = connectUnix(daemonSocket());
+        if (fd < 0)
+            return false;
+        sys::close(fd);
+        return true;
     }
 
     pid_t pid_ = -1;
@@ -213,30 +237,30 @@ public:
         sockaddr_un addr{};
         addr.sun_family = AF_UNIX;
         std::snprintf(addr.sun_path, sizeof addr.sun_path, "%s", path.c_str());
-        ::connect(fd_, reinterpret_cast<sockaddr *>(&addr), sizeof addr);
+        sys::connect(fd_, reinterpret_cast<sockaddr *>(&addr), sizeof addr);
     }
-    ~LineClient() { ::close(fd_); }
+    ~LineClient() { sys::close(fd_); }
     LineClient(const LineClient &) = delete;
     LineClient &operator=(const LineClient &) = delete;
 
     void send(const json &message)
     {
         const std::string line = message.dump() + "\n";
-        (void)::write(fd_, line.data(), line.size());
+        (void)sys::write(fd_, line.data(), line.size());
     }
 
     // Bytes as they are (a file after an `upload` line).
     void sendRaw(const std::string &data)
     {
         for (std::size_t at = 0; at < data.size();) {
-            const ssize_t n = ::write(fd_, data.data() + at, data.size() - at);
+            const ssize_t n = sys::write(fd_, data.data() + at, data.size() - at);
             if (n <= 0)
                 return;
             at += static_cast<std::size_t>(n);
         }
     }
     // No more bytes from here; the answer can still be read.
-    void shutdownWrite() { ::shutdown(fd_, SHUT_WR); }
+    void shutdownWrite() { sys::shutdown(fd_, SHUT_WR); }
 
     // The next message within `ms`; an empty object after (so that a
     // missing answer fails a check instead of the test).
@@ -254,7 +278,7 @@ public:
             if (left <= 0 || ::poll(&p, 1, static_cast<int>(left)) <= 0)
                 return json::object();
             char chunk[65536];
-            const ssize_t n = ::read(fd_, chunk, sizeof chunk);
+            const ssize_t n = sys::read(fd_, chunk, sizeof chunk);
             if (n <= 0)
                 return json::object();
             buffer_.append(chunk, static_cast<std::size_t>(n));
@@ -290,7 +314,7 @@ public:
             pollfd p{fd_, POLLIN, 0};
             char chunk[65536];
             ssize_t got = 0;
-            if (::poll(&p, 1, ms) <= 0 || (got = ::read(fd_, chunk, sizeof chunk)) <= 0)
+            if (::poll(&p, 1, ms) <= 0 || (got = sys::read(fd_, chunk, sizeof chunk)) <= 0)
                 break;
             buffer_.append(chunk, static_cast<std::size_t>(got));
         }
@@ -305,7 +329,7 @@ public:
             return false;
         pollfd p{fd_, POLLIN, 0};
         char chunk[1];
-        return ::poll(&p, 1, ms) > 0 && ::read(fd_, chunk, 1) == 0;
+        return ::poll(&p, 1, ms) > 0 && sys::read(fd_, chunk, 1) == 0;
     }
 
 private:
@@ -324,14 +348,24 @@ struct RunResult {
 inline RunResult runCommand(const std::string &command, bool trim = true)
 {
     RunResult result;
+#ifdef _WIN32
+    // cmd.exe /c runs it; it drops the first and the last quote of a line
+    // that starts with one, so the whole line gets a pair of its own.
+    FILE *pipe = ::_popen(("\"" + command + " 2>&1\"").c_str(), "rb");
+#else
     FILE *pipe = ::popen((command + " 2>&1").c_str(), "r");
+#endif
     if (!pipe)
         return result;
     char buffer[4096];
     while (std::fgets(buffer, sizeof buffer, pipe))
         result.out += buffer;
+#ifdef _WIN32
+    result.status = ::_pclose(pipe); // the exit code itself
+#else
     const int status = ::pclose(pipe);
     result.status = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+#endif
     while (trim && !result.out.empty() && (result.out.back() == '\n' || result.out.back() == '\r'))
         result.out.pop_back();
     return result;
@@ -340,7 +374,22 @@ inline RunResult runCommand(const std::string &command, bool trim = true)
 // Runs `pvai args` with `env` before it and `input` on stdin.
 inline RunResult runPvai(const std::string &pvai, const std::string &args, const std::string &env = "", const std::string &input = "")
 {
+#ifdef _WIN32
+    // cmd.exe has no `NAME=value command` and no printf: each NAME=value of
+    // `env` becomes `set "NAME=value" &&`, the input an echo.
+    std::string prefix;
+    for (std::size_t at = 0; at < env.size();) {
+        const auto end = std::min(env.find(' ', at), env.size());
+        if (end > at)
+            prefix += "set \"" + env.substr(at, end - at) + "\" && ";
+        at = end + 1;
+    }
+    if (!input.empty())
+        prefix += "echo " + input + "| ";
+    return runCommand(prefix + "\"" + pvai + "\" " + args);
+#else
     return runCommand((input.empty() ? "" : "printf %s '" + input + "' | ") + env + " " + pvai + " " + args);
+#endif
 }
 
 // ---- The base of the fake agents: a unix socket with one client at a time
@@ -355,12 +404,12 @@ public:
     explicit FakeServer(const std::string &path, bool holdUntilConnected = false) : hold_(holdUntilConnected)
     {
         std::filesystem::create_directories(std::filesystem::path(path).parent_path());
-        listen_ = ::socket(AF_UNIX, SOCK_STREAM, 0);
+        listen_ = sys::socket(AF_UNIX, SOCK_STREAM, 0);
         sockaddr_un addr{};
         addr.sun_family = AF_UNIX;
         std::snprintf(addr.sun_path, sizeof addr.sun_path, "%s", path.c_str());
-        ::bind(listen_, reinterpret_cast<sockaddr *>(&addr), sizeof addr);
-        ::listen(listen_, 4);
+        sys::bind(listen_, reinterpret_cast<sockaddr *>(&addr), sizeof addr);
+        sys::listen(listen_, 4);
     }
     virtual ~FakeServer() { stop(); }
     FakeServer(const FakeServer &) = delete;
@@ -413,7 +462,7 @@ protected:
             return;
         stop_ = true;
         thread_.join();
-        ::close(listen_);
+        sys::close(listen_);
     }
 
     // A connection came in (the loop thread); the client after this.
@@ -445,7 +494,7 @@ protected:
     {
         const std::string data = encode(message);
         if (client_ >= 0)
-            (void)::write(client_, data.data(), data.size());
+            (void)sys::write(client_, data.data(), data.size());
     }
 
 private:
@@ -455,15 +504,15 @@ private:
             pollfd p[2] = {{listen_, POLLIN, 0}, {client_, POLLIN, 0}};
             ::poll(p, 2, 20);
             if (p[0].revents & POLLIN) {
-                const int fd = ::accept(listen_, nullptr, nullptr);
+                const int fd = sys::accept(listen_, nullptr, nullptr);
                 onAccept(fd);
                 client_ = fd;
             }
             if (client_ >= 0 && (p[1].revents & (POLLIN | POLLHUP))) {
                 char chunk[65536];
-                const ssize_t n = ::read(client_, chunk, sizeof chunk);
+                const ssize_t n = sys::read(client_, chunk, sizeof chunk);
                 if (n <= 0) {
-                    ::close(client_);
+                    sys::close(client_);
                     client_ = -1;
                 } else {
                     onData(std::string(chunk, static_cast<std::size_t>(n)));
@@ -479,7 +528,7 @@ private:
                 writeNow(m);
         }
         if (client_ >= 0)
-            ::close(client_);
+            sys::close(client_);
     }
 
     bool hold_;

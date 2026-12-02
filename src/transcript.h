@@ -160,8 +160,8 @@ private:
 
     std::string path_;
     off_t offset_ = 0;
-    dev_t dev_ = 0; // the file followed, to tell a replacement from a growth
-    ino_t ino_ = 0; // (0 until the file was seen)
+    std::uint64_t dev_ = 0; // the file followed, to tell a replacement from a growth
+    std::uint64_t ino_ = 0; // (0 until the file was seen; sys::fileIdentity)
     bool first_ = true;
     std::string partial_;
     std::deque<json> recent_;

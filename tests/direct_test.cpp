@@ -17,14 +17,7 @@
 #include <openssl/pem.h>
 #include <openssl/ssl.h>
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <signal.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
-#include <sys/wait.h>
-#include <unistd.h>
+#include "sys.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -73,12 +66,12 @@ void freshAddress()
 
 bool canBind(unsigned source)
 {
-    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    const int fd = sys::socket(AF_INET, SOCK_STREAM, 0);
     sockaddr_in from{};
     from.sin_family = AF_INET;
     from.sin_addr.s_addr = htonl(0x7f000000u | source);
-    const bool ok = ::bind(fd, reinterpret_cast<sockaddr *>(&from), sizeof from) == 0;
-    ::close(fd);
+    const bool ok = sys::bind(fd, reinterpret_cast<sockaddr *>(&from), sizeof from) == 0;
+    sys::close(fd);
     return ok;
 }
 
@@ -147,21 +140,25 @@ struct Client {
         BIO_free(kb);
         BIO_free(cb);
 
-        fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        fd = sys::socket(AF_INET, SOCK_STREAM, 0);
         sockaddr_in from{};
         from.sin_family = AF_INET;
         from.sin_addr.s_addr = htonl(0x7f000000u | static_cast<unsigned>(g_aliases ? source : 1));
-        ::bind(fd, reinterpret_cast<sockaddr *>(&from), sizeof from);
+        sys::bind(fd, reinterpret_cast<sockaddr *>(&from), sizeof from);
         sockaddr_in to{};
         to.sin_family = AF_INET;
         to.sin_port = htons(static_cast<uint16_t>(g_port));
         to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        if (::connect(fd, reinterpret_cast<sockaddr *>(&to), sizeof to) != 0)
+        if (sys::connect(fd, reinterpret_cast<sockaddr *>(&to), sizeof to) != 0)
             return;
+#ifdef _WIN32
+        const DWORD limit = 3000; // milliseconds there
+#else
         timeval limit{3, 0};
-        ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
+#endif
+        sys::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
         ssl = SSL_new(ctx);
-        SSL_set_fd(ssl, fd);
+        SSL_set_fd(ssl, sys::sslFd(fd));
         handshake = SSL_connect(ssl) == 1;
         if (handshake)
             serverFp = fingerprint(SSL_get0_peer_certificate(ssl));
@@ -175,7 +172,7 @@ struct Client {
         if (ctx)
             SSL_CTX_free(ctx);
         if (fd >= 0)
-            ::close(fd);
+            sys::close(fd);
     }
 
     bool sendLine(const std::string &line)
@@ -246,7 +243,7 @@ static bool blockDirectory(const std::string &dir)
     const int fd = ::open(probe.c_str(), O_WRONLY | O_CREAT, 0600);
     if (fd < 0)
         return true;
-    ::close(fd);
+    sys::close(fd);
     ::unlink(probe.c_str());
     return false;
 }
@@ -332,6 +329,7 @@ int main(int argc, char **argv)
         std::stringstream all;
         all << in.rdbuf();
         check(all.str() == "{ not a list", "and seen leaves it alone");
+        in.close(); // Windows removes no file that is still open
         std::filesystem::remove(path);
     }
     startDaemon();
@@ -553,5 +551,10 @@ int main(int argc, char **argv)
     }
 
     stopDaemon();
+#ifdef _WIN32
+    // The log file must be closed for the test home to go (Windows removes
+    // no open file).
+    std::freopen("NUL", "a", stderr);
+#endif
     return finish();
 }

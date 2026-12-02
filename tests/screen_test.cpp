@@ -173,9 +173,9 @@ int main()
     feed(closing, "\x1b[2J\x1b[H\xE2\x8F\xBA Fertig.\r\n\r\n\xC2\xB7 Running stop hooks\xE2\x80\xA6 (3s)\r\n\r\n" + rules2
                       + "\r\n\xE2\x9D\xAF\xC2\xA0\r\n" + rules2);
     check(pvai::turnWorkingShown(closing), "stop hooks still running right above the box");
-    pvai::Screen far(20, 70);
-    feed(far, "\x1b[2J\x1b[H\xC2\xB7 Thinking\xE2\x80\xA6 (4s)\r\n\r\n\r\na\r\nb\r\nc\r\nd\r\ne\r\nf\r\ng\r\n" + rules2 + "\r\n\xE2\x9D\xAF\xC2\xA0\r\n" + rules2);
-    check(!pvai::turnWorkingShown(far), "a status line far above the box is not looked at");
+    pvai::Screen farAway(20, 70);
+    feed(farAway, "\x1b[2J\x1b[H\xC2\xB7 Thinking\xE2\x80\xA6 (4s)\r\n\r\n\r\na\r\nb\r\nc\r\nd\r\ne\r\nf\r\ng\r\n" + rules2 + "\r\n\xE2\x9D\xAF\xC2\xA0\r\n" + rules2);
+    check(!pvai::turnWorkingShown(farAway), "a status line farAway above the box is not looked at");
 
     pvai::Screen select_(14, 70);
     // Claude Code's select list (/model with usage credits): its footer is "Enter to select".
@@ -223,12 +223,12 @@ int main()
                   && box.find("line 21") != std::string::npos,
               "a 23-row box is found: [" + box.substr(0, 40) + "]");
         // Rows with a blank or unindented line between: no box that tall.
-        pvai::Screen far(40, 120);
+        pvai::Screen farAway(40, 120);
         draw = "\x1b[2J\x1b[H" + rule + "\r\n\xE2\x9D\xAF old prompt\r\n";
         for (int i = 0; i < 20; ++i)
             draw += (i == 5 ? std::string("Answer text\r\n") : "  more\r\n");
-        feed(far, draw + rule + "\r\n  ? for shortcuts");
-        check(!pvai::promptBox(far, box), "rules far apart with conversation between are no box");
+        feed(farAway, draw + rule + "\r\n  ? for shortcuts");
+        check(!pvai::promptBox(farAway, box), "rules farAway apart with conversation between are no box");
     }
     // Claude Code's session surveys stand above the prompt box: a dialog.
     {
