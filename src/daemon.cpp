@@ -3003,11 +3003,33 @@ private:
         }
     }
 
+    // The optional `port` of a pair/share request: the public port behind a
+    // tunnel or forward. Returns false for anything but an integer 1..65535.
+    static bool linkPortOf(const json &message, int &port)
+    {
+        const auto it = message.find("port");
+        if (it == message.end() || it->is_null())
+            return true;
+        if (!it->is_number_integer())
+            return false;
+        const long long value = it->get<long long>();
+        if (value < 1 || value > 65535)
+            return false;
+        port = static_cast<int>(value);
+        return true;
+    }
+
     // pvai pair: a window for one device. Local only.
     void onPairOpen(Peer *peer, const json &message)
     {
         if (direct_.fd < 0 || !tls_) {
             peer->conn->send({{"type", "error"}, {"code", "not-listening"}, {"text", "pvai listen first"}});
+            peer->conn->closeAfterFlush();
+            return;
+        }
+        int linkPort = direct_.port;
+        if (!linkPortOf(message, linkPort)) {
+            peer->conn->send({{"type", "error"}, {"code", "bad-request"}, {"text", "port must be an integer from 1 to 65535"}});
             peer->conn->closeAfterFlush();
             return;
         }
@@ -3023,7 +3045,7 @@ private:
         if (window_->waiter)
             peer->deadline.reset(); // the waiter stays as long as the window does, not just the pre-login time
         peer->conn->send({{"type", "pair-window"},
-                          {"link", pairLink(host, direct_.port, tls_->fingerprint(), window_->code, name)},
+                          {"link", pairLink(host, linkPort, tls_->fingerprint(), window_->code, name)},
                           {"seconds", ttl}});
         if (!window_->waiter)
             peer->conn->closeAfterFlush();
@@ -3479,11 +3501,14 @@ private:
                 invite.expires = unixNow() + ttl;
                 invite.until = Clock::now() + std::chrono::seconds(ttl);
             }
+            int linkPort = direct_.port;
+            if (!linkPortOf(message, linkPort))
+                return reject("bad-request", "port must be an integer from 1 to 65535");
             std::string host = field("host");
             if (host.empty())
                 host = linkHost();
             const std::string name = field("name").empty() ? hostName() : oneLine(field("name"), kDeviceNameMax);
-            const std::string link = shareLink(host, direct_.port, tls_->fingerprint(), invite.code, name, invite.session);
+            const std::string link = shareLink(host, linkPort, tls_->fingerprint(), invite.code, name, invite.session);
             invites_.push_back(invite);
             logLine("share created: session " + invite.session + " (" + invite.assistant + "), invitation " + invite.id
                     + (invite.dialogs ? ", dialogs on" : "") + (ttl > 0 ? ", " + std::to_string(ttl) + " s" : ", no expiry"));

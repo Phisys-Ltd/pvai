@@ -542,6 +542,20 @@ int main(int argc, char **argv)
         check(typeOf(client.pair(link.code, "Waited")) == "paired", "the window is still open: the device pairs");
         check(waiter.next("pair-done").value("device", "") == "Waited", "and the waiter is told");
     }
+    // --port puts the public port into the pair link; a bad one is refused.
+    {
+        freshAddress();
+        LineClient tunnel;
+        tunnel.send({{"type", "pair-open"}, {"host", "example.org"}, {"port", 7481}});
+        const std::string tunnelLink = tunnel.next("pair-window").value("link", "");
+        check(tunnelLink.find("host=example.org&port=7481&") != std::string::npos, "pair-open with port: the link carries it: " + tunnelLink);
+        for (const json &bad : {json(0), json(65536), json("7481"), json(1.5)}) {
+            LineClient c;
+            c.send({{"type", "pair-open"}, {"port", bad}});
+            const json answer = c.next("error");
+            check(answer.value("code", "") == "bad-request", "pair-open with port " + bad.dump() + " is bad-request: " + answer.dump());
+        }
+    }
     // A logged-in device that sends no hello is dropped after that time too.
     {
         freshAddress();

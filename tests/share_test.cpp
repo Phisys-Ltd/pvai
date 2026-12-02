@@ -458,6 +458,19 @@ int main(int argc, char **argv)
               && link.name == "Hausbox" && link.session == "wa",
           "the link: pvai://share with host, port, fp, code, name, session: " + link.host + " " + std::to_string(link.port) + " " + link.name
               + " " + link.session);
+    {
+        Link tunnel = parseLink(pvaiRun("share wa --link --host example.org --port 7481"));
+        check(tunnel.host == "example.org" && tunnel.port == 7481, "share --host --port: the link carries both: " + tunnel.host + ":" + std::to_string(tunnel.port));
+        int status = 0;
+        check(pvaiRun("share wa --link --port 70000", &status).find("--port") != std::string::npos && status == 2, "share: a bad --port is refused");
+        LineClient c;
+        c.send({{"type", "share"}, {"ref", 8}, {"session", "wa"}, {"port", 0}});
+        const json answer = c.next("rejected");
+        check(answer.value("reason", "") == "bad-request", "share: port 0 is bad-request: " + answer.dump());
+        LineClient d;
+        d.send({{"type", "share"}, {"ref", 9}, {"session", "wa"}, {"port", "7481"}});
+        check(d.next("rejected").value("reason", "") == "bad-request", "share: a string port is bad-request");
+    }
     check(pvaiRun("share wa --link").find("pvai: warning: ") != std::string::npos, "--link still prints the warning (on stderr)");
     {
         int status = 0;

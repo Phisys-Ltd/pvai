@@ -116,13 +116,18 @@ so this path must hold up like ssh.
 
 ### Pairing
 
-1. On the host, `pvai pair [--name NAME] [--host HOST]` opens a window of
+1. On the host, `pvai pair [--name NAME] [--host HOST] [--port PORT]` opens a window of
    10 minutes for one device and prints a link (and a QR code of it):
    `pvai://pair?host=<address>&port=<port>&fp=<daemon fingerprint>&code=<secret>&name=<hostname>`.
    `code` is 128 random bits in lowercase base32 (26 characters). `host` is
    `--host`, else the listening address, else (listening on a wildcard) the
    host's first non-loopback IPv4 address; `name` is `--name`, else the
-   short hostname. The command waits and prints the device's name once it
+   short hostname. `port` is the daemon's listening port, or (since 0.9.6)
+   `--port` / the `pair-open` field `port` (an integer 1 to 65535; anything
+   else is answered with an `error`, code `bad-request`). A host behind a
+   reverse tunnel or port forward pairs with `--host PUBLIC --port PUBLICPORT`;
+   the app then uses that host:port (the TLS fingerprint is unchanged, the
+   tunnel only forwards TCP). The command waits and prints the device's name once it
    is paired, or that the window closed; ending it closes the window. A new
    `pvai pair` replaces an open window.
 2. The app connects to `host:port`, checks the daemon against `fp`, shows
@@ -656,7 +661,7 @@ App to daemon:
 | `dismiss` | `ref`, `proposal` | the owner sent or dropped that agent message; the daemon forgets it |
 | `download` | `ref`, `proposal`, `file` | (since 0.6.0, `welcome.proposalFiles`) on a connection of its own, after its `hello`: fetch one file of a proposal; answered with a `download` header line and exactly `size` raw bytes, or with `rejected`, then the connection closes (see "Files") |
 | `fetch` | `ref`, `session`, `path` | (since 0.6.2, `welcome.fetch`) on a connection of its own, after its `hello`: a read-only copy of one file a session printed (an absolute `path`, the app strips `:60`, `:60:5` and `#L60` itself); answered with a `fetch` header line and exactly `size` raw bytes, or with `rejected`, then the connection closes (see "Files") |
-| `share` | `ref`, `session`, `name`, `host`, `ttl`, `dialogs` | (since 0.7.0, `welcome.share`; owner only) invite a guest to one session: answered with `shared` (a link) or `rejected`; see "Sharing a session" |
+| `share` | `ref`, `session`, `name`, `host`, `port`, `ttl`, `dialogs` | (since 0.7.0, `welcome.share`; owner only) invite a guest to one session: answered with `shared` (a link) or `rejected`; see "Sharing a session" |
 | `shares` | `ref` | (since 0.7.0, owner only) the guests and the open invitations: answered with `shares` |
 | `share-revoke` | `ref`, `name` | (since 0.7.0, owner only) end a guest's share and close its connections, or cancel an invitation (`name` is the guest's name, its fingerprint or the invitation's `id`): `share-revoked` |
 | `share-confirm` | `ref`, `name` | (since 0.7.0, owner only) let a guest on whose share is `scope-moved`, with the session's conversation as it is now: `share-confirmed` |
@@ -1529,17 +1534,19 @@ share at any time.
 > the owner's rights: its prompts run as the owner's user, and the agent can
 > run any command. Share only with people you would trust with your account.
 
-**Invitation.** `pvai share SESSION [--name NAME] [--host HOST] [--ttl DURATION|none] [--dialogs] [--link]`
+**Invitation.** `pvai share SESSION [--name NAME] [--host HOST] [--port PORT] [--ttl DURATION|none] [--dialogs] [--link]`
 (local only; `SESSION` is a session id, or a label that only one session
 has) or, from an owner's app (`welcome.share`), the request
 
 ```json
-{"type": "share", "ref": "s1", "session": "w1a2b3c4d", "name": "phi-core", "host": "192.168.1.10", "ttl": 604800, "dialogs": false}
+{"type": "share", "ref": "s1", "session": "w1a2b3c4d", "name": "phi-core", "host": "192.168.1.10", "port": 7471, "ttl": 604800, "dialogs": false}
 ```
 
 `session` is required. `name` and `host` are as for `pvai pair` (`name` the
 host's name in the link, default the short hostname; `host` the address to
-dial, default as for `pvai pair`). `ttl` is how long the share lasts, in
+dial, default as for `pvai pair`). `port` (since 0.9.6, integer 1 to 65535,
+else `rejected` with `bad-request`) is the port in the link instead of the
+listening one, for a host behind a tunnel or forward (see "Pairing"). `ttl` is how long the share lasts, in
 seconds, a duration string (`90s`, `30m`, `12h`, `7d`, `2w`) or the string
 `"none"` for no expiry; without it 7 days. Unlimited is never the default.
 `dialogs` (default false) lets the guest see and answer the session's
