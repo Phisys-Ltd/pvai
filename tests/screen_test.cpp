@@ -521,5 +521,21 @@ int main()
         check(here && *here == std::vector<std::string>({"enter"}), "on it already: Return");
         check(!pvai::screenMoveTo(text, "13") && !pvai::screenMoveTo("A\n  1. x\n  2. y", "2"), "no option or no cursor: nothing");
     }
+#ifdef _WIN32
+    {
+        // Claude Code on Windows marks the prompt box with ">" and a no-break
+        // space instead of a ❯ (seen with 2.1.334): the start screen with its
+        // placeholder is the prompt, no dialog.
+        pvai::Screen win(12, 70);
+        feed(win, "\x1b[2J\x1b[H \xE2\x96\x90\xE2\x96\x9B\xE2\x96\x88   Claude Code v2.1.334\r\n\r\n"
+                  + rule + "\r\n>\xC2\xA0Try \"how does <filepath> work?\"\r\n" + rule
+                  + "\r\n  Opus 5.5 \xC2\xB7 ctx ? \xC2\xB7 pvai\r\n  \xE2\x8F\xB5\xE2\x8F\xB5 auto mode on (shift+tab to cycle)");
+        std::string winBox;
+        check(pvai::promptBox(win, winBox) && pvai::screenDialog(win).empty(), "Windows: the > box is the prompt, no dialog");
+        pvai::Screen typed(12, 70);
+        feed(typed, "\x1b[2J\x1b[H" + rule + "\r\n>\xC2\xA0hallo welt\r\n" + rule + "\r\n  ? for shortcuts");
+        check(pvai::promptStands(typed, "hallo welt"), "Windows: the typed prompt stands in the > box");
+    }
+#endif
     return pvai::test::finish();
 }
