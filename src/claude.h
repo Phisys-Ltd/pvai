@@ -175,7 +175,7 @@ private:
     json limited_;
     long long limitedSince_ = 0; // when limited_ was taken (unix seconds)
     void setLimited(const json &limited, long long since);
-    std::size_t hitMark_ = 0, clearMark_ = 0, endMark_ = 0, authMark_ = 0, replyMark_ = 0;
+    std::size_t hitMark_ = 0, clearMark_ = 0, endMark_ = 0, authMark_ = 0, replyMark_ = 0, retryMark_ = 0;
     bool loginSeen_ = false; // the footer shows "Not logged in" now
     // A turn ended in the transcript while busy: when to look whether the
     // Stop hook came (it does not for every end).

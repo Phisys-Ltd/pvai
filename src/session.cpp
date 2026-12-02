@@ -204,6 +204,7 @@ json Session::describe() const
             {"stoppable", stoppable()},
             {"restartable", restartable()},
             {"inputClearable", clearable()},
+            {"retry", retry_.is_object() ? retry_ : json()},
             {"dialog", dialog_.empty() ? json() : json(dialog_)},
             {"dialogInfo", dialog_.empty() || !dialogInfo_.is_object() ? json() : dialogInfo_},
             {"usage", usage_},
@@ -211,6 +212,14 @@ json Session::describe() const
             {"effort", effort_},
             {"claudeSession", nullptr},
             {"wrapperVersion", nullptr}};
+}
+
+void Session::setRetry(json retry)
+{
+    if (retry_ == retry)
+        return;
+    retry_ = std::move(retry);
+    changed();
 }
 
 std::vector<Prompt> Session::unsent() const

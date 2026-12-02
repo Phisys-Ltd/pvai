@@ -436,6 +436,9 @@ void TranscriptTail::resetState()
     wakePending_ = false;
     cache_ = nullptr;
     limited_ = nullptr;
+    retry_ = nullptr;
+    retryStamp_.clear();
+    retryChanges_ = 0;
     limitedAt_.clear();
     limitHits_ = limitClears_ = turnEndCount_ = 0;
     authFailures_ = replies_ = 0;
@@ -596,6 +599,47 @@ void TranscriptTail::take(const json &line, std::vector<json> &out)
     }
     if (type == "system" && str(line, "subtype") == "turn_duration" && !flag(line, "isSidechain"))
         ++turnEndCount_;
+    // Claude Code retries a throttled or broken request on its own and says so.
+    if (type == "system" && str(line, "subtype") == "api_error" && !flag(line, "isSidechain")) {
+        json retry = json::object();
+        if (const json n = member(line, "retryAttempt"); n.is_number_integer())
+            retry["attempt"] = n;
+        if (const json n = member(line, "maxRetries"); n.is_number_integer())
+            retry["of"] = n;
+        const json error = member(line, "error");
+        if (error.is_object()) {
+            if (const json st = member(error, "status"); st.is_number_integer())
+                retry["status"] = st;
+            std::string text = str(error, "message");
+            if (text.empty()) {
+                const json inner = member(error, "error");
+                if (inner.is_object()) {
+                    text = str(inner, "message");
+                    if (text.empty())
+                        if (const json deep = member(inner, "error"); deep.is_object())
+                            text = str(deep, "message");
+                }
+            }
+            if (!text.empty()) {
+                std::replace(text.begin(), text.end(), '\n', ' ');
+                retry["text"] = cut(text, 200);
+            }
+        }
+        if (const json ms = member(line, "retryInMs"); ms.is_number()) {
+            const long long base = unixTime(str(line, "timestamp"));
+            if (base > 0)
+                retry["at"] = base + static_cast<long long>(ms.get<double>() / 1000.0 + 0.5);
+        }
+        retry_ = std::move(retry);
+        retryStamp_ = str(line, "timestamp");
+        ++retryChanges_;
+        return;
+    }
+    if (retry_.is_object() && !flag(line, "isSidechain")
+        && (type == "assistant" || (type == "system" && str(line, "subtype") == "turn_duration"))) {
+        retry_ = nullptr;
+        ++retryChanges_;
+    }
     // The usage limit: Claude Code writes the 429 as an assistant line and
     // goes on by itself at the reset, after a dequeue of its own prompt.
     if (type == "queue-operation") {

@@ -1915,6 +1915,7 @@ void ClaudeSession::syncMarks()
     endMark_ = tail_.turnEndCount();
     authMark_ = tail_.authFailures();
     replyMark_ = tail_.replies();
+    retryMark_ = tail_.retryChanges();
 }
 
 // A line written just now. A fork copies the earlier conversation into its
@@ -2007,6 +2008,16 @@ void ClaudeSession::pollTranscript()
         || tail_.authFailures() < authMark_ || tail_.replies() < replyMark_) { // another file
         syncMarks();
         limited_ = nullptr;
+    }
+    // Claude Code waits to retry a request (or went on): a line written just
+    // now sets it, history that ends in one is no news.
+    if (tail_.retryChanges() != retryMark_) {
+        retryMark_ = tail_.retryChanges();
+        if (tail_.retry().is_object()) {
+            if (freshLine(tail_.retryAt()) && state_ == "busy")
+                setRetry(tail_.retry());
+        } else
+            clearRetry();
     }
     // A reply works: the next login problem is news again. An authentication
     // failure Claude Code wrote just now is one (an expired or revoked token

@@ -135,6 +135,13 @@ public:
     std::size_t authFailures() const { return authFailures_; }
     const std::string &authFailedAt() const { return authFailedAt_; }
     std::size_t replies() const { return replies_; }
+    // The API retry Claude Code reports as it waits: a `system` line with
+    // subtype api_error ({"attempt", "of", "at" (epoch seconds), "status",
+    // "text"}, each left out when the line lacks it). Null again once an
+    // assistant line or a turn end follows. retryChanges() counts both.
+    const json &retry() const { return retry_; }
+    const std::string &retryAt() const { return retryStamp_; } // the timestamp of the line that set it
+    std::size_t retryChanges() const { return retryChanges_; }
     // How many turn_duration lines (a turn ended in the file) were read.
     std::size_t turnEndCount() const { return turnEndCount_; }
     // The texts Claude Code holds in its own queue: a prompt typed while a
@@ -175,6 +182,9 @@ private:
     bool wakePending_ = false; // a task notification, no answer yet
     json cache_;
     json limited_;
+    json retry_;
+    std::string retryStamp_;
+    std::size_t retryChanges_ = 0;
     std::string limitedAt_;
     std::size_t limitHits_ = 0, limitClears_ = 0, turnEndCount_ = 0;
     std::size_t authFailures_ = 0, replies_ = 0;
