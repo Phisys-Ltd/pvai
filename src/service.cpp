@@ -10,6 +10,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -19,6 +20,9 @@
 namespace pvai {
 
 constexpr const char *kLaunchLabel = "com.phisys.pvai";
+#ifdef _WIN32
+constexpr const char *kTaskName = "pvai"; // the Task Scheduler task
+#endif
 
 namespace {
 
@@ -48,6 +52,71 @@ std::string xmlUnescape(std::string text)
 }
 
 } // namespace
+
+std::string windowsTaskXml(const std::string &exe, const std::string &user)
+{
+    const std::string who = xmlEscape(user);
+    return
+        "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n"
+        "<!-- Written by pvai install-service; pvai uninstall-service removes it. -->\n"
+        "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n"
+        "  <RegistrationInfo>\n"
+        "    <Description>pvai: Claude Code sessions reachable by voice (pvai daemon)</Description>\n"
+        "  </RegistrationInfo>\n"
+        "  <Triggers>\n"
+        "    <LogonTrigger>\n"
+        "      <Enabled>true</Enabled>\n"
+        "      <UserId>" + who + "</UserId>\n"
+        "      <Repetition>\n"
+        "        <Interval>PT1M</Interval>\n"
+        "        <StopAtDurationEnd>false</StopAtDurationEnd>\n"
+        "      </Repetition>\n"
+        "    </LogonTrigger>\n"
+        // The logon trigger's repetition only starts with the next logon:
+        // this one runs it from the registration on.
+        "    <RegistrationTrigger>\n"
+        "      <Enabled>true</Enabled>\n"
+        "      <Repetition>\n"
+        "        <Interval>PT1M</Interval>\n"
+        "        <StopAtDurationEnd>false</StopAtDurationEnd>\n"
+        "      </Repetition>\n"
+        "    </RegistrationTrigger>\n"
+        "  </Triggers>\n"
+        "  <Principals>\n"
+        "    <Principal id=\"Author\">\n"
+        "      <UserId>" + who + "</UserId>\n"
+        "      <LogonType>InteractiveToken</LogonType>\n"
+        "      <RunLevel>LeastPrivilege</RunLevel>\n"
+        "    </Principal>\n"
+        "  </Principals>\n"
+        "  <Settings>\n"
+        "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n"
+        "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n"
+        "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n"
+        "    <AllowHardTerminate>true</AllowHardTerminate>\n"
+        "    <StartWhenAvailable>true</StartWhenAvailable>\n"
+        "    <AllowStartOnDemand>true</AllowStartOnDemand>\n"
+        "    <Enabled>true</Enabled>\n"
+        "    <Hidden>false</Hidden>\n"
+        "    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n"
+        "    <Priority>7</Priority>\n"
+        "    <IdleSettings>\n"
+        "      <StopOnIdleEnd>false</StopOnIdleEnd>\n"
+        "      <RestartOnIdle>false</RestartOnIdle>\n"
+        "    </IdleSettings>\n"
+        "    <RestartOnFailure>\n"
+        "      <Interval>PT1M</Interval>\n"
+        "      <Count>999</Count>\n"
+        "    </RestartOnFailure>\n"
+        "  </Settings>\n"
+        "  <Actions Context=\"Author\">\n"
+        "    <Exec>\n"
+        "      <Command>" + xmlEscape(exe) + "</Command>\n"
+        "      <Arguments>daemon --task</Arguments>\n"
+        "    </Exec>\n"
+        "  </Actions>\n"
+        "</Task>\n";
+}
 
 std::string launchAgentPlist(const std::string &exe, const std::string &home, const std::string &log)
 {
@@ -299,10 +368,90 @@ bool startLaunchAgent()
 }
 #endif
 
+#ifdef _WIN32
+// The program the task starts: pvaiw.exe next to pvai.exe (the same program
+// without a console window), else pvai.exe itself.
+std::string taskExe()
+{
+    const std::string exe = stableExe();
+    const auto slash = exe.find_last_of("/\\");
+    const std::string windowless = exe.substr(0, slash == std::string::npos ? 0 : slash + 1) + "pvaiw.exe";
+    struct stat st;
+    return ::stat(windowless.c_str(), &st) == 0 ? windowless : exe;
+}
+
+std::string taskUser()
+{
+    const char *domain = std::getenv("USERDOMAIN");
+    const std::string name = userName();
+    return domain && *domain ? std::string(domain) + "\\" + name : name;
+}
+
+bool taskInstalled()
+{
+    return runQuiet({"schtasks.exe", "/Query", "/TN", kTaskName}, true, 10000) == 0;
+}
+
+int installTask()
+{
+    setDaemonStopped(false);
+    const std::string exe = taskExe();
+    // schtasks reads the definition from a file, UTF-16 with a byte order mark.
+    const std::string path = runtimeDir() + "/pvai-task.xml";
+    {
+        const std::wstring text = sys::widen(windowsTaskXml(exe, taskUser()));
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out.write("\xFF\xFE", 2);
+        out.write(reinterpret_cast<const char *>(text.data()), static_cast<std::streamsize>(text.size() * sizeof(wchar_t)));
+        if (!out) {
+            std::fprintf(stderr, "pvai install-service: cannot write %s\n", path.c_str());
+            return 1;
+        }
+    }
+    const int status = runQuiet({"schtasks.exe", "/Create", "/TN", kTaskName, "/XML", path, "/F"}, true, 20000);
+    ::unlink(path.c_str());
+    if (status != 0) {
+        std::fputs("pvai install-service: schtasks /Create failed\n", stderr);
+        return 1;
+    }
+    std::printf("task \"%s\" starts %s daemon at every logon\n", kTaskName, exe.c_str());
+    const int fd = connectUnix(daemonSocket());
+    if (fd >= 0) {
+        sys::close(fd);
+        std::puts("installed; a daemon already runs outside the task: pvai daemon restart moves it in");
+        return 0;
+    }
+    if (runQuiet({"schtasks.exe", "/Run", "/TN", kTaskName}, true, 20000) != 0) {
+        std::fputs("pvai install-service: installed, but schtasks /Run failed\n", stderr);
+        return 1;
+    }
+    std::puts("installed and started");
+    return 0;
+}
+
+int removeTask()
+{
+    if (!taskInstalled()) {
+        std::puts("no service installed");
+        return 0;
+    }
+    // The running daemon stays; pvai daemon stop ends it.
+    if (runQuiet({"schtasks.exe", "/Delete", "/TN", kTaskName, "/F"}, true, 20000) != 0) {
+        std::fputs("pvai uninstall-service: schtasks /Delete failed\n", stderr);
+        return 1;
+    }
+    std::printf("removed the task \"%s\" (the running daemon stays: pvai daemon stop ends it)\n", kTaskName);
+    return 0;
+}
+#endif
+
 } // namespace
 
 int installService()
 {
+#ifdef _WIN32
+    return installTask();
+#endif
 #ifdef __APPLE__
     return installLaunchAgent();
 #endif
@@ -346,6 +495,9 @@ int installService()
 
 int uninstallService()
 {
+#ifdef _WIN32
+    return removeTask();
+#endif
 #ifdef __APPLE__
     return removeLaunchAgent();
 #endif
@@ -420,6 +572,9 @@ std::optional<std::string> retargetService(const std::string &text, bool plist, 
 
 void refreshServiceBinary()
 {
+#ifdef _WIN32
+    return; // the task names the installed program's path; install-service rewrites it
+#endif
 #ifdef __APPLE__
     const std::string path = agentPath();
     const bool plist = true;
@@ -451,8 +606,39 @@ void refreshServiceBinary()
     std::fprintf(stderr, "pvai: %s now starts %s (was %s); it takes effect at the next daemon restart\n", path.c_str(), stable.c_str(), old.c_str());
 }
 
+void setDaemonStopped(bool stopped)
+{
+#ifdef _WIN32
+    const std::string marker = runtimeDir() + "/stopped";
+    if (!stopped) {
+        ::unlink(marker.c_str());
+        return;
+    }
+    std::ofstream(marker) << "pvai daemon stop\n";
+#else
+    (void)stopped;
+#endif
+}
+
+bool daemonStoppedOnPurpose()
+{
+#ifdef _WIN32
+    struct stat st;
+    if (::stat((runtimeDir() + "/stopped").c_str(), &st) != 0)
+        return false;
+    // Older than the last boot: forgotten, as a stop is on POSIX.
+    const auto bootedAt = std::time(nullptr) - static_cast<std::time_t>(GetTickCount64() / 1000);
+    return st.st_mtime >= bootedAt;
+#else
+    return false;
+#endif
+}
+
 bool startServiceDaemon()
 {
+#ifdef _WIN32
+    return taskInstalled() && runQuiet({"schtasks.exe", "/Run", "/TN", kTaskName}, true, 10000) == 0;
+#endif
 #ifdef __APPLE__
     return startLaunchAgent();
 #endif

@@ -581,6 +581,10 @@ int runDaemonControl(bool restart, bool force)
 {
     bool refused = false;
     int older = 0; // sessions whose `pvai run` is not this version
+    // Before the shutdown: the Windows task's keepalive must not start it
+    // again in between (service.h). Taken back when it did not stop.
+    if (!restart)
+        setDaemonStopped(true);
     const Talk talk = talkToDaemon(false, true, {{"type", "shutdown"}, {"ref", "cli"}, {"force", force}}, 5000,
                                    [&](Conn &, const json &message) {
         const std::string type = message.is_object() ? message.value("type", "") : "";
@@ -610,6 +614,8 @@ int runDaemonControl(bool restart, bool force)
             return 0;
         }
     } else {
+        if (talk == Talk::Timeout || talk == Talk::Closed || refused)
+            setDaemonStopped(false);
         if (talk == Talk::Timeout) {
             std::fprintf(stderr, "pvai: the daemon did not answer\n");
             return 1;
@@ -1588,6 +1594,23 @@ int main(int argc, char **argv)
             && (args.size() == 2 || (args.size() == 3 && args[2] == "--force")))
             return runDaemonControl(args[1] == "restart", args.size() == 3);
         if (verb == "daemon") {
+            // Started by the Windows logon task, which also runs every minute
+            // to bring a crashed daemon back: a deliberate stop stands.
+            const bool fromTask = args.size() == 2 && args[1] == "--task";
+            if (fromTask && daemonStoppedOnPurpose())
+                return 0;
+#ifdef _WIN32
+            // Started without a console (pvaiw.exe from the logon task): no
+            // stdout or stderr, so the daemon writes its log itself.
+            if (!GetStdHandle(STD_ERROR_HANDLE)) {
+                const std::string log = runtimeDir() + "/daemon.log";
+                rotateLog(log);
+                std::freopen(log.c_str(), "a", stdout);
+                std::freopen(log.c_str(), "a", stderr);
+                std::setvbuf(stdout, nullptr, _IONBF, 0);
+                std::setvbuf(stderr, nullptr, _IONBF, 0);
+            }
+#endif
             int port = kDefaultPort;
             if (args.size() == 3 && args[1] == "--port")
                 port = std::atoi(args[2].c_str());

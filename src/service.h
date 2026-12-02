@@ -10,6 +10,11 @@ namespace pvai {
 
 int installService();
 int uninstallService();
+// The Task Scheduler task for the daemon on Windows: started at `user`'s
+// logon ("DOMAIN\\name"), runs `exe daemon` in that user's session without
+// elevation, is restarted a minute after a failure and has no time limit.
+// Pure; registered by installService() on Windows (task "pvai").
+std::string windowsTaskXml(const std::string &exe, const std::string &user);
 // The LaunchAgent property list for the daemon: exe is the absolute path of
 // pvai, home the owner's home directory, log the file launchd appends the
 // daemon's output to. Pure; written by installService() on macOS.
@@ -26,5 +31,13 @@ std::optional<std::string> retargetService(const std::string &text, bool plist, 
 // Homebrew upgrade moved it), rewrites that one path and prints one line.
 // Nothing is reloaded or restarted: it takes effect at the next daemon restart.
 void refreshServiceBinary();
+// Windows: the logon task also runs every minute to bring a crashed daemon
+// back (Task Scheduler restarts only a task that failed to start). A
+// `pvai daemon stop` is kept with a marker in the runtime directory: a
+// daemon started by the task (`daemon --task`) leaves at once while it is
+// there and the machine has not restarted since. Anything that starts the
+// daemon on purpose clears it. No-ops elsewhere.
+void setDaemonStopped(bool stopped);
+bool daemonStoppedOnPurpose();
 
 } // namespace pvai

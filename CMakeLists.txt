@@ -78,6 +78,12 @@ if(WIN32)
     # The manifest makes the narrow APIs UTF-8 (src/windows/pvai.manifest).
     enable_language(RC)
     target_sources(pvai PRIVATE src/windows/pvai.rc)
+    # pvaiw.exe: the same program without a console window, for the logon
+    # task (pvai install-service); it writes the daemon log itself.
+    add_executable(pvaiw WIN32 src/main.cpp src/windows/pvai.rc)
+    target_include_directories(pvaiw PRIVATE third_party/qrcodegen)
+    target_compile_options(pvaiw PRIVATE -Wall -Wextra)
+    target_link_libraries(pvaiw PRIVATE pvai_core) # MinGW calls main() in a GUI program too
 endif()
 
 install(TARGETS pvai RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

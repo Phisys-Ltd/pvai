@@ -29,5 +29,16 @@ int main()
     check(has(odd, "/Users/o&apos;neil &quot;q&quot;/.local/bin"), "home escaped");
     check(has(odd, "<string>/tmp/l&amp;g</string>"), "log escaped");
     check(!has(odd, "A&B") && !has(odd, "<x>"), "no raw specials");
+
+    // windowsTaskXml(): the logon task on Windows.
+    const std::string task = windowsTaskXml("C:/Users/A&B/pvai/pvaiw.exe", "TITAN\\o<n>");
+    auto has = [&](const std::string &part) { return task.find(part) != std::string::npos; };
+    check(has("<Command>C:/Users/A&amp;B/pvai/pvaiw.exe</Command>") && has("<Arguments>daemon --task</Arguments>"),
+          "task: the program, escaped, runs `daemon --task`");
+    check(has("<LogonTrigger>") && has("<UserId>TITAN\\o&lt;n&gt;</UserId>") && has("<RegistrationTrigger>"),
+          "task: at the user's logon and from the registration on");
+    check(has("<Interval>PT1M</Interval>") && has("<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>")
+              && has("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>") && has("<RunLevel>LeastPrivilege</RunLevel>"),
+          "task: every minute while none runs, no time limit, not elevated");
     return finish();
 }

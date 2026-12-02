@@ -176,6 +176,8 @@ void spawnDaemon()
 {
     if (daemonLockHeld())
         return; // starting: the socket comes
+    // Started on purpose: a `pvai daemon stop` no longer holds (service.h).
+    setDaemonStopped(false);
     // Installed as a service: the daemon belongs to systemd, not to us.
     if (startServiceDaemon())
         return;
