@@ -612,6 +612,28 @@ std::string surveyAbove(const Screen &screen, int top)
 // The mark of the prompt box and of a focused select row: ❯.
 const std::string kPromptMark = "\xE2\x9D\xAF";
 
+} // namespace
+
+std::size_t pointerLen(const std::string &row, std::size_t from)
+{
+    if (row.compare(from, kPromptMark.size(), kPromptMark) == 0)
+        return kPromptMark.size();
+    if (row.compare(from, 2, "> ") == 0 || row.compare(from, 3, ">\xC2\xA0") == 0)
+        return 1;
+    return 0;
+}
+
+std::string lowerLetters(const std::string &text)
+{
+    std::string out;
+    for (const char c : text)
+        if (std::isalpha(static_cast<unsigned char>(c)))
+            out += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return out;
+}
+
+namespace {
+
 // Claude Code draws a no-break space after the mark: `text` with each as a space.
 std::string spaceNbsp(std::string text)
 {
@@ -644,12 +666,8 @@ bool footerRow(const std::string &row)
 bool numberedRow(const std::string &row, std::string *id = nullptr, std::string *label = nullptr)
 {
     std::string t = trim(row, " ");
-    for (const char *mark : {kPromptMark.c_str(), ">"}) {
-        if (t.compare(0, std::strlen(mark), mark) == 0) {
-            t = trim(t.substr(std::strlen(mark)), " ");
-            break;
-        }
-    }
+    if (const std::size_t mark = pointerLen(t); mark > 0)
+        t = trim(t.substr(mark), " ");
     std::size_t digits = 0;
     while (digits < t.size() && digits < 3 && std::isdigit(static_cast<unsigned char>(t[digits])))
         ++digits;
@@ -818,7 +836,7 @@ std::optional<std::vector<std::string>> screenMoveTo(const std::string &text, co
         if (!numberedRow(row, &rowId))
             continue;
         const std::string t = trim(row, " ");
-        if (t.compare(0, kPromptMark.size(), kPromptMark) == 0 || t[0] == '>')
+        if (pointerLen(t) > 0)
             cursor = static_cast<int>(ids.size());
         if (rowId == id)
             target = static_cast<int>(ids.size());
@@ -841,41 +859,34 @@ std::vector<std::pair<std::string, std::string>> surveyOptions(const std::string
 
 AddDirAction addDirAction(const Screen &screen, const std::string &dir)
 {
-    auto letters = [](const std::string &text) {
-        std::string out;
-        for (const char c : text)
-            if (std::isalpha(static_cast<unsigned char>(c)))
-                out += c;
-        return out;
-    };
-    const std::string want = letters(dir);
+    const std::string want = lowerLetters(dir);
     std::string all;
     int yesRow = -1;
     for (int r = 0; r < screen.rows(); ++r) {
         const std::string row = screen.row(r);
-        all += letters(row);
-        if (row.find("Yes, add it") != std::string::npos)
+        all += lowerLetters(row);
+        if (std::string label; numberedRow(row, nullptr, &label) && label.compare(0, 3, "Yes") == 0)
             yesRow = r;
     }
-    static const std::string head = "Addinganewdirectory", tail = "Thissession", repo = "Thisdirectoryispart";
+    static const std::string head = "addinganewdirectory", repo = "partoftherepository";
     const auto at = all.find(head);
     if (want.empty() || at == std::string::npos)
         return AddDirAction::Gone;
-    const auto plain = all.find(tail, at + head.size());
-    const auto inRepo = all.find(repo, at + head.size());
+    // Only the exact inbox path counts; the words after it are ignored (they
+    // change with Claude Code's versions).
+    if (all.compare(at + head.size(), want.size(), want) != 0)
+        return AddDirAction::Gone;
     // The variant that says the directory is part of a repository would
     // trust the whole repository: never answered by pvai (Gone), the owner
     // sees it as a screen dialog.
-    if (plain == std::string::npos || (inRepo != std::string::npos && inRepo < plain))
+    if (all.find(repo, at + head.size()) != std::string::npos)
         return AddDirAction::Gone;
-    const auto end = plain;
-    if (all.compare(at + head.size(), end - at - head.size(), want) != 0)
-        return AddDirAction::Gone;
-    // Only the known old wording: no other note between the question and the options.
-    if (all.compare(end, 21, "Thissessionwillbeable") != 0)
-        return AddDirAction::Gone;
-    if (yesRow >= 0 && screen.row(yesRow).find(kPromptMark) != std::string::npos)
-        return AddDirAction::Enter;
+    if (yesRow >= 0) {
+        const std::string row = screen.row(yesRow);
+        const auto from = row.find_first_not_of(' ');
+        if (from != std::string::npos && pointerLen(row, from) > 0)
+            return AddDirAction::Enter;
+    }
     return AddDirAction::Down;
 }
 
@@ -917,7 +928,7 @@ std::string screenDialog(const Screen &screen)
                 continue;
             ++seen2;
             const std::string t = trim(row, " ");
-            if (t.compare(0, kPromptMark.size(), kPromptMark) == 0 && numberedRow(row)) {
+            if (pointerLen(t) > 0 && numberedRow(row)) {
                 footer = screen.rows() - 1;
                 while (footer > r && trim(screen.row(footer), " ").empty())
                     --footer;
@@ -965,7 +976,7 @@ bool promptBox(const Screen &screen, std::string &text, bool *shell, int *topRul
         // "!" and a space; Claude Code draws a no-break space there.
         const bool bang = from != std::string::npos
             && (first.compare(from, 2, "! ") == 0 || first.compare(from, 3, "!\xC2\xA0") == 0);
-        if (from == std::string::npos || (!bang && first.compare(from, kPromptMark.size(), kPromptMark) != 0)) {
+        if (from == std::string::npos || (!bang && pointerLen(first, from) == 0)) {
             below = r;
             continue;
         }
@@ -1001,9 +1012,10 @@ int promptLinesShown(const Screen &screen, const std::string &text)
         const std::string row = spaceNbsp(screen.row(r));
         // A sent prompt starts at the left edge; an indented mark is the
         // highlighted row of the slash command menu over the box.
-        if (row.compare(0, kPromptMark.size(), kPromptMark) != 0)
+        const std::size_t mark = pointerLen(row);
+        if (mark == 0)
             continue;
-        const auto start = row.find_first_not_of(' ', kPromptMark.size());
+        const auto start = row.find_first_not_of(' ', mark);
         if (start != std::string::npos && row.compare(start, first.size(), first) == 0)
             ++count;
     }
@@ -1047,8 +1059,8 @@ bool promptStands(const Screen &screen, const std::string &text)
     if (!promptBox(screen, box))
         return false;
     std::string shown = flat(box);
-    if (shown.compare(0, kPromptMark.size(), kPromptMark) == 0)
-        shown = trim(shown.substr(kPromptMark.size()), " ");
+    if (const std::size_t mark = pointerLen(shown); mark > 0)
+        shown = trim(shown.substr(mark), " ");
     const std::string want = flat(text);
     if (want.empty())
         return false;

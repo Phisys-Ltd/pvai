@@ -471,10 +471,18 @@ daemon knows every live one on its host.
   arrow, or a hint line such as "Enter to confirm"; after 5 s without a
   prompt box any settled screen) is reported with `dialogInfo.text` and its
   options. The only one `pvai` answers itself is the known add-dir question
-  for its own inbox ("This session will be able to ..."); one that says the
-  directory is part of a repository, or any unknown wording, is left to the
+  for its own inbox, recognised by its structure since 0.9.6 (letters only,
+  upper and lower case alike: "Adding a new directory", then exactly the inbox
+  path, and an option row starting with "Yes"; the explanation after the path
+  is ignored, so a new wording of it still counts); one that says the
+  directory is part of a repository, or any other unrecognised screen, is left to the
   owner, whose keys (`key:down`, `key:enter`, ...) go through as for any
-  `screen` dialog. The wrapper logs such a dialog ("start dialog: ...").
+  `screen` dialog. The wrapper logs such a dialog ("start dialog: ..."), the
+  first one with its size and a flattened copy of the screen. The selection
+  arrow and the prompt row count with "❯" or, as Claude Code draws it on a
+  terminal it thinks lacks Unicode, ">" and a space (since 0.9.6). While the
+  prompt box has never shown, the wrapper looks at a reported start dialog
+  again every 2 s and 0.7 s after keys went in, so a box drawn later clears it.
 - `dialogInfo`: while `dialog` is set, what it is about, else `null` (a `screen` dialog of a failed Return also has `reason: "update-installed"` since 0.5.80, see "Delivery"):
   ```json
   {"tool": "Bash", "text": "git push origin main", "description": "Push the branch",

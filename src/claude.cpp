@@ -843,6 +843,8 @@ void ClaudeSession::onHook(const json &event)
 
     const bool trust = dialog_ == "trust"; // answered in the terminal: the next hook says so
     const bool screenDialog = dialog_ == "screen"; // a dialog before the start (add-dir) read off the screen
+    if (name == "SessionStart" && screenDialog)
+        host_.log(id_ + ": SessionStart hook arrived while in a screen dialog");
     if (name == "UserPromptSubmit" || name == "Stop" || name == "SessionStart") // only these end a dialog
         dialog_.clear();
     if (name == "UserPromptSubmit" || name == "Stop" || name == "SessionStart")
