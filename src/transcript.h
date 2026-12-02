@@ -6,7 +6,7 @@
 
 #include "common.h"
 
-#include <sys/types.h>
+#include "sys.h"
 
 #include <deque>
 #include <filesystem>

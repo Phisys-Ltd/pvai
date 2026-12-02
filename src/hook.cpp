@@ -3,7 +3,7 @@
 // exit 0 whatever happens, nothing at all outside a `pvai run` session.
 #include "common.h"
 
-#include <unistd.h>
+#include "sys.h"
 
 #include <cstdio>
 #include <iostream>
@@ -28,7 +28,7 @@ int runHook()
     if (fd < 0)
         return 0;
     sendLine(fd, {{"type", "hook"}, {"id", id}, {"event", event}});
-    ::close(fd);
+    sys::close(fd);
     return 0;
 }
 
@@ -57,7 +57,7 @@ int runStatusline(const std::string &chain)
     if (id && *id && socket && *socket && status.is_object()) {
         if (const int fd = connectUnix(socket); fd >= 0) {
             sendLine(fd, {{"type", "status"}, {"id", id}, {"status", status}});
-            ::close(fd);
+            sys::close(fd);
         }
     }
     if (!chain.empty()) {

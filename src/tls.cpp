@@ -10,10 +10,7 @@
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 
-#include <fcntl.h>
-#include <poll.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#include "sys.h"
 
 #include <cstring>
 #include <fstream>
@@ -91,13 +88,18 @@ bool makeIdentity(const std::string &commonName, std::string &keyPem, std::strin
         BIGNUM *number = BN_bin2bn(serial, sizeof serial, nullptr);
         ok = X509_set_version(cert, 2) && number && BN_to_ASN1_INTEGER(number, X509_get_serialNumber(cert))
             && X509_gmtime_adj(X509_getm_notBefore(cert), -86400)
-            && X509_gmtime_adj(X509_getm_notAfter(cert), 100L * 365 * 86400);
+            // 100 years as days: in seconds it does not fit a 32-bit long (Windows).
+            && X509_time_adj_ex(X509_getm_notAfter(cert), 100 * 365, 0, nullptr);
         BN_free(number);
-        X509_NAME *name = X509_get_subject_name(cert);
-        ok = ok
+        // A name of its own, set as subject and issuer: OpenSSL 4 hands out the
+        // certificate's subject name as const.
+        X509_NAME *name = X509_NAME_new();
+        ok = ok && name
             && X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_UTF8,
                                           reinterpret_cast<const unsigned char *>(commonName.c_str()), -1, -1, 0)
-            && X509_set_issuer_name(cert, name) && X509_set_pubkey(cert, key) && X509_sign(cert, key, nullptr) > 0;
+            && X509_set_subject_name(cert, name) && X509_set_issuer_name(cert, name) && X509_set_pubkey(cert, key)
+            && X509_sign(cert, key, nullptr) > 0;
+        X509_NAME_free(name);
     }
     if (ok) {
         BIO *k = BIO_new(BIO_s_mem()), *c = BIO_new(BIO_s_mem());
@@ -144,7 +146,7 @@ TlsStream::~TlsStream()
 {
     SSL_shutdown(ssl_); // a close_notify if it fits; no waiting for the answer
     SSL_free(ssl_);
-    ::close(fd_);
+    sys::close(fd_);
 }
 
 long TlsStream::read(char *buffer, std::size_t size)
@@ -195,7 +197,7 @@ TlsAccept::~TlsAccept()
     if (ssl_)
         SSL_free(ssl_);
     if (fd_ >= 0)
-        ::close(fd_);
+        sys::close(fd_);
 }
 
 TlsAccept::Step TlsAccept::step()

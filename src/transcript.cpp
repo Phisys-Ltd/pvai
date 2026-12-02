@@ -2,7 +2,7 @@
 #include "text.h"
 #include "session.h"
 
-#include <sys/stat.h>
+#include "sys.h"
 
 #include <algorithm>
 #include <cctype>

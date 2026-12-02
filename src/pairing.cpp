@@ -2,11 +2,8 @@
 #include "files.h"
 #include "text.h"
 
-#include <fcntl.h>
-#include <unistd.h>
+#include "sys.h"
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
 
 #include <algorithm>
 #include <cstdio>

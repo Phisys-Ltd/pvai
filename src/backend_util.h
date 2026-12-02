@@ -4,8 +4,7 @@
 #include "common.h"
 #include "session.h"
 
-#include <sys/stat.h>
-#include <unistd.h>
+#include "sys.h"
 
 #include <cstdlib>
 #include <string>

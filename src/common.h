@@ -1,10 +1,10 @@
 // Paths, the token, sockets and the line-framed connection every part of pvai
-// shares. Everything here works on Linux and macOS.
+// shares. Everything here works on Linux, macOS and Windows (sys.h).
 #pragma once
 
 #include <nlohmann/json.hpp>
 
-#include <sys/types.h>
+#include "sys.h"
 
 #include <cctype>
 #include <functional>

@@ -3,12 +3,7 @@
 #include "backend_util.h"
 #include "transcript.h"
 
-#include <fcntl.h>
-#include <poll.h>
-#include <signal.h>
-#include <sys/socket.h>
-#include <sys/wait.h>
-#include <unistd.h>
+#include "sys.h"
 
 #include <algorithm>
 #include <thread>
@@ -425,7 +420,7 @@ void KimiSession::loaded()
 bool KimiLink::open(const std::string &program)
 {
     int pair[2];
-    if (::socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) // SOCK_CLOEXEC is Linux only
+    if (sys::socketPair(pair) != 0) // SOCK_CLOEXEC is Linux only
         return false;
     setCloseOnExec(pair[0]);
     setCloseOnExec(pair[1]);
@@ -439,11 +434,11 @@ bool KimiLink::open(const std::string &program)
     options.err = Stdio::append(log);
     const pid_t pid = spawnChild(options);
     if (pid < 0) {
-        ::close(pair[0]);
-        ::close(pair[1]);
+        sys::close(pair[0]);
+        sys::close(pair[1]);
         return false;
     }
-    ::close(pair[1]);
+    sys::close(pair[1]);
     setNonBlocking(pair[0]);
     child_ = pid;
     conn_ = std::make_unique<Conn>(pair[0]);
@@ -455,7 +450,7 @@ void KimiLink::close()
 {
     // No waiting on the daemon's loop: the agent is reaped by reapClosed().
     if (child_ > 0) {
-        ::kill(child_, SIGTERM);
+        sys::kill(child_, SIGTERM);
         closed_.push_back({child_, std::chrono::steady_clock::now() + std::chrono::seconds(2)});
         child_ = -1;
     }
@@ -467,12 +462,12 @@ void KimiLink::reapClosed()
 {
     const auto now = std::chrono::steady_clock::now();
     for (auto it = closed_.begin(); it != closed_.end();) {
-        if (::waitpid(it->pid, nullptr, WNOHANG) != 0) { // reaped (or not ours any more)
+        if (sys::waitpid(it->pid, nullptr, WNOHANG) != 0) { // reaped (or not ours any more)
             it = closed_.erase(it);
             continue;
         }
         if (now >= it->killAt && !it->killed) {
-            ::kill(it->pid, SIGKILL);
+            sys::kill(it->pid, SIGKILL);
             it->killed = true;
         }
         ++it;
@@ -490,8 +485,8 @@ KimiLink::~KimiLink()
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     for (const auto &c : closed_) {
-        ::kill(c.pid, SIGKILL);
-        ::waitpid(c.pid, nullptr, 0);
+        sys::kill(c.pid, SIGKILL);
+        sys::waitpid(c.pid, nullptr, 0);
     }
 }
 

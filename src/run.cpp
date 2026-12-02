@@ -9,19 +9,16 @@
 #include "service.h"
 #include "text.h"
 
-#include <fcntl.h>
-#include <poll.h>
-#include <signal.h>
+#include "sys.h"
+#ifndef _WIN32
 #include <sys/file.h>
 #include <sys/ioctl.h>
-#include <sys/socket.h>
-#include <sys/wait.h>
 #include <termios.h>
-#include <unistd.h>
+#endif
 
-#ifdef __APPLE__
+#if defined(__APPLE__)
 #include <util.h>
-#else
+#elif !defined(_WIN32)
 #include <pty.h>
 #endif
 
@@ -47,50 +44,121 @@ using Clock = std::chrono::steady_clock;
 
 pid_t g_child = -1;
 int g_winchPipe[2] = {-1, -1};
+// What the owner types: stdin, on Windows a socket the console reader fills
+// (sys::consoleInput), since the loops poll sockets only there.
+int g_input = STDIN_FILENO;
+#ifndef _WIN32
 termios g_savedTermios;
+#endif
 bool g_rawTerminal = false;
 
 void restoreTerminal()
 {
     if (g_rawTerminal) {
+#ifndef _WIN32 // sys::consoleRaw restores the console at exit itself
         ::tcsetattr(STDIN_FILENO, TCSAFLUSH, &g_savedTermios);
+#endif
         g_rawTerminal = false;
     }
 }
 
+// The terminal's state before raw mode, to go back to (and, on POSIX, the
+// modes the pseudo-terminal starts with).
+void saveTerminal()
+{
+#ifndef _WIN32
+    ::tcgetattr(STDIN_FILENO, &g_savedTermios);
+#endif
+}
+
+// The owner's terminal size (TIOCGWINSZ); false when there is none.
+bool terminalSize(winsize &size)
+{
+#ifdef _WIN32
+    return sys::consoleSize(size);
+#else
+    return ::ioctl(STDIN_FILENO, TIOCGWINSZ, &size) == 0;
+#endif
+}
+
+// The pseudo-terminal's size (TIOCSWINSZ): the child gets a resize.
+void setPtySize(int master, const winsize &size)
+{
+#ifdef _WIN32
+    sys::resizePty(master, size.ws_row, size.ws_col);
+#else
+    ::ioctl(master, TIOCSWINSZ, &size);
+#endif
+}
+
+#ifndef _WIN32
 void onWinch(int)
 {
     const int saved = errno;
-    [[maybe_unused]] const auto n = ::write(g_winchPipe[1], "w", 1);
+    [[maybe_unused]] const auto n = sys::write(g_winchPipe[1], "w", 1);
     errno = saved;
 }
+#endif
 
 // The terminal as it is now (g_savedTermios) goes raw, and back at exit.
 void enterRawTerminal()
 {
+#ifdef _WIN32
+    sys::consoleRaw();
+    g_rawTerminal = true;
+#else
     termios raw = g_savedTermios;
     ::cfmakeraw(&raw);
     ::tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw);
     g_rawTerminal = true;
     std::atexit(restoreTerminal);
+#endif
 }
 
 // A resize of the terminal makes g_winchPipe[0] readable.
 void watchWindowSize()
 {
-    if (::pipe(g_winchPipe) == 0) {
+#ifdef _WIN32
+    // One reader thread for both: the typed bytes become g_input, size
+    // changes g_winchPipe[0]. A stdin that is no console (a pipe) is copied
+    // into a socket by a thread of its own.
+    g_input = sys::consoleInput(&g_winchPipe[0]);
+    if (g_input < 0) {
+        HANDLE in = GetStdHandle(STD_INPUT_HANDLE), copy = nullptr;
+        if (in && in != INVALID_HANDLE_VALUE
+            && DuplicateHandle(GetCurrentProcess(), in, GetCurrentProcess(), &copy, 0, FALSE, DUPLICATE_SAME_ACCESS))
+            g_input = sys::bridgeFromHandle(copy);
+    }
+    if (g_input >= 0)
+        setNonBlocking(g_input);
+#else
+    if (sys::pipe(g_winchPipe) == 0) {
         setNonBlocking(g_winchPipe[0]);
         setCloseOnExec(g_winchPipe[0]);
         setCloseOnExec(g_winchPipe[1]);
         ::signal(SIGWINCH, onWinch);
     }
+#endif
 }
 
 void forwardSignal(int signal)
 {
     if (g_child > 0)
-        ::kill(g_child, signal);
+        sys::kill(g_child, signal);
 }
+
+#ifdef _WIN32
+// The console window closes, the user logs off or the system shuts down:
+// what SIGHUP and SIGTERM are on POSIX. Ctrl+C and Ctrl+Break belong to the
+// child (raw mode delivers Ctrl+C as a key anyway).
+BOOL WINAPI onConsoleEvent(DWORD event)
+{
+    if (event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT)
+        return TRUE;
+    forwardSignal(SIGHUP);
+    return FALSE;
+}
+#endif
 
 // True while a daemon holds its lock: it runs, or is just starting and has
 // not bound its socket yet. Nobody should be started then.
@@ -99,8 +167,8 @@ bool daemonLockHeld()
     const int fd = ::open((runtimeDir() + "/daemon.lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     if (fd < 0)
         return false;
-    const bool held = ::flock(fd, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK;
-    ::close(fd); // also gives up a lock we just took
+    const bool held = !sys::tryLock(fd) && errno == EWOULDBLOCK;
+    sys::close(fd); // also gives up a lock we just took
     return held;
 }
 
@@ -170,7 +238,7 @@ bool writeTerminal(int fd, const char *data, std::size_t size)
     std::size_t done = 0;
     const auto deadline = Clock::now() + std::chrono::seconds(5);
     while (done < size) {
-        const ssize_t n = ::write(fd, data + done, size - done);
+        const ssize_t n = sys::write(fd, data + done, size - done);
         if (n > 0) {
             done += static_cast<std::size_t>(n);
             continue;
@@ -199,12 +267,12 @@ bool writeTerminal(int fd, const std::string &data)
 void reapChild(pid_t pid, int *status, Clock::time_point deadline)
 {
     for (;;) {
-        const pid_t r = ::waitpid(pid, status, WNOHANG);
+        const pid_t r = sys::waitpid(pid, status, WNOHANG);
         if (r == pid || (r < 0 && errno != EINTR))
             return;
         if (r == 0 && Clock::now() >= deadline) {
-            ::kill(pid, SIGKILL);
-            while (::waitpid(pid, status, 0) < 0 && errno == EINTR) {
+            sys::kill(pid, SIGKILL);
+            while (sys::waitpid(pid, status, 0) < 0 && errno == EINTR) {
             }
             return;
         }
@@ -468,8 +536,8 @@ int runWrapper(const WrapperOptions &options)
     size.ws_row = 40;
     size.ws_col = 120;
     if (tty) {
-        ::tcgetattr(STDIN_FILENO, &g_savedTermios);
-        ::ioctl(STDIN_FILENO, TIOCGWINSZ, &size);
+        saveTerminal();
+        terminalSize(size);
         // A terminal that does not know its size (an ssh without a pty size)
         // says 0x0.
         if (size.ws_row == 0 || size.ws_col == 0) {
@@ -489,7 +557,7 @@ int runWrapper(const WrapperOptions &options)
     if (detached) {
         // listenUnix replaces a socket file: not one a live wrapper answers on.
         if (const int probe = connectUnix(viewerPath); probe >= 0) {
-            ::close(probe);
+            sys::close(probe);
             std::fprintf(stderr, "pvai: session %s is running already\n", id.c_str());
             return 1;
         }
@@ -518,6 +586,25 @@ int runWrapper(const WrapperOptions &options)
             childArgv.push_back(arg.data());
         childArgv.push_back(nullptr);
         const std::string failure = "pvai: cannot run " + command[0] + ": ";
+#ifdef _WIN32
+        // A pseudo console (ConPTY) instead of forkpty; the environment is
+        // ours plus childEnv, as after the setenv calls below.
+        ChildOptions child;
+        child.argv = command;
+        child.search = true;
+        child.dropEnv = false;
+        child.env = childEnv;
+        child.ptyRows = size.ws_row;
+        child.ptyCols = size.ws_col;
+        child.ptyMaster = &master;
+        g_child = spawnChild(child);
+        if (g_child < 0) {
+            std::fprintf(stderr, "%s%s\n", failure.c_str(), std::strerror(errno));
+            return false;
+        }
+        setNonBlocking(master);
+        return true;
+#else
         g_child = ::forkpty(&master, nullptr, tty ? &g_savedTermios : nullptr, &size);
         if (g_child < 0) {
             std::perror("pvai: forkpty");
@@ -529,14 +616,15 @@ int runWrapper(const WrapperOptions &options)
                 ::setenv(name.c_str(), value.c_str(), 1);
             ::execvp(childArgv[0], childArgv.data());
             const char *reason = std::strerror(errno);
-            [[maybe_unused]] const auto w1 = ::write(STDERR_FILENO, failure.data(), failure.size());
-            [[maybe_unused]] const auto w2 = ::write(STDERR_FILENO, reason, std::strlen(reason));
-            [[maybe_unused]] const auto w3 = ::write(STDERR_FILENO, "\n", 1);
+            [[maybe_unused]] const auto w1 = sys::write(STDERR_FILENO, failure.data(), failure.size());
+            [[maybe_unused]] const auto w2 = sys::write(STDERR_FILENO, reason, std::strlen(reason));
+            [[maybe_unused]] const auto w3 = sys::write(STDERR_FILENO, "\n", 1);
             ::_exit(127);
         }
         setNonBlocking(master);
         setCloseOnExec(master);
         return true;
+#endif
     };
     if (!spawn())
         return 1;
@@ -549,8 +637,12 @@ int runWrapper(const WrapperOptions &options)
         enterRawTerminal();
     }
     watchWindowSize();
+#ifdef _WIN32
+    SetConsoleCtrlHandler(onConsoleEvent, TRUE);
+#else
     ::signal(SIGTERM, forwardSignal);
     ::signal(SIGHUP, forwardSignal);
+#endif
 
     Draft draft;
     ModeTracker modes;
@@ -571,7 +663,7 @@ int runWrapper(const WrapperOptions &options)
         if (const int fd = ::open((runtimeDir() + "/daemon.log").c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600); fd >= 0) {
             const std::string line = "pvai: session " + id + ": add-dir dialog: " + what + "\n";
             writeAll(fd, line.data(), line.size());
-            ::close(fd);
+            sys::close(fd);
         }
     };
     // Before the prompt box has shown for the first time, any screen that
@@ -582,7 +674,7 @@ int runWrapper(const WrapperOptions &options)
         if (const int fd = ::open((runtimeDir() + "/daemon.log").c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600); fd >= 0) {
             const std::string line = "pvai: session " + id + ": start dialog: " + what + "\n";
             writeAll(fd, line.data(), line.size());
-            ::close(fd);
+            sys::close(fd);
         }
     };
     // A dialog no hook reports (a picker, a notice to confirm): read off
@@ -755,17 +847,17 @@ int runWrapper(const WrapperOptions &options)
         if (nudge) {
             winsize smaller = size;
             --smaller.ws_col;
-            ::ioctl(master, TIOCSWINSZ, &smaller);
+            setPtySize(master, smaller);
             resizeBackAt = Clock::now() + std::chrono::milliseconds(120);
         } else {
-            ::ioctl(master, TIOCSWINSZ, &size);
+            setPtySize(master, size);
         }
     };
 
     // After a restart's child has ended: the same conversation in a fresh
     // pseudo-terminal, with the screen state of a new start.
     auto relaunch = [&]() -> bool {
-        ::close(master);
+        sys::close(master);
         command = resumeCommand(command, *restartWith);
         restartWith.reset();
         restartKillAt.reset();
@@ -853,7 +945,7 @@ int runWrapper(const WrapperOptions &options)
     for (;;) {
         std::vector<pollfd> fds;
         fds.push_back({master, static_cast<short>(POLLIN | (toMaster.empty() ? 0 : POLLOUT)), 0});
-        fds.push_back({stdinOpen ? STDIN_FILENO : -1, POLLIN, 0});
+        fds.push_back({stdinOpen ? g_input : -1, POLLIN, 0});
         fds.push_back({g_winchPipe[0], POLLIN, 0});
         fds.push_back({daemon ? daemon->fd() : -1, static_cast<short>(POLLIN | (daemon && daemon->wantsWrite() ? POLLOUT : 0)), 0});
         fds.push_back({viewerListen, POLLIN, 0});
@@ -890,7 +982,7 @@ int runWrapper(const WrapperOptions &options)
 
         if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
             char buffer[65536];
-            const ssize_t n = ::read(master, buffer, sizeof buffer);
+            const ssize_t n = sys::read(master, buffer, sizeof buffer);
             if (n > 0) {
                 if (!detached)
                     writeTerminal(STDOUT_FILENO, buffer, static_cast<std::size_t>(n));
@@ -928,13 +1020,13 @@ int runWrapper(const WrapperOptions &options)
             }
         }
         if ((fds[0].revents & POLLOUT) && !toMaster.empty()) {
-            const ssize_t n = ::write(master, toMaster.data(), toMaster.size());
+            const ssize_t n = sys::write(master, toMaster.data(), toMaster.size());
             if (n > 0)
                 toMaster.erase(0, static_cast<std::size_t>(n));
         }
         if (fds[1].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) {
             char buffer[4096];
-            const ssize_t n = (fds[1].revents & POLLNVAL) ? -1 : ::read(STDIN_FILENO, buffer, sizeof buffer);
+            const ssize_t n = (fds[1].revents & POLLNVAL) ? -1 : sys::read(g_input, buffer, sizeof buffer);
             if (n > 0)
                 userBytes(buffer, static_cast<std::size_t>(n));
             else if (n == 0 || (fds[1].revents & POLLNVAL) || (errno != EINTR && errno != EAGAIN))
@@ -942,10 +1034,10 @@ int runWrapper(const WrapperOptions &options)
         }
         if (fds[2].revents & POLLIN) {
             char drain[64];
-            while (::read(g_winchPipe[0], drain, sizeof drain) > 0) {
+            while (sys::read(g_winchPipe[0], drain, sizeof drain) > 0) {
             }
             winsize now{};
-            if (tty && ::ioctl(STDIN_FILENO, TIOCGWINSZ, &now) == 0)
+            if (tty && terminalSize(now))
                 resize(now.ws_row, now.ws_col, false);
         }
         if (daemon && fds[3].revents) {
@@ -1012,7 +1104,7 @@ int runWrapper(const WrapperOptions &options)
             }
         }
         if (fds[4].revents & POLLIN) {
-            if (const int fd = ::accept(viewerListen, nullptr, nullptr); fd >= 0) {
+            if (const int fd = sys::accept(viewerListen, nullptr, nullptr); fd >= 0) {
                 auto viewer = std::make_unique<Viewer>();
                 viewer->conn = std::make_unique<Conn>(fd);
                 viewer->out = frame('d', "\x1b[0m\x1b[2J\x1b[H" + modes.replay());
@@ -1027,7 +1119,7 @@ int runWrapper(const WrapperOptions &options)
             bool alive = true;
             if (revents & (POLLIN | POLLHUP | POLLERR)) {
                 char buffer[16384];
-                const ssize_t n = ::read(viewer.conn->fd(), buffer, sizeof buffer);
+                const ssize_t n = sys::read(viewer.conn->fd(), buffer, sizeof buffer);
                 if (n > 0)
                     viewer.in.append(buffer, static_cast<std::size_t>(n));
                 else if (n == 0 || (errno != EAGAIN && errno != EINTR))
@@ -1045,7 +1137,7 @@ int runWrapper(const WrapperOptions &options)
                 }
             }
             if (alive && !viewer.out.empty()) {
-                const ssize_t n = ::write(viewer.conn->fd(), viewer.out.data(), viewer.out.size());
+                const ssize_t n = sys::write(viewer.conn->fd(), viewer.out.data(), viewer.out.size());
                 if (n > 0)
                     viewer.out.erase(0, static_cast<std::size_t>(n));
                 else if (n < 0 && errno != EAGAIN && errno != EINTR)
@@ -1059,18 +1151,18 @@ int runWrapper(const WrapperOptions &options)
         // A child that has ended while something it started still holds
         // the terminal open gives no end of file: look for it directly.
         if (restartWith) {
-            if (::waitpid(g_child, nullptr, WNOHANG) == g_child) {
+            if (sys::waitpid(g_child, nullptr, WNOHANG) == g_child) {
                 if (!relaunch())
                     break;
                 continue;
             }
             if (restartKillAt && Clock::now() >= *restartKillAt) {
-                ::kill(g_child, SIGKILL);
+                sys::kill(g_child, SIGKILL);
                 restartKillAt.reset();
             }
         }
         if (resizeBackAt && Clock::now() >= *resizeBackAt) {
-            ::ioctl(master, TIOCSWINSZ, &size);
+            setPtySize(master, size);
             resizeBackAt.reset();
         }
         if (held) {
@@ -1272,7 +1364,7 @@ int runWrapper(const WrapperOptions &options)
     for (auto &viewer : viewers) {
         if (!viewer->conn)
             continue;
-        ::fcntl(viewer->conn->fd(), F_SETFL, 0);
+        sys::setNonBlocking(viewer->conn->fd(), false);
         writeAll(viewer->conn->fd(), viewer->out + frame('d', terminalReset) + frame('x', ""));
     }
     if (detached)
@@ -1302,12 +1394,12 @@ int runAttach(const std::string &id)
         std::fprintf(stderr, "pvai: attach needs a terminal\n");
         return 1;
     }
-    ::tcgetattr(STDIN_FILENO, &g_savedTermios);
+    saveTerminal();
     enterRawTerminal();
     watchWindowSize();
     auto sendSize = [&] {
         winsize ws{};
-        ::ioctl(STDIN_FILENO, TIOCGWINSZ, &ws);
+        terminalSize(ws);
         writeAll(fd, frame('r', std::to_string(ws.ws_row) + " " + std::to_string(ws.ws_col)));
     };
     sendSize();
@@ -1316,12 +1408,12 @@ int runAttach(const std::string &id)
     ModeTracker modes;
     bool ended = false;
     for (;;) {
-        pollfd fds[3] = {{STDIN_FILENO, POLLIN, 0}, {fd, POLLIN, 0}, {g_winchPipe[0], POLLIN, 0}};
+        pollfd fds[3] = {{g_input, POLLIN, 0}, {fd, POLLIN, 0}, {g_winchPipe[0], POLLIN, 0}};
         if (::poll(fds, 3, -1) < 0 && errno != EINTR)
             break;
         if (fds[0].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) {
             char buffer[4096];
-            const ssize_t n = (fds[0].revents & POLLNVAL) ? -1 : ::read(STDIN_FILENO, buffer, sizeof buffer);
+            const ssize_t n = (fds[0].revents & POLLNVAL) ? -1 : sys::read(g_input, buffer, sizeof buffer);
             if (n < 0 && (errno == EINTR || errno == EAGAIN) && !(fds[0].revents & POLLNVAL))
                 continue;
             if (n <= 0)
@@ -1337,7 +1429,7 @@ int runAttach(const std::string &id)
         }
         if (fds[1].revents & (POLLIN | POLLHUP | POLLERR)) {
             char buffer[65536];
-            const ssize_t n = ::read(fd, buffer, sizeof buffer);
+            const ssize_t n = sys::read(fd, buffer, sizeof buffer);
             if (n <= 0) {
                 ended = true;
                 break;
@@ -1358,12 +1450,12 @@ int runAttach(const std::string &id)
         }
         if (fds[2].revents & POLLIN) {
             char drain[64];
-            while (::read(g_winchPipe[0], drain, sizeof drain) > 0) {
+            while (sys::read(g_winchPipe[0], drain, sizeof drain) > 0) {
             }
             sendSize();
         }
     }
-    ::close(fd);
+    sys::close(fd);
     // Leave the screen as a shell expects it.
     writeTerminal(STDOUT_FILENO, modes.resetSequence() + "\x1b[?2004l\r\n");
     restoreTerminal();

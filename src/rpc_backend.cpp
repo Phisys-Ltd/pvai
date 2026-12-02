@@ -1,6 +1,6 @@
 #include "rpc_backend.h"
 
-#include <poll.h>
+#include "sys.h"
 
 namespace pvai {
 

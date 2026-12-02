@@ -12,12 +12,7 @@
 
 #include <qrcodegen.hpp>
 
-#include <fcntl.h>
-#include <poll.h>
-#include <signal.h>
-#include <sys/stat.h>
-#include <sys/wait.h>
-#include <unistd.h>
+#include "sys.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -42,6 +37,9 @@ int runStatusline(const std::string &chain);
 namespace {
 
 using namespace pvai;
+#ifdef _WIN32
+using pvai::pollfd; // pvai's (int fd), not winsock's (sys.h)
+#endif
 
 const char *kUsage =
     "usage: pvai run [--name LABEL] [-- COMMAND...]   Claude Code (default: claude) reachable by voice\n"
@@ -247,12 +245,17 @@ json withoutHooks(json settings)
 // The same file at the same place with the same content stamp.
 bool sameStamp(const struct stat &a, const struct stat &b)
 {
+#if defined(_WIN32)
+    // No inode and whole seconds only: the size and the time must do.
+    return a.st_size == b.st_size && a.st_mtime == b.st_mtime;
+#else
 #ifdef __APPLE__
     const auto &ta = a.st_mtimespec, &tb = b.st_mtimespec;
 #else
     const auto &ta = a.st_mtim, &tb = b.st_mtim;
 #endif
     return a.st_ino == b.st_ino && a.st_size == b.st_size && ta.tv_sec == tb.tv_sec && ta.tv_nsec == tb.tv_nsec;
+#endif
 }
 
 enum class Rewrite { Unchanged, Written, NotObject, WriteFailed, RenameFailed, Raced };
@@ -288,7 +291,7 @@ Rewrite rewriteJsonFile(std::string &path, bool create, const std::function<json
             const int fd = ::open((path + ".pvai-bak").c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
             if (fd >= 0) {
                 writeAll(fd, raw);
-                ::close(fd);
+                sys::close(fd);
             }
         }
         AtomicOptions options;
@@ -617,7 +620,7 @@ int runDaemonControl(bool restart, bool force)
                 gone = true;
                 break;
             }
-            ::close(probe);
+            sys::close(probe);
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
         if (!gone) {
@@ -639,7 +642,7 @@ int runDaemonControl(bool restart, bool force)
         std::fprintf(stderr, "pvai: no new daemon\n");
         return 1;
     }
-    ::close(fresh);
+    sys::close(fresh);
     std::printf("daemon started\n");
     tellOlder();
     return 0;
@@ -1139,7 +1142,7 @@ bool awaitMessage(int fd, std::string &buffer, const std::function<bool(const js
         }
         pollfd p{fd, POLLIN, 0};
         ssize_t n = 0;
-        if (::poll(&p, 1, 70000) <= 0 || (n = ::read(fd, chunk, sizeof chunk)) <= 0)
+        if (::poll(&p, 1, 70000) <= 0 || (n = sys::read(fd, chunk, sizeof chunk)) <= 0)
             return false;
         buffer.append(chunk, static_cast<std::size_t>(n));
     }
@@ -1158,12 +1161,12 @@ int runUpload(const std::string &session, const std::string &file)
     const int in = ::open(file.c_str(), O_RDONLY | O_CLOEXEC);
     if (sum.empty() || in < 0) {
         if (in >= 0)
-            ::close(in);
+            sys::close(in);
         return std::fprintf(stderr, "pvai: cannot read %s\n", file.c_str()), 1;
     }
     const int fd = openDaemon(false);
     if (fd < 0) {
-        ::close(in);
+        sys::close(in);
         return noDaemon();
     }
     const std::string name = std::filesystem::path(file).filename().string();
@@ -1172,9 +1175,9 @@ int runUpload(const std::string &session, const std::string &file)
                        {"size", static_cast<unsigned long long>(st.st_size)}, {"sha256", sum}};
     bool sent = writeAll(fd, Conn::line(hello)) && writeAll(fd, Conn::line(line));
     char chunk[65536];
-    for (ssize_t n; sent && (n = ::read(in, chunk, sizeof chunk)) > 0;)
+    for (ssize_t n; sent && (n = sys::read(in, chunk, sizeof chunk)) > 0;)
         sent = writeAll(fd, chunk, static_cast<std::size_t>(n));
-    ::close(in);
+    sys::close(in);
     // The answer: the first `uploaded` or `rejected` (the welcome comes first).
     std::string buffer;
     int status = 1;
@@ -1186,7 +1189,7 @@ int runUpload(const std::string &session, const std::string &file)
         status = type == "uploaded" ? 0 : 1;
         return true;
     });
-    ::close(fd);
+    sys::close(fd);
     if (!answered)
         std::fprintf(stderr, "pvai: no answer from the daemon%s\n", sent ? "" : " (it closed the connection)");
     return status;
@@ -1203,7 +1206,7 @@ int runDownload(const std::string &proposal, const std::string &file, const std:
     const json hello = {{"type", "hello"}, {"client", "pvai-download"}, {"version", kVersion}};
     const json line = {{"type", "download"}, {"ref", "cli"}, {"proposal", proposal}, {"file", file}};
     if (!writeAll(fd, Conn::line(hello)) || !writeAll(fd, Conn::line(line))) {
-        ::close(fd);
+        sys::close(fd);
         return std::fprintf(stderr, "pvai: the daemon closed the connection\n"), 1;
     }
     std::string buffer;
@@ -1224,7 +1227,7 @@ int runDownload(const std::string &proposal, const std::string &file, const std:
         return true;
     });
     if (!answered || rejected) {
-        ::close(fd);
+        sys::close(fd);
         if (!answered)
             std::fprintf(stderr, "pvai: no answer from the daemon\n");
         return 1;
@@ -1232,7 +1235,7 @@ int runDownload(const std::string &proposal, const std::string &file, const std:
     const unsigned long long size = header.value("size", 0ull);
     const int out = ::open(outPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (out < 0) {
-        ::close(fd);
+        sys::close(fd);
         return std::fprintf(stderr, "pvai: cannot write %s\n", outPath.c_str()), 1;
     }
     unsigned long long got = 0;
@@ -1247,12 +1250,12 @@ int runDownload(const std::string &proposal, const std::string &file, const std:
     while (ok && got < size) {
         pollfd p{fd, POLLIN, 0};
         ssize_t n = 0;
-        if (::poll(&p, 1, 70000) <= 0 || (n = ::read(fd, chunk, sizeof chunk)) <= 0)
+        if (::poll(&p, 1, 70000) <= 0 || (n = sys::read(fd, chunk, sizeof chunk)) <= 0)
             break;
         take(chunk, static_cast<std::size_t>(n));
     }
-    ::close(out);
-    ::close(fd);
+    sys::close(out);
+    sys::close(fd);
     std::cout << header.dump() << std::endl;
     if (!ok || got != size)
         return std::fprintf(stderr, "pvai: the file is short (%llu of %llu bytes)\n", got, size), 1;
@@ -1277,10 +1280,10 @@ int runCodex(const std::vector<std::string> &args)
         start.dropEnv = false;
         start.out = Stdio::null();
         if (const pid_t pid = spawnChild(start); pid > 0)
-            ::waitpid(pid, nullptr, 0);
+            sys::waitpid(pid, nullptr, 0);
     }
     if (const int fd = openDaemon(true); fd >= 0)
-        ::close(fd);
+        sys::close(fd);
 
     // Subcommands that are no TUI get nothing added; resume, fork and agents
     // take the options after their name.
@@ -1348,13 +1351,18 @@ int runCodex(const std::vector<std::string> &args)
         return 1;
     }
     // The terminal's keys and signals are the TUI's.
+#ifdef _WIN32
+    // Ctrl+C reaches the child through the shared console; we stay.
+    SetConsoleCtrlHandler(nullptr, TRUE);
+#else
     ::signal(SIGINT, SIG_IGN);
     ::signal(SIGQUIT, SIG_IGN);
     ::signal(SIGTSTP, SIG_IGN);
     static pid_t s_child;
     s_child = child;
     for (int sig : {SIGTERM, SIGHUP})
-        ::signal(sig, [](int signal) { ::kill(s_child, signal); });
+        ::signal(sig, [](int signal) { sys::kill(s_child, signal); });
+#endif
     // The connection is the registration: it ends when we do.
     const int daemon = openDaemon(true);
     if (daemon >= 0) {
@@ -1363,10 +1371,10 @@ int runCodex(const std::vector<std::string> &args)
                           {"pid", static_cast<int>(child)}});
     }
     int status = 0;
-    while (::waitpid(child, &status, 0) < 0 && errno == EINTR) {
+    while (sys::waitpid(child, &status, 0) < 0 && errno == EINTR) {
     }
     if (daemon >= 0)
-        ::close(daemon);
+        sys::close(daemon);
     if (WIFEXITED(status))
         return WEXITSTATUS(status);
     return 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
@@ -1395,7 +1403,11 @@ static void announceSkill()
 
 int main(int argc, char **argv)
 {
+#ifdef _WIN32
+    sys::init(); // Winsock, UTF-8 console (Windows has no SIGPIPE)
+#else
     ::signal(SIGPIPE, SIG_IGN);
+#endif
     const std::vector<std::string> args(argv + 1, argv + argc);
     const std::string verb = args.empty() ? "" : args[0];
     try {
@@ -1526,7 +1538,7 @@ int main(int argc, char **argv)
             // The app asks for the token before it connects; on a host
             // where nothing has started the daemon yet, this does.
             if (const int fd = openDaemon(true); fd >= 0)
-                ::close(fd);
+                sys::close(fd);
             return 0;
         }
         if (verb == "endpoint" && args.size() == 1) {

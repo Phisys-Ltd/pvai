@@ -1,11 +1,10 @@
 #include "mdns.h"
 
-#include <arpa/inet.h>
-#include <fcntl.h>
+#include "sys.h"
+#ifndef _WIN32
 #include <ifaddrs.h>
 #include <net/if.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -330,7 +329,7 @@ void Announcer::closeSockets()
 {
     for (int *fd : {&fd4_, &fd6_})
         if (*fd >= 0) {
-            ::close(*fd);
+            sys::close(*fd);
             *fd = -1;
         }
 }
@@ -345,42 +344,42 @@ bool Announcer::openSockets()
     warnedSend_ = false;
     const int one = 1;
     auto open = [&](int family) {
-        const int fd = ::socket(family, SOCK_DGRAM, 0);
+        const int fd = sys::socket(family, SOCK_DGRAM, 0);
         if (fd < 0)
             return -1;
-        ::fcntl(fd, F_SETFD, FD_CLOEXEC);
-        ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
-        ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        sys::setCloseOnExec(fd);
+        sys::setNonBlocking(fd);
+        sys::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
 #ifdef SO_REUSEPORT
-        ::setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one);
+        sys::setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one);
 #endif
         if (family == AF_INET) {
             const unsigned char ttl = 255;
-            ::setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof ttl);
-            ::setsockopt(fd, IPPROTO_IP, IP_MULTICAST_LOOP, &one, sizeof one);
+            sys::setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof ttl);
+            sys::setsockopt(fd, IPPROTO_IP, IP_MULTICAST_LOOP, &one, sizeof one);
             sockaddr_in any{};
             any.sin_family = AF_INET;
 #ifdef __APPLE__
             any.sin_len = sizeof any;
 #endif
             any.sin_port = htons(MDNS_PORT);
-            if (::bind(fd, reinterpret_cast<sockaddr *>(&any), sizeof any) != 0) {
-                ::close(fd);
+            if (sys::bind(fd, reinterpret_cast<sockaddr *>(&any), sizeof any) != 0) {
+                sys::close(fd);
                 return -1;
             }
         } else {
             const int hops = 255;
-            ::setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof one);
-            ::setsockopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_HOPS, &hops, sizeof hops);
-            ::setsockopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_LOOP, &one, sizeof one);
+            sys::setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof one);
+            sys::setsockopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_HOPS, &hops, sizeof hops);
+            sys::setsockopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_LOOP, &one, sizeof one);
             sockaddr_in6 any{};
             any.sin6_family = AF_INET6;
 #ifdef __APPLE__
             any.sin6_len = sizeof any;
 #endif
             any.sin6_port = htons(MDNS_PORT);
-            if (::bind(fd, reinterpret_cast<sockaddr *>(&any), sizeof any) != 0) {
-                ::close(fd);
+            if (sys::bind(fd, reinterpret_cast<sockaddr *>(&any), sizeof any) != 0) {
+                sys::close(fd);
                 return -1;
             }
         }
@@ -396,7 +395,7 @@ bool Announcer::openSockets()
                 ip_mreq req{};
                 req.imr_multiaddr.s_addr = htonl(0xE00000FBU);
                 std::memcpy(&req.imr_interface, iface.v4.front().data(), 4);
-                if (::setsockopt(fd4_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &req, sizeof req) == 0)
+                if (sys::setsockopt(fd4_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &req, sizeof req) == 0)
                     ++joined4;
                 else
                     failure = iface.name + ": " + std::strerror(errno);
@@ -413,7 +412,7 @@ bool Announcer::openSockets()
                 req.ipv6mr_multiaddr.s6_addr[1] = 0x02;
                 req.ipv6mr_multiaddr.s6_addr[15] = 0xFB;
                 req.ipv6mr_interface = iface.index;
-                if (::setsockopt(fd6_, IPPROTO_IPV6, IPV6_JOIN_GROUP, &req, sizeof req) == 0)
+                if (sys::setsockopt(fd6_, IPPROTO_IPV6, IPV6_JOIN_GROUP, &req, sizeof req) == 0)
                     ++joined6;
                 else
                     failure = iface.name + ": " + std::strerror(errno);
@@ -423,11 +422,11 @@ bool Announcer::openSockets()
         }
     }
     if (joined4 == 0 && fd4_ >= 0) {
-        ::close(fd4_);
+        sys::close(fd4_);
         fd4_ = -1;
     }
     if (joined6 == 0 && fd6_ >= 0) {
-        ::close(fd6_);
+        sys::close(fd6_);
         fd6_ = -1;
     }
     if (fd4_ < 0 && fd6_ < 0) {
@@ -476,9 +475,9 @@ void Announcer::send(const std::vector<std::uint8_t> &packet, const Interface &i
 #endif
         to.sin_port = htons(MDNS_PORT);
         to.sin_addr.s_addr = htonl(0xE00000FBU);
-        if (::setsockopt(fd4_, IPPROTO_IP, IP_MULTICAST_IF, &from, sizeof from) != 0)
+        if (sys::setsockopt(fd4_, IPPROTO_IP, IP_MULTICAST_IF, &from, sizeof from) != 0)
             failed("IP_MULTICAST_IF");
-        else if (::sendto(fd4_, packet.data(), packet.size(), 0, reinterpret_cast<sockaddr *>(&to), sizeof to) < 0)
+        else if (sys::sendto(fd4_, packet.data(), packet.size(), 0, reinterpret_cast<sockaddr *>(&to), sizeof to) < 0)
             failed("sendto");
     }
     if (fd6_ >= 0 && iface.anyV6) {
@@ -492,9 +491,9 @@ void Announcer::send(const std::vector<std::uint8_t> &packet, const Interface &i
         to.sin6_addr.s6_addr[0] = 0xFF;
         to.sin6_addr.s6_addr[1] = 0x02;
         to.sin6_addr.s6_addr[15] = 0xFB;
-        if (::setsockopt(fd6_, IPPROTO_IPV6, IPV6_MULTICAST_IF, &index, sizeof index) != 0)
+        if (sys::setsockopt(fd6_, IPPROTO_IPV6, IPV6_MULTICAST_IF, &index, sizeof index) != 0)
             failed("IPV6_MULTICAST_IF");
-        else if (::sendto(fd6_, packet.data(), packet.size(), 0, reinterpret_cast<sockaddr *>(&to), sizeof to) < 0)
+        else if (sys::sendto(fd6_, packet.data(), packet.size(), 0, reinterpret_cast<sockaddr *>(&to), sizeof to) < 0)
             failed("sendto");
     }
 }
@@ -510,7 +509,7 @@ void Announcer::service()
     for (const int fd : fds()) {
         for (int n = 0; n < 16; ++n) {
             alignas(8) std::uint8_t buffer[2048];
-            const ssize_t got = ::recvfrom(fd, buffer, sizeof buffer, 0, nullptr, nullptr);
+            const ssize_t got = sys::recvfrom(fd, buffer, sizeof buffer, 0, nullptr, nullptr);
             if (got <= 0)
                 break;
             const Wanted wanted = classifyQuery(buffer, static_cast<std::size_t>(got), service_);

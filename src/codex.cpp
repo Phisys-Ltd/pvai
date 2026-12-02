@@ -2,11 +2,8 @@
 
 #include "backend_util.h"
 
-#include <poll.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
+#include "sys.h"
 #include <sys/time.h>
-#include <unistd.h>
 
 #include <cerrno>
 #include <chrono>
@@ -52,7 +49,7 @@ bool CodexLink::open()
     constexpr auto kUpgradeWait = std::chrono::seconds(2);
     const auto deadline = std::chrono::steady_clock::now() + kUpgradeWait;
     timeval limit{0, 500 * 1000};
-    ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof limit);
+    sys::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof limit);
     std::string reply;
     if (writeAll(fd, upgrade)) {
         char buffer[2048];
@@ -61,7 +58,7 @@ bool CodexLink::open()
             pollfd waiting{fd, POLLIN, 0};
             if (left <= 0 || ::poll(&waiting, 1, static_cast<int>(left)) <= 0)
                 break;
-            const ssize_t n = ::read(fd, buffer, sizeof buffer);
+            const ssize_t n = sys::read(fd, buffer, sizeof buffer);
             if (n <= 0 && !(n < 0 && errno == EINTR))
                 break;
             if (n > 0)
@@ -69,7 +66,7 @@ bool CodexLink::open()
         }
     }
     if (reply.rfind("HTTP/1.1 101", 0) != 0) {
-        ::close(fd);
+        sys::close(fd);
         return false;
     }
     setNonBlocking(fd);
@@ -86,7 +83,7 @@ bool CodexLink::open()
 void CodexLink::close()
 {
     if (fd_ >= 0)
-        ::close(fd_);
+        sys::close(fd_);
     fd_ = -1;
     in_.clear();
     out_.clear();
@@ -161,7 +158,7 @@ bool CodexLink::read(std::vector<json> &messages)
     char buffer[65536];
     bool eof = false; // reported after the frames already buffered are parsed
     for (;;) {
-        const ssize_t n = ::read(fd_, buffer, sizeof buffer);
+        const ssize_t n = sys::read(fd_, buffer, sizeof buffer);
         if (n > 0) {
             in_.append(buffer, static_cast<std::size_t>(n));
             continue;
@@ -240,7 +237,7 @@ bool CodexLink::read(std::vector<json> &messages)
 bool CodexLink::flush()
 {
     while (!out_.empty() && fd_ >= 0) {
-        const ssize_t n = ::write(fd_, out_.data(), out_.size());
+        const ssize_t n = sys::write(fd_, out_.data(), out_.size());
         if (n > 0) {
             out_.erase(0, static_cast<std::size_t>(n));
             continue;
