@@ -1487,6 +1487,9 @@ esac
               "undelivered: paste-not-shown logs the box and the expected text escaped");
         check(log.find("typed check failed (no-box)") != std::string::npos && log.find("typed check failed 3 times (no-box), waits for the owner") != std::string::npos,
               "undelivered: the log names the reason");
+        check(log.find("typed check failed (paste-not-shown) [screen: Next steps: | 1. do this | 2. do that]") != std::string::npos
+                  && log.find("waits for the owner [screen: Next steps: | 1. do this | 2. do that]") != std::string::npos,
+              "undelivered: every failed check logs the box and footer of the screen");
         check(uw.next("type", {}, 1500).empty(), "undelivered: not typed again by itself");
         // allow: tried again with the check, no key goes to Claude Code
         a.send({{"type", "answer"}, {"ref", 201}, {"session", "wundel"}, {"choice", "allow"}});

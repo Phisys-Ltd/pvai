@@ -1362,6 +1362,8 @@ static std::string escapeBytes(const std::string &text, std::size_t limit)
     return out;
 }
 
+static std::string boxAndFooter(const std::string &screen);
+
 // The wrapper's answer to a prompt typed with `verify`.
 void ClaudeSession::onTyped(bool ok, const std::string &screen, const std::string &how, const std::string &reason, const std::string &box, const std::string &expected)
 {
@@ -1384,7 +1386,7 @@ void ClaudeSession::onTyped(bool ok, const std::string &screen, const std::strin
         // Sent anyway, and the wrapper pressed no Return (a dialog stands, the
         // box never showed the paste): not typed again by itself, the owner
         // looks at the screen.
-        host_.log(id_ + ": typed anyway, the box did not show the paste" + why);
+        host_.log(id_ + ": typed anyway, the box did not show the paste" + why + boxAndFooter(screen));
         const std::string text = cut(inFlight_->text, 40);
         if (!notDelivered(screen, false, false, "", reason))
             attention("stuck", text);
@@ -1398,7 +1400,7 @@ void ClaudeSession::onTyped(bool ok, const std::string &screen, const std::strin
         // paste (Claude Code busy compacting) typed the same /compact 146
         // times in 3 minutes.
         if (++inFlight_->typedFailures >= kTypedTries) {
-            host_.log(id_ + ": typed check failed " + std::to_string(kTypedTries) + " times" + why + ", waits for the owner");
+            host_.log(id_ + ": typed check failed " + std::to_string(kTypedTries) + " times" + why + ", waits for the owner" + boxAndFooter(screen));
             const std::string text = cut(inFlight_->text, 40);
             inFlight_->typedFailures = 0;
             if (!notDelivered(screen, false, false, "", reason))
@@ -1410,7 +1412,7 @@ void ClaudeSession::onTyped(bool ok, const std::string &screen, const std::strin
         // cannot wait for a change): 2 s, 4 s.
         sameFails_ = screen == failedScreen_ ? sameFails_ + 1 : 1;
         failedScreen_ = screen;
-        host_.log(id_ + ": typed check failed" + why);
+        host_.log(id_ + ": typed check failed" + why + boxAndFooter(screen));
         notDelivered(screen, true, screenText_.empty());
         typedPauseUntil_ = Clock::now() + kTypedRetryBase * (1 << std::min(sameFails_ - 1, 3));
         retryAt_ = *typedPauseUntil_;
