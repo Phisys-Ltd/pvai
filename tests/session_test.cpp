@@ -1591,6 +1591,100 @@ esac
               "and the stuck attention as before");
     }
 
+    // The hidden test hook (pvai test-undelivered): the next prompt ends undelivered.
+    {
+        LineClient tw;
+        tw.send({{"type", "register"}, {"version", kVersion}, {"id", "wtest"}, {"cwd", project}, {"label", "tst"}, {"restart", true}, {"verify", true}, {"clear", true}});
+        hook("wtest", {{"hook_event_name", "SessionStart"}, {"session_id", "tst-1"}, {"source", "startup"}});
+        check(!waitSession(a, "wtest", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "test hook: idle");
+        const auto isCard = [](const json &s) { return s.value("dialog", json()) == "undelivered"; };
+        // bad input and unknown sessions
+        a.send({{"type", "testUndelivered"}, {"ref", 1700}, {"session", "wtest"}, {"reason", "nonsense"}});
+        check(a.next("rejected", [](const json &m) { return m.value("ref", 0) == 1700; }).value("reason", "") == "bad-reason", "test hook: unknown reason refused");
+        a.send({{"type", "testUndelivered"}, {"ref", 1699}, {"session", "wtest"}, {"reason", "dialog"}});
+        check(a.next("rejected", [](const json &m) { return m.value("ref", 0) == 1699; }).value("reason", "") == "bad-reason", "test hook: reason dialog refused");
+        a.send({{"type", "testUndelivered"}, {"ref", 1701}, {"session", "nope"}, {"reason", "no-box"}});
+        check(a.next("rejected", [](const json &m) { return m.value("ref", 0) == 1701; }).value("reason", "") == "unknown-session", "test hook: unknown session refused");
+        // without --in-box: nothing typed, the dialog at once
+        a.send({{"type", "testUndelivered"}, {"ref", 1702}, {"session", "wtest"}, {"reason", "no-box"}, {"inBox", false}});
+        const json armed = a.next("testArmed", [](const json &m) { return m.value("ref", 0) == 1702; });
+        check(armed.value("reason", "") == "no-box" && !armed.value("inBox", true), "test hook: armed: " + armed.dump());
+        a.send({{"type", "prompt"}, {"ref", 1703}, {"session", "wtest"}, {"text", "erster test"}});
+        json card = waitSession(a, "wtest", isCard);
+        check(!card.empty() && sub(card, "dialogInfo").value("reason", "") == "no-box" && !sub(card, "dialogInfo").value("inBox", true)
+                  && sub(card, "dialogInfo").value("text", "") == "erster test" && card["queued"] == 1,
+              "test hook: undelivered with the chosen reason, not in the box: " + card.dump());
+        check(tw.next("type", {}, 1000).empty(), "test hook: nothing was typed");
+        // one shot: allow types it normally
+        tw.send({{"type", "screen"}, {"dialog", nullptr}, {"prompt", true}});
+        a.send({{"type", "answer"}, {"ref", 1704}, {"session", "wtest"}, {"choice", "allow"}});
+        const json again = tw.next("type", {}, 5000);
+        check(again.value("text", "") == "erster test" && again.value("verify", false) && !again.value("noReturn", false), "test hook: one shot, the retry types normally: " + again.dump());
+        tw.send({{"type", "typed"}, {"ok", true}, {"how", "shown"}});
+        hook("wtest", {{"hook_event_name", "UserPromptSubmit"}, {"session_id", "tst-1"}, {"prompt", "erster test"}});
+        hook("wtest", {{"hook_event_name", "Stop"}, {"session_id", "tst-1"}, {"last_assistant_message", "Ok."}});
+        check(!waitSession(a, "wtest", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "test hook: idle again");
+
+        // --in-box: pasted without Return, inBox true, allow clears and retries
+        const std::string rule = "\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80";
+        const std::string standing = "Some earlier lines\n" + rule + "\n\xE2\x9D\xAF zweiter test\n" + rule + "\n";
+        a.send({{"type", "testUndelivered"}, {"ref", 1710}, {"session", "wtest"}, {"reason", "held"}, {"inBox", true}});
+        check(a.next("testArmed", [](const json &m) { return m.value("ref", 0) == 1710; }).value("inBox", false), "test hook: armed in box");
+        a.send({{"type", "prompt"}, {"ref", 1711}, {"session", "wtest"}, {"text", "zweiter test"}});
+        const json pasted = tw.next("type", {}, 5000);
+        check(pasted.value("text", "") == "zweiter test" && pasted.value("noReturn", false), "test hook: pasted without Return: " + pasted.dump());
+        tw.send({{"type", "typed"}, {"ok", true}, {"how", "pasted"}, {"screen", standing}});
+        card = waitSession(a, "wtest", isCard);
+        check(!card.empty() && sub(card, "dialogInfo").value("inBox", false) && sub(card, "dialogInfo").value("reason", "") == "held"
+                  && sub(card, "dialogInfo").value("message", "") == "The prompt stands in the box, not sent.",
+              "test hook: undelivered, in the box: " + card.dump());
+        a.send({{"type", "answer"}, {"ref", 1712}, {"session", "wtest"}, {"choice", "send"}});
+        check(a.next("rejected", [](const json &m) { return m.value("ref", 0) == 1712; }).value("reason", "") == "bad-choice", "test hook: send is bad-choice in the box");
+        a.send({{"type", "answer"}, {"ref", 1713}, {"session", "wtest"}, {"choice", "allow"}});
+        check(!tw.next("clear", {}, 3000).empty(), "test hook: allow clears the box");
+        tw.send({{"type", "screen"}, {"dialog", nullptr}, {"prompt", true}});
+        const json retry = tw.next("type", {}, 5000);
+        check(retry.value("text", "") == "zweiter test" && retry.value("verify", false) && !retry.value("noReturn", false), "test hook: allow retries normally: " + retry.dump());
+        tw.send({{"type", "typed"}, {"ok", true}, {"how", "shown"}});
+        hook("wtest", {{"hook_event_name", "UserPromptSubmit"}, {"session_id", "tst-1"}, {"prompt", "zweiter test"}});
+        hook("wtest", {{"hook_event_name", "Stop"}, {"session_id", "tst-1"}, {"last_assistant_message", "Ok."}});
+        check(!waitSession(a, "wtest", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "test hook: idle after the retry");
+
+        // in box + deny drops it; an interrupt disarms
+        a.send({{"type", "testUndelivered"}, {"ref", 1720}, {"session", "wtest"}, {"reason", "draft"}, {"inBox", true}});
+        a.next("testArmed", [](const json &m) { return m.value("ref", 0) == 1720; });
+        a.send({{"type", "prompt"}, {"ref", 1721}, {"session", "wtest"}, {"text", "dritter test"}});
+        tw.next("type", {}, 5000);
+        tw.send({{"type", "typed"}, {"ok", true}, {"how", "pasted"}, {"screen", standing}});
+        check(!waitSession(a, "wtest", isCard).empty(), "test hook: the dialog for deny");
+        a.send({{"type", "answer"}, {"ref", 1722}, {"session", "wtest"}, {"choice", "deny"}});
+        check(!tw.next("clear", {}, 3000).empty(), "test hook: deny clears the box");
+        check(!a.next("dropped", [](const json &m) { return m["prompts"][0].value("ref", 0) == 1721; }, 3000).empty(), "test hook: deny drops it");
+        check(!waitSession(a, "wtest", [](const json &s) { return s.value("state", "") == "idle" && s.value("dialog", json()).is_null(); }).empty(), "test hook: idle after deny");
+        a.send({{"type", "testUndelivered"}, {"ref", 1730}, {"session", "wtest"}, {"reason", "typing"}});
+        a.next("testArmed", [](const json &m) { return m.value("ref", 0) == 1730; });
+        a.send({{"type", "interrupt"}, {"ref", 1731}, {"session", "wtest"}});
+        a.send({{"type", "prompt"}, {"ref", 1732}, {"session", "wtest"}, {"text", "vierter test"}});
+        check(tw.next("type", {}, 5000).value("text", "") == "vierter test", "test hook: an interrupt disarms, the prompt is typed");
+        tw.send({{"type", "typed"}, {"ok", true}, {"how", "shown"}});
+        hook("wtest", {{"hook_event_name", "UserPromptSubmit"}, {"session_id", "tst-1"}, {"prompt", "vierter test"}});
+        hook("wtest", {{"hook_event_name", "Stop"}, {"session_id", "tst-1"}, {"last_assistant_message", "Ok."}});
+        // --in-box needs a wrapper of the daemon's version
+        LineClient oldw;
+        oldw.send({{"type", "register"}, {"version", "0.9.0"}, {"id", "wtestold"}, {"cwd", project}, {"label", "tsto"}, {"restart", true}, {"verify", true}, {"clear", true}});
+        check(!waitSession(a, "wtestold", [](const json &) { return true; }).empty(), "test hook: old wrapper registered");
+        a.send({{"type", "testUndelivered"}, {"ref", 1741}, {"session", "wtestold"}, {"reason", "no-box"}, {"inBox", true}});
+        check(a.next("rejected", [](const json &m) { return m.value("ref", 0) == 1741; }).value("reason", "") == "not-supported", "test hook: --in-box with an older wrapper is not-supported");
+        a.send({{"type", "testUndelivered"}, {"ref", 1742}, {"session", "wtestold"}, {"reason", "no-box"}});
+        check(a.next("testArmed", [](const json &m) { return m.value("ref", 0) == 1742; }).value("session", "") == "wtestold", "test hook: without --in-box an older wrapper is fine");
+        // an older wrapper without verify cannot do it
+        LineClient plain;
+        plain.send({{"type", "register"}, {"version", kVersion}, {"id", "wtestplain"}, {"cwd", project}, {"label", "tstp"}, {"restart", true}});
+        waitSession(a, "wtestplain", [](const json &) { return true; });
+        a.send({{"type", "testUndelivered"}, {"ref", 1740}, {"session", "wtestplain"}, {"reason", "no-box"}});
+        check(a.next("rejected", [](const json &m) { return m.value("ref", 0) == 1740; }).value("reason", "") == "not-supported", "test hook: a wrapper without verify is not-supported");
+    }
+
     // A `!` line in the wrapper's hands (typed, the answer not here yet) when
     // a late Stop of an earlier turn arrives: it is not put back and typed a
     // second time (the wrapper answered the second type with a failed check,

@@ -43,6 +43,7 @@ public:
     // wrapper that can (pvai 0.5.30 and later).
     bool clearable() const override { return canClear_ && (state_ == "idle" || (state_ == "waiting" && blocked_)); }
     std::string clear() override;
+    std::string armUndelivered(const std::string &reason, bool inBox) override;
     json history(int limit) override;
     std::vector<Prompt> unsent() const override;
     std::string conversationId() const override { return claudeSession_; }
@@ -198,6 +199,14 @@ private:
     // screen, until the prompt box is free again (retryOnPrompt_: at once,
     // else only after the owner answered from the app).
     bool verify_ = false;
+    // The test hook: armed (in memory only) until the next prompt is typed; then
+    // `testPaste_` holds the reason while a paste without Return is awaited.
+    struct TestUndelivered {
+        std::string reason;
+        bool inBox = false;
+    };
+    std::optional<TestUndelivered> testArmed_;
+    std::optional<std::string> testPaste_;
     bool canClear_ = false;
     bool canPace_ = false; // the wrapper takes `paced` keys (0.5.33)
     // An AskUserQuestion dialog: a choice, the next question, a typed answer.

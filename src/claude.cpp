@@ -375,6 +375,24 @@ void ClaudeSession::submit(const Prompt &original)
     // A slash command or a shell command (!): no UserPromptSubmit, it ends
     // with its output in the transcript.
     const bool slash = prompt.text[0] == '/' || prompt.text[0] == '!';
+    if (testArmed_) {
+        const TestUndelivered armed = *testArmed_;
+        testArmed_.reset();
+        host_.log(id_ + ": test: next prompt ends undelivered (" + armed.reason + (armed.inBox ? ", in box" : "") + ")");
+        sendUnchecked_ = false;
+        typedAt_ = static_cast<long long>(std::time(nullptr));
+        inFlight_ = prompt;
+        if (armed.inBox) {
+            // Pasted without the Return; the wrapper's `typed` gives it up.
+            testPaste_ = armed.reason;
+            wrapper_.send({{"type", "type"}, {"text", (prompt.voice && !slash ? kMicMark : "") + prompt.text}, {"verify", true}, {"noReturn", true}});
+            typedDeadline_ = Clock::now() + kTypedTimeout;
+            state_ = "busy";
+            return;
+        }
+        notDelivered("", false, false, "", armed.reason);
+        return;
+    }
     const bool verify = verify_ && !sendUnchecked_;
     // Sent anyway (answer `send`): a wrapper of 0.5.71 or later still waits
     // for the paste to show in the box before the Return, and says how it went.
@@ -617,6 +635,7 @@ void ClaudeSession::questionAnswered(bool advance)
 // there would only touch the owner's draft.
 void ClaudeSession::interrupt()
 {
+    testArmed_.reset();
     if (state_ != "busy" && !(state_ == "waiting" && dialog_ != "trust"))
         return;
     host_.log(id_ + ": interrupt from the app (state " + state_ + (inFlight_ ? ", a prompt in flight" : "") + ")");
@@ -654,6 +673,8 @@ std::string ClaudeSession::resumable() const
 
 std::string ClaudeSession::restart()
 {
+    testArmed_.reset();
+    testPaste_.reset();
     if (!restartable())
         return "not-restartable";
     if (!restartNow())
@@ -767,6 +788,22 @@ std::string ClaudeSession::clear()
     held_ = false; // the owner acts: the queue may be typed again
     wrapper_.send({{"type", "clear"}});
     retryIfBlocked();
+    return {};
+}
+
+// The test hook of `pvai test-undelivered`: one shot, in memory only.
+std::string ClaudeSession::armUndelivered(const std::string &reason, bool inBox)
+{
+    static const std::set<std::string> known = {"drawing", "no-box", "draft", "typing", "held", "paste-not-shown", "return-ignored", "update-installed"};
+    if (!known.count(reason))
+        return "bad-reason";
+    if (!verify_ || (inBox && !canClear_))
+        return "not-supported";
+    // An older wrapper ignores `noReturn` and would press Return: the prompt would go in.
+    if (inBox && wrapperVersion_ != kVersion)
+        return "not-supported";
+    testArmed_ = TestUndelivered{reason, inBox};
+    host_.log(id_ + ": test: next prompt ends undelivered (" + reason + (inBox ? ", in box" : "") + ")");
     return {};
 }
 
@@ -1370,6 +1407,20 @@ void ClaudeSession::onTyped(bool ok, const std::string &screen, const std::strin
     if (!inFlight_ || !typedDeadline_)
         return;
     typedDeadline_.reset();
+    if (testPaste_) {
+        const std::string reason = *testPaste_;
+        testPaste_.reset();
+        if (ok) {
+            notDelivered(screen, false, false, "", reason);
+            // The box shows the prompt by the wrapper's word, whatever the screen read says.
+            if (dialog_ == "undelivered" && dialogInfo_.is_object() && !dialogInfo_.value("inBox", false)) {
+                dialogInfo_["inBox"] = true;
+                dialogInfo_["message"] = undeliveredMessage(reason, true);
+            }
+            return;
+        }
+        host_.log(id_ + ": test: the paste did not show, no test dialog");
+    }
     const bool unchecked = uncheckedInFlight_;
     uncheckedInFlight_ = false;
     const std::string why = reason.empty() ? "" : " (" + reason + ")"; // old wrappers send none

@@ -2123,6 +2123,29 @@ conversation or the tab:
 - An initial prompt given as an argument of `pvai run -- claude "..."`
   would be sent again; sessions the app starts never have one.
 
+## Testing (since next version)
+
+A hidden command lets an app developer see the `undelivered` dialog on a real
+Claude Code session: `pvai test-undelivered SESSION [--reason CODE] [--in-box]`
+(not in the usage text). `CODE` is one of the reasons above (`drawing`,
+`no-box`, `draft`, `typing`, `held`, `paste-not-shown`,
+`return-ignored`, `update-installed`; default `paste-not-shown`). It sends the
+daemon `{"type": "testUndelivered", "ref", "session", "reason", "inBox"}` and
+answers `{"type": "testArmed", "ref", "session", "reason", "inBox"}`, or
+`rejected` with `unknown-session`, `not-supported` (not Claude Code, a
+wrapper that does not verify, or `--in-box` without `clear` or with a wrapper of another version), `bad-reason` (also `dialog`: a real dialog never ends as `undelivered`),
+or `not-local` (from an app connection or a guest; only the local socket may).
+
+The next prompt delivered to that session then ends undelivered at once, as a
+real give-up: the `undelivered` dialog with that `reason`, the prompt at the
+front of `queued`, attention `undelivered`. Without `--in-box` nothing is
+typed and `inBox` is `false`. With `--in-box` the wrapper pastes the prompt
+without pressing Return (`type` with `noReturn: true`, answered by `typed`
+`ok: true`, `how: "pasted"` and the screen) and the dialog has `inBox: true`;
+`allow`, `deny` and `send` then behave as for a real prompt in the box. The
+flag is one shot, kept in memory only, and gone after use, `interrupt`,
+`restart` or a daemon restart. `--in-box` is `not-supported` unless the session's wrapper has the daemon's own version (an older one would press the Return).
+
 ## Conversation entries
 
 The daemon follows the session's transcript (Claude Code's own file, whose

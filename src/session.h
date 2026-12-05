@@ -148,6 +148,8 @@ public:
     // in shell mode), so that queued prompts can go in.
     virtual bool clearable() const { return false; }
     virtual std::string clear() { return "not-supported"; }
+    // A test hook (see `test-undelivered`): the next prompt ends undelivered with `reason`.
+    virtual std::string armUndelivered(const std::string &, bool) { return "not-supported"; }
     // Up to `limit` of the last conversation entries, oldest first.
     virtual json history(int limit) = 0;
 

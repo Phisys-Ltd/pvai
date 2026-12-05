@@ -431,7 +431,7 @@ Talk talkToDaemon(bool startDaemon, bool hello, const json &first, int timeoutMs
 // What the daemon answers a request that went through.
 bool isDone(const std::string &type)
 {
-    static const std::set<std::string> done = {"accepted", "answered", "inputCleared", "forgotten", "started", "stopping", "interrupting"};
+    static const std::set<std::string> done = {"accepted", "answered", "inputCleared", "testArmed", "forgotten", "started", "stopping", "interrupting"};
     return done.count(type) > 0;
 }
 
@@ -1548,6 +1548,21 @@ int main(int argc, char **argv)
             return localClient({{"type", "forget"}, {"ref", "cli"}, {"assistant", "claude"}, {"cwd", args[1]}, {"id", args[2]}}, false);
         if (verb == "clear-input" && args.size() == 2)
             return localClient({{"type", "clearInput"}, {"ref", "cli"}, {"session", args[1]}}, false);
+        if (verb == "test-undelivered" && args.size() >= 2) { // hidden: see PROTOCOL.md, "Testing"
+            std::string reason = "paste-not-shown";
+            bool inBox = false;
+            for (std::size_t i = 2; i < args.size(); ++i) {
+                if (args[i] == "--in-box")
+                    inBox = true;
+                else if (args[i] == "--reason" && i + 1 < args.size())
+                    reason = args[++i];
+                else {
+                    std::fputs("pvai test-undelivered SESSION [--reason CODE] [--in-box]\n", stderr);
+                    return 2;
+                }
+            }
+            return localClient({{"type", "testUndelivered"}, {"ref", "cli"}, {"session", args[1]}, {"reason", reason}, {"inBox", inBox}}, false);
+        }
         if (verb == "stop" && args.size() == 2)
             return localClient({{"type", "stop"}, {"ref", "cli"}, {"session", args[1]}}, false);
         if (verb == "interrupt" && args.size() == 2)

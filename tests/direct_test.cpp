@@ -420,6 +420,10 @@ int main(int argc, char **argv)
         client.sendLine(R"({"type":"ping"})");
         const std::string answer = client.readLine();
         check(typeOf(answer) == "pong", "propose over TLS is ignored (" + typeOf(answer) + ")");
+        // The hidden test hook of `pvai test-undelivered` is for the local socket only.
+        client.sendLine(R"({"type":"testUndelivered","ref":2,"session":"x","reason":"no-box","inBox":false})");
+        const std::string refused = client.readLine();
+        check(typeOf(refused) == "rejected:not-local", "testUndelivered over TLS is refused (" + typeOf(refused) + ")");
     }
     check(run("devices").find("Phone A") != std::string::npos, "devices lists it");
 

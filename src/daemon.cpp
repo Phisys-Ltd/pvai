@@ -1872,6 +1872,8 @@ private:
             onShareRequest(peer, type, message);
         else if (type == "subscribe")
             onSubscribe(peer, message);
+        else if (type == "testUndelivered")
+            onTestUndelivered(peer, message);
         else if (type == "start")
             onStart(peer, message);
         else if (type == "conversations")
@@ -2210,6 +2212,23 @@ private:
             {"clearInput", "inputCleared", [](Session &s, const json &, const json &) { return s.clear(); }},
         };
         return commands;
+    }
+
+    // Hidden test hook: the next prompt of a Claude session ends undelivered. Local clients only.
+    void onTestUndelivered(Peer *peer, const json &message)
+    {
+        const json ref = member(message, "ref");
+        const std::string id = message.value("session", "");
+        if (peer->ssl || peer->guest)
+            return reject(peer, ref, id, "not-local");
+        Session *session = this->session(id);
+        if (!session)
+            return reject(peer, ref, id, "unknown-session");
+        const std::string reason = message.contains("reason") && message["reason"].is_string() ? message["reason"].get<std::string>() : "paste-not-shown";
+        const bool inBox = message.value("inBox", false);
+        if (const std::string why = session->armUndelivered(reason, inBox); !why.empty())
+            return reject(peer, ref, id, why);
+        peer->conn->send({{"type", "testArmed"}, {"ref", ref}, {"session", id}, {"reason", reason}, {"inBox", inBox}});
     }
 
     void onSessionCommand(Peer *peer, const json &message, const SessionCommand &command)

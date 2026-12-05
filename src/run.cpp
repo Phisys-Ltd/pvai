@@ -618,6 +618,7 @@ int runWrapper(const WrapperOptions &options)
         std::string text;
         int seen = 0; // lines already showing it as a prompt before the paste
         bool already = false; // the box held it before: no paste, only the Return
+        bool noReturn = false; // a test: the paste stays in the box, no Return, no submit check
     };
     // Claude Code redraws its box in several writes (taller for a long
     // paste): a screen read in the middle shows the new box above the old
@@ -680,9 +681,9 @@ int runWrapper(const WrapperOptions &options)
     // is cleared; `box` and `expected` then say what the box held and what
     // was pasted, for the daemon's log: an encoding, emoji-width or timing
     // mismatch shows there).
-    auto typed = [&](bool ok, const char *how = "", const char *reason = "", const std::string *box = nullptr, const std::string *expected = nullptr) {
+    auto typed = [&](bool ok, const char *how = "", const char *reason = "", const std::string *box = nullptr, const std::string *expected = nullptr, bool withScreen = false) {
         if (daemon) {
-            json message = {{"type", "typed"}, {"ok", ok}, {"how", how}, {"screen", ok ? json() : json(screenSnapshot(screen))}};
+            json message = {{"type", "typed"}, {"ok", ok}, {"how", how}, {"screen", ok && !withScreen ? json() : json(screenSnapshot(screen))}};
             if (!ok && *reason)
                 message["reason"] = reason;
             // Bytes cut at 200, on a character boundary; the log shortens further.
@@ -824,6 +825,7 @@ int runWrapper(const WrapperOptions &options)
         std::string text = pvai::str(message, "text");
         std::string box;
         const bool verify = pvai::flag(message, "verify");
+        const bool noReturn = pvai::flag(message, "noReturn");
         // Why the prompt cannot go in now, in a fixed order (one code). The
         // dialog comes before the box: a dialog hides it, and it is the more
         // useful word. Without `verify` the owner says the prompt is free
@@ -854,7 +856,7 @@ int runWrapper(const WrapperOptions &options)
         // anyway" after a Return that did not take): pasted again
         // it would stand there twice. Only the Return follows.
         if (promptStands(screen, text)) {
-            typing = Typing{box, Clock::now() + std::chrono::milliseconds(2000), text, promptLinesShown(screen, text), true};
+            typing = Typing{box, Clock::now() + std::chrono::milliseconds(2000), text, promptLinesShown(screen, text), true, noReturn};
             return;
         }
         if (modes.on("2004")) {
@@ -867,7 +869,7 @@ int runWrapper(const WrapperOptions &options)
         }
         // Return as a separate keystroke, once the prompt box
         // shows the paste.
-        typing = Typing{box, Clock::now() + std::chrono::milliseconds(2000), text, promptLinesShown(screen, text)};
+        typing = Typing{box, Clock::now() + std::chrono::milliseconds(2000), text, promptLinesShown(screen, text), false, noReturn};
     };
     for (;;) {
         std::vector<pollfd> fds;
@@ -1123,7 +1125,8 @@ int runWrapper(const WrapperOptions &options)
                 typing.reset();
                 typed(true, "taken");
             } else if (shown || Clock::now() >= typing->until) {
-                if (shown) {
+                const bool noReturn = typing->noReturn;
+                if (shown && !noReturn) {
                     returnAt = Clock::now() + std::chrono::milliseconds(250);
                     submitCheck = SubmitCheck{box, typing->text, typing->seen, 0, *returnAt + std::chrono::milliseconds(1500)};
                 }
@@ -1131,7 +1134,7 @@ int runWrapper(const WrapperOptions &options)
                 typing.reset();
                 if (!shown)
                     leftover = true;
-                typed(shown, shown ? "shown" : "", "paste-not-shown", &box, &pastedText);
+                typed(shown, shown ? (noReturn ? "pasted" : "shown") : "", "paste-not-shown", &box, &pastedText, shown && noReturn);
             }
         }
         if (submitCheck && Clock::now() >= submitCheck->at && !returnAt) {
