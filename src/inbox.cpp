@@ -7,6 +7,7 @@
 #include "sys.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <climits>
 #include <cstdlib>
@@ -37,9 +38,25 @@ static bool goodId(const std::string &id)
         && std::none_of(id.begin(), id.end(), [](char c) { return static_cast<unsigned char>(c) < 0x20 || c == 0x7f; });
 }
 
+// Claude Code trusts the whole inbox root (src/inbox_trust.h) and loads settings,
+// skills, commands, agents, hooks, MCP servers and CLAUDE.md files from trusted
+// folders, so nothing under the root may be a dot entry (.claude, .mcp.json, .git ...)
+// or a CLAUDE*.md file. Uploaded files are stored as STAMP-NAME (the stamp starts with a
+// digit, see InboxUpload::open); the one name that comes from outside and becomes an
+// entry of its own is the session directory, held to the same rule here.
+static bool goodInboxId(const std::string &id)
+{
+    if (!goodId(id) || id[0] == '.' || id.find('\\') != std::string::npos)
+        return false;
+    std::string lower = id;
+    for (char &c : lower)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return lower.rfind("claude", 0) != 0;
+}
+
 std::string inboxDir(const std::string &session)
 {
-    return goodId(session) ? inboxRoot() + "/" + session : std::string();
+    return goodInboxId(session) ? inboxRoot() + "/" + session : std::string();
 }
 
 std::string sanitizeUploadName(const std::string &name)

@@ -334,6 +334,8 @@ protected:
     std::string binary() const override;
 
 private:
+    void launch(const std::string &bin, const StartRequest &request, Started done);
+    bool trustTried_ = false; // the inbox trust run was decided for this daemon run
     // `claude auth status --json` with the stored token in its environment
     // (never on the command line); sets loggedIn_.
     void statusWithToken(std::function<void()> done);

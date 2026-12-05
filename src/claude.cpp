@@ -1,4 +1,6 @@
 #include "claude.h"
+#include "inbox.h"
+#include "inbox_trust.h"
 #include "backend_util.h"
 #include "screen.h"
 
@@ -2674,6 +2676,26 @@ void ClaudeBackend::start(const StartRequest &request, Started done)
     // prompts); unknown starts as before.
     if (loggedIn_ == json(false) && !fallback_ && !inheritedClaudeToken() && readClaudeToken().empty())
         return done({}, "not-logged-in");
+    // Once per daemon run, before the first session: Claude Code trusts the
+    // inbox folder (src/inbox_trust.h), so that no session asks "Adding a new
+    // directory". A failure only means the sessions ask as before.
+    if (!trustTried_ && !inboxTrustDisabled()) {
+        trustTried_ = true;
+        if (const std::string why = trustSkipReason(inboxRoot(), homeDir()); !why.empty()) {
+            host_.log("inbox trust skipped: " + why);
+        } else if (!inboxTrusted()) {
+            host_.runProcess({selfExe(), "trust-inbox"}, std::chrono::seconds(40), [this, request, done, bin](int, const std::string &output) {
+                host_.log("inbox trust: " + trim(output.substr(0, 300), " \r\n"));
+                launch(bin, request, done);
+            });
+            return;
+        }
+    }
+    launch(bin, request, std::move(done));
+}
+
+void ClaudeBackend::launch(const std::string &bin, const StartRequest &request, Started done)
+{
     const std::string id = request.id.empty() ? "w" + randomHex(4) : request.id;
     std::vector<std::string> argv = {selfExe(), "run", "--detached", "--id", id};
     if (!request.label.empty()) {

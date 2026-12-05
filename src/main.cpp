@@ -2,6 +2,7 @@
 #include "files.h"
 #include "common.h"
 #include "inbox.h"
+#include "inbox_trust.h"
 #include "pairing.h"
 #include "run.h"
 #include "service.h"
@@ -1618,6 +1619,8 @@ int main(int argc, char **argv)
                 port = std::atoi(env);
             return runDaemon(port);
         }
+        if (verb == "trust-inbox" && args.size() == 1)
+            return runTrustInbox();
         if (verb == "hook")
             return runHook();
         if (verb == "statusline")

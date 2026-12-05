@@ -45,6 +45,7 @@ add_library(pvai_core STATIC
     src/hook.cpp
     src/mdns.cpp
     src/inbox.cpp
+    src/inbox_trust.cpp
     src/pairing.cpp
     src/share.cpp
     src/tls.cpp
@@ -119,6 +120,7 @@ if(BUILD_TESTING)
     pvai_test(pvai-agent-test tests/agent_test.cpp agent-messages $<TARGET_FILE:pvai>)
     pvai_test(pvai-peers-test tests/peers_test.cpp peers $<TARGET_FILE:pvai>)
     pvai_test(pvai-session-test tests/session_test.cpp sessions $<TARGET_FILE:pvai>)
+    pvai_test(pvai-trust-test tests/trust_test.cpp inbox-trust $<TARGET_FILE:pvai>)
     pvai_test(pvai-upload-test tests/upload_test.cpp upload $<TARGET_FILE:pvai>)
     pvai_test(pvai-appsocket-test tests/appsocket_test.cpp app-socket $<TARGET_FILE:pvai>)
     pvai_test(pvai-fetch-test tests/fetch_test.cpp fetch $<TARGET_FILE:pvai>)

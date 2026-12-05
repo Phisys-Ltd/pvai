@@ -20,7 +20,7 @@ constexpr std::size_t kMaxPromptFiles = 32;                            // `files
 constexpr auto kInboxLife = std::chrono::hours(24);
 
 std::string inboxRoot();                          // ~/.cache/pvai/inbox, created, canonical (realpath)
-std::string inboxDir(const std::string &session); // empty for an id that is no path component
+std::string inboxDir(const std::string &session); // empty for an id that is no path component, starts with "." or "claude" (any case)
 
 // The name as it is stored, without the timestamp: basename only, control
 // characters and leading dots dropped, ".." made ".", at most

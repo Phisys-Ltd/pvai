@@ -189,6 +189,30 @@ alias codex='pvai codex'
 
 The daemon also finds Codex threads that the app starts itself.
 
+### The inbox folder (since next version)
+
+Files the app sends to a session land in `~/.cache/pvai/inbox`, and every
+Claude session gets that folder with `--add-dir`. Claude Code asks "Adding a
+new directory" for it in every session unless the folder is trusted. So the
+daemon makes it trusted once per host: before the first Claude session it
+starts, if `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`) does not
+trust the inbox folder or a folder above it, it starts Claude Code hidden in
+the inbox folder (`pvai trust-inbox`), accepts Claude Code's own "Do you
+trust the files in this folder?" question there and ends that process without
+sending any prompt. Claude Code writes the entry itself; pvai never edits that
+part of the file. Once per daemon run at most; if it fails, the log says why
+and sessions ask as before (pvai still answers the question itself). It is
+skipped when the inbox folder is your home folder or above it, or inside a git
+repository (the trust would then cover far more than the inbox).
+
+The trust covers everything below the inbox folder, so pvai stores uploads as
+`STAMP-NAME` files in a directory per session and never creates a dot entry
+(`.claude`, `.mcp.json`, `.git`) or a `CLAUDE.md` there.
+
+To undo it, remove the folder's entry from `projects` in `~/.claude.json`
+(the inbox folder's full path as the key) while no Claude Code runs. The daemon then sets it up again at its next start;
+`PVAI_INBOX_TRUST=0` in the daemon's environment switches that off.
+
 ## Connect the app
 
 The app reaches a host in one of two ways.

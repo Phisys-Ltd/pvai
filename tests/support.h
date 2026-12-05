@@ -136,6 +136,8 @@ public:
         // the real %APPDATA% otherwise.
         ::setenv("XDG_CONFIG_HOME", (path + "/.config").c_str(), 1);
         ::setenv("PVAI_HOST", "testhost", 1); // daemons and CLIs see one host name everywhere
+        ::setenv("PVAI_INBOX_TRUST", "0", 1); // no hidden Claude Code run to trust the inbox (tests/trust_test.cpp turns it on)
+        ::unsetenv("CLAUDE_CONFIG_DIR");
     }
     ~TestHome()
     {
