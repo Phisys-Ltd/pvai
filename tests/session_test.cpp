@@ -431,7 +431,7 @@ esac
     const int appPort = freePortPair();
 
     // Ended Claude conversations in a project folder.
-    const std::string project = home + "/proj";
+    const std::string project = realHome + "/proj"; // canonical: a wrapper reports getcwd(), Claude Code names its transcript folder by it
     fs::create_directories(project);
     std::string encoded = project;
     for (char &c : encoded)
