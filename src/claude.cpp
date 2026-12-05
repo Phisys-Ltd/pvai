@@ -34,6 +34,26 @@ std::chrono::milliseconds screenQuiet(std::chrono::seconds base)
     return std::chrono::duration_cast<std::chrono::milliseconds>(base) / divisor;
 }
 
+// A typed check that failed only because Claude Code was busy right now: the
+// wrapper refused for `drawing` (a synchronized update is open), `typing`
+// (keys still going) or `held` (another prompt waits). These retry until the
+// condition passes; only after this bound (PVAI_TYPED_BOUND_MS, a test knob)
+// does the prompt give up as undelivered.
+std::chrono::milliseconds typedTransientBound()
+{
+    static const long ms = [] {
+        const char *text = std::getenv("PVAI_TYPED_BOUND_MS");
+        const long n = text ? std::atol(text) : 0;
+        return n >= 1 ? n : 120000L;
+    }();
+    return std::chrono::milliseconds(ms);
+}
+
+bool transientTypedReason(const std::string &reason)
+{
+    return reason == "drawing" || reason == "typing" || reason == "held";
+}
+
 // What Claude Code writes into the transcript when the owner interrupts a
 // turn with Esc; no hook fires for that.
 const char *kInterruptMark = "[Request interrupted by user";
@@ -1469,10 +1489,21 @@ void ClaudeSession::onTyped(bool ok, const std::string &screen, const std::strin
         // then it waits for the owner. Unbounded, a box that never shows the
         // paste (Claude Code busy compacting) typed the same /compact 146
         // times in 3 minutes.
-        if (++inFlight_->typedFailures >= kTypedTries) {
-            host_.log(id_ + ": typed check failed " + std::to_string(kTypedTries) + " times" + why + ", waits for the owner" + boxAndFooter(screen));
+        const bool transient = transientTypedReason(reason);
+        const auto now = Clock::now();
+        if (!inFlight_->typedSince)
+            inFlight_->typedSince = now;
+        // A transient reason does not count as a strike: it is retried until
+        // the bound since the first failure; then it gives up with that reason.
+        const bool giveUp = transient ? now - *inFlight_->typedSince >= typedTransientBound() : ++inFlight_->typedFailures >= kTypedTries;
+        if (giveUp) {
+            if (transient)
+                host_.log(id_ + ": typed check failed for " + std::to_string(std::chrono::duration_cast<std::chrono::seconds>(now - *inFlight_->typedSince).count()) + " s" + why + ", waits for the owner" + boxAndFooter(screen));
+            else
+                host_.log(id_ + ": typed check failed " + std::to_string(kTypedTries) + " times" + why + ", waits for the owner" + boxAndFooter(screen));
             const std::string text = cut(inFlight_->text, 40);
             inFlight_->typedFailures = 0;
+            inFlight_->typedSince.reset();
             if (!notDelivered(screen, false, false, "", reason))
                 attention("stuck", text);
             return;
@@ -1484,7 +1515,7 @@ void ClaudeSession::onTyped(bool ok, const std::string &screen, const std::strin
         failedScreen_ = screen;
         host_.log(id_ + ": typed check failed" + why + boxAndFooter(screen));
         notDelivered(screen, true, screenText_.empty());
-        typedPauseUntil_ = Clock::now() + kTypedRetryBase * (1 << std::min(sameFails_ - 1, 3));
+        typedPauseUntil_ = Clock::now() + kTypedRetryBase * (1 << std::min(sameFails_ - 1, transient ? 1 : 3)); // a busy screen is looked at again at least every 4 s
         retryAt_ = *typedPauseUntil_;
         // Hidden from the app only while the retry can still happen: a screen
         // that never shows a free prompt again must not leave it busy forever.

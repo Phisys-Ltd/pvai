@@ -483,6 +483,7 @@ esac
               true);
     ::setenv("PVAI_KIMI", (bin + "/kimi").c_str(), 1);
     ::unsetenv(kEnvId);
+    ::setenv("PVAI_TYPED_BOUND_MS", "5000", 1); // transient typed failures (drawing, typing, held) give up after 5 s, not 120 s
     ::setenv("PVAI_QUIET_DIV", "40", 1); // the screen-quiet times of the daemon: 10 s -> 0.25 s ...
     ::unsetenv(kEnvClaudeToken); // the daemon must not inherit a login from the machine running this test
     const int appPort = freePortPair();
@@ -1680,10 +1681,10 @@ esac
         for (int i = 0; i < 3; ++i) {
             const json retry = uw.next("type", {}, 20000);
             check(retry.value("verify", false) && retry.value("text", "") == longText, "undelivered: allow types it with the check, try " + std::to_string(i + 1));
-            uw.send({{"type", "typed"}, {"ok", false}, {"reason", "drawing"}, {"screen", lower}});
+            uw.send({{"type", "typed"}, {"ok", false}, {"reason", "paste-not-shown"}, {"screen", lower}});
             uw.send({{"type", "screen"}, {"dialog", nullptr}, {"prompt", true}});
         }
-        card = waitSession(a, "wundel", [](const json &s) { return s.value("dialog", json()) == "undelivered" && sub(s, "dialogInfo").value("reason", "") == "drawing"; }, 5000);
+        card = waitSession(a, "wundel", [](const json &s) { return s.value("dialog", json()) == "undelivered" && sub(s, "dialogInfo").value("reason", "") == "paste-not-shown"; }, 5000);
         check(!card.empty(), "undelivered: again after allow, with the new reason");
         a.send({{"type", "answer"}, {"ref", 202}, {"session", "wundel"}, {"choice", "send"}});
         const json anyway = uw.next("type");
@@ -1755,6 +1756,40 @@ esac
             a.send({{"type", "answer"}, {"ref", 221}, {"session", "wundel"}, {"choice", "deny"}});
             check(!uw.next("clear", {}, 3000).empty(), "undelivered inBox windows: deny clears the box");
             check(!waitSession(a, "wundel", [](const json &s) { return s.value("state", "") == "idle" && s.value("dialog", json()).is_null(); }).empty(), "undelivered inBox windows: idle");
+        }
+
+        // Transient reasons (drawing, typing, held) are no strikes: three of
+        // them in a row (the old limit) and the fourth try goes in.
+        {
+            a.send({{"type", "prompt"}, {"ref", 230}, {"session", "wundel"}, {"text", "busy one"}});
+            const char *reasons[] = {"drawing", "typing", "held"};
+            for (int i = 0; i < 3; ++i) {
+                check(uw.next("type", {}, 20000).value("text", "") == "busy one", "transient: typed, try " + std::to_string(i + 1));
+                uw.send({{"type", "typed"}, {"ok", false}, {"reason", reasons[i]}, {"screen", lower + std::to_string(i)}});
+                uw.send({{"type", "screen"}, {"dialog", nullptr}, {"prompt", true}});
+            }
+            check(uw.next("type", {}, 20000).value("text", "") == "busy one", "transient: typed a fourth time");
+            uw.send({{"type", "typed"}, {"ok", true}});
+            hook("wundel", {{"hook_event_name", "UserPromptSubmit"}, {"session_id", "undel-1"}, {"prompt", "busy one"}});
+            check(!a.next("delivered", [](const json &m) { return m.value("ref", 0) == 230; }, 5000).empty(), "transient: delivered after three busy refusals");
+            hook("wundel", {{"hook_event_name", "Stop"}, {"session_id", "undel-1"}, {"last_assistant_message", "Ok."}});
+            check(!waitSession(a, "wundel", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "transient: idle again");
+            check(readFile(daemonLog).find("typed check failed 3 times (drawing)") == std::string::npos, "transient: no three-strike give-up for drawing");
+
+            // Drawing for longer than the bound: undelivered with that reason.
+            a.send({{"type", "prompt"}, {"ref", 231}, {"session", "wundel"}, {"text", "busy two"}});
+            json bounded;
+            for (int i = 0; i < 20 && bounded.empty(); ++i) {
+                if (uw.next("type", {}, 3000).value("text", "") != "busy two")
+                    continue;
+                uw.send({{"type", "typed"}, {"ok", false}, {"reason", "drawing"}, {"screen", lower + std::to_string(i)}});
+                uw.send({{"type", "screen"}, {"dialog", nullptr}, {"prompt", true}});
+                bounded = waitSession(a, "wundel", [](const json &s) { return s.value("dialog", json()) == "undelivered"; }, 300);
+            }
+            check(!bounded.empty() && sub(bounded, "dialogInfo").value("reason", "") == "drawing", "transient: drawing past the bound is undelivered with reason drawing: " + bounded.dump());
+            a.send({{"type", "answer"}, {"ref", 232}, {"session", "wundel"}, {"choice", "deny"}});
+            check(!a.next("dropped", [](const json &m) { return m["prompts"][0].value("ref", 0) == 231; }, 3000).empty(), "transient: deny drops it");
+            check(!waitSession(a, "wundel", [](const json &s) { return s.value("state", "") == "idle" && s.value("dialog", json()).is_null(); }).empty(), "transient: idle after deny");
         }
 
         // a real dialog on the screen keeps today's screen dialog

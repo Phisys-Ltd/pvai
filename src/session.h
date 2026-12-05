@@ -29,7 +29,8 @@ struct Prompt {
     std::vector<std::string> files; // uploaded files (paths in the session's inbox) that go with it
     bool agent = false; // an agent message the owner released ([Message ...] first line)
     bool modelSwitch = false; // Claude Code's /model or /effort from setModel or setEffort: its output tells the outcome
-    int typedFailures = 0; // typed checks that failed for it in a row
+    int typedFailures = 0; // typed checks that failed for it in a row (transient reasons do not count)
+    std::optional<Clock::time_point> typedSince; // its first failed typed check; transient reasons give up only after a bound
     int returnFailures = 0; // Returns Claude Code did not take for it: the second one drops it
 };
 
