@@ -857,6 +857,32 @@ std::vector<std::pair<std::string, std::string>> surveyOptions(const std::string
     return out;
 }
 
+namespace {
+
+// The text of an option row of the add-dir dialog, numbered ("1. Yes, add it",
+// Claude Code before 2.1.333) or not ("Yes, add it", since 2.1.333, where
+// "No" comes first and stands preselected): after the pointer and the
+// indentation it starts with the word "Yes" or "No".
+bool dialogOption(const std::string &row, std::string &label)
+{
+    if (numberedRow(row, nullptr, &label))
+        return label.compare(0, 3, "Yes") == 0 || label.compare(0, 2, "No") == 0;
+    std::string t = trim(row, " ");
+    if (const std::size_t mark = pointerLen(t); mark > 0)
+        t = trim(t.substr(mark), " ");
+    t = trim(t, "\xC2\xA0 ");
+    for (const char *word : {"Yes", "No"}) {
+        const std::size_t n = std::strlen(word);
+        if (t.compare(0, n, word) == 0 && (t.size() == n || !std::isalpha(static_cast<unsigned char>(t[n])))) {
+            label = t;
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
 AddDirAction addDirAction(const Screen &screen, const std::string &dir)
 {
     const std::string want = lowerLetters(dir);
@@ -865,8 +891,10 @@ AddDirAction addDirAction(const Screen &screen, const std::string &dir)
     for (int r = 0; r < screen.rows(); ++r) {
         const std::string row = screen.row(r);
         all += lowerLetters(row);
-        if (std::string label; numberedRow(row, nullptr, &label) && label.compare(0, 3, "Yes") == 0)
-            yesRow = r;
+        // Only rows below the "Adding a new directory" head are options.
+        if (all.find("addinganewdirectory") != std::string::npos)
+            if (std::string label; dialogOption(row, label) && label.compare(0, 3, "Yes") == 0)
+                yesRow = r;
     }
     static const std::string head = "addinganewdirectory", repo = "partoftherepository";
     const auto at = all.find(head);

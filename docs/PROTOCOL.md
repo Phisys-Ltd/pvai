@@ -536,7 +536,9 @@ daemon knows every live one on its host.
   options. The only one `pvai` answers itself is the known add-dir question
   for its own inbox, recognised by its structure since 0.9.6 (letters only,
   upper and lower case alike: "Adding a new directory", then exactly the inbox
-  path, and an option row starting with "Yes"; the explanation after the path
+  path, and an option row starting with "Yes", numbered or, as in Claude
+  Code 2.1.333 and later where "No" comes first and stands preselected, not;
+  the explanation after the path
   is ignored, so a new wording of it still counts); one that says the
   directory is part of a repository, or any other unrecognised screen, is left to the
   owner, whose keys (`key:down`, `key:enter`, ...) go through as for any

@@ -470,6 +470,20 @@ int main()
         feed(w, "\x1b[2J\x1b[H Adding a new directory:\r\n " + wdir + "\r\n This directory is part of the repository at C:\\. Trusting it trusts all.\r\n\r\n > 1. No, exit\r\n   2. Yes, add it");
         check(pvai::addDirAction(w, wdir) == pvai::AddDirAction::Gone, "repository variant, new style: not answered");
         check(pvai::addDirAction(w, "C:\\Other\\inbox") == pvai::AddDirAction::Gone, "another path: not answered");
+        // Claude Code 2.1.337: options not numbered, "No" first and preselected.
+        const std::string un = "\x1b[2J\x1b[H Adding a new directory:\r\n\r\n " + wdir
+            + "\r\n\r\n This session hasn't worked here before. Is this a directory you created or one you trust?\r\n Your answer holds for this session.\r\n\r\n Security guide\r\n\r\n";
+        for (const char *ptr : {">", "\xE2\x9D\xAF"}) {
+            const std::string p = ptr;
+            feed(w, un + " " + p + " No, start without it\r\n   Yes, add it\r\n\r\n Enter to confirm \xC2\xB7 Esc to exit");
+            check(pvai::addDirAction(w, wdir) == pvai::AddDirAction::Down, "unnumbered, pointer " + p + " on No: Down");
+            feed(w, un + "   No, start without it\r\n " + p + " Yes, add it\r\n\r\n Enter to confirm \xC2\xB7 Esc to exit");
+            check(pvai::addDirAction(w, wdir) == pvai::AddDirAction::Enter, "unnumbered, pointer " + p + " on Yes: Enter");
+        }
+        feed(w, un + " > No, start without it\r\n");
+        check(pvai::addDirAction(w, wdir) == pvai::AddDirAction::Down, "unnumbered, Yes row not drawn yet: Down, never Enter");
+        feed(w, "\x1b[2J\x1b[H Adding a new directory:\r\n " + wdir + "\r\n This directory is part of the repository at C:\\. Trusting it trusts all.\r\n\r\n > No, start without it\r\n   Yes, add it");
+        check(pvai::addDirAction(w, wdir) == pvai::AddDirAction::Gone, "repository variant, unnumbered: not answered");
     }
     {
         // The ASCII pointer: a prompt box with "> " counts, a lone "> " line does not.
