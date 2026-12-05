@@ -4,6 +4,7 @@
 // `codex` are small scripts here, so nothing real starts.
 //
 // usage: pvai-session-test /path/to/pvai
+#include <set>
 #include "support.h"
 #include "procctl.h"
 
@@ -3121,7 +3122,11 @@ esac
                 const json m = t.next(static_cast<int>(left));
                 if (m.empty())
                     return json::object();
-                seen += m.dump();
+                // A plain `claude auth login` reports its own first line ("Opening browser to sign in") as
+                // progress text: that is no setup-token output. Which `get` reads it depends on timing.
+                static const std::set<int> plainLogins = {214, 215, 2130, 2140, 2142};
+                if (!(m.value("type", "") == "login" && plainLogins.count(m.value("ref", 0))))
+                    seen += m.dump();
                 if (m.value("type", "") == type && (!pred || pred(m)))
                     return m;
             }
@@ -4002,7 +4007,12 @@ esac
         const json pushed = w1->next("label", [](const json &m) { return m.value("label", "") == "gamma"; });
         check(!pushed.empty(), "rename: the wrapper is told the new label");
         // The wrapper registers again after a daemon restart with what it was told.
-        w1 = std::make_unique<LineClient>(); // the old connection closes
+        // The old connection closes first and the daemon has dropped the session before the new
+        // one registers: the id is refused while the old wrapper is still connected, and the order
+        // in which the daemon reads the two sockets is not the test's to decide.
+        w1.reset();
+        check(!a.next("sessions", [&](const json &m) { return sessionIn(m, "wren").empty(); }, 10000).empty(), "rename: the closed wrapper leaves the list");
+        w1 = std::make_unique<LineClient>();
         w1->send({{"type", "register"}, {"version", kVersion}, {"id", "wren"}, {"cwd", project}, {"label", "gamma"}, {"running", true}});
         check(!waitSession(a, "wren", [](const json &s) { return s.value("label", "") == "gamma"; }).empty(), "rename: a re-registered wrapper keeps it");
         {
