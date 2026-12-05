@@ -68,6 +68,42 @@ bool element(const std::string &text, const std::string &tag, std::string &inner
     return true;
 }
 
+// The summary a compaction leaves as a user line: the text of its content
+// (a string, or an array of text blocks) without Claude Code's wrapper, the
+// "This session is being continued..." paragraph and the system-reminder
+// block that lists the tools used. What stays starts with "Summary:".
+std::string compactSummary(const json &content)
+{
+    std::string text;
+    if (content.is_string()) {
+        text = content.get<std::string>();
+    } else if (content.is_array()) {
+        for (const json &block : content)
+            if (block.is_object() && str(block, "type") == "text") {
+                if (!text.empty())
+                    text += "\n";
+                text += str(block, "text");
+            }
+    }
+    const std::string raw = text;
+    if (text.rfind("This session is being continued", 0) == 0) {
+        const auto end = text.find("\n\n");
+        text.erase(0, end == std::string::npos ? text.size() : end + 2);
+    }
+    for (std::size_t a; (a = text.find("<system-reminder>")) != std::string::npos;) {
+        const auto b = text.find("</system-reminder>", a);
+        if (b == std::string::npos)
+            break;
+        text.erase(a, b + 18 - a);
+    }
+    auto trim = [](const std::string &s) {
+        const auto from = s.find_first_not_of(" \n\r\t");
+        return from == std::string::npos ? std::string() : s.substr(from, s.find_last_not_of(" \n\r\t") - from + 1);
+    };
+    const std::string kept = trim(text);
+    return kept.empty() ? trim(raw) : kept;
+}
+
 } // namespace
 
 bool isBookkeeping(const json &line)
@@ -738,6 +774,17 @@ void TranscriptTail::take(const json &line, std::vector<json> &out)
     // newer Claude Code versions, a user message in older ones. The summary
     // a compaction leaves is no prompt of the owner's.
     const bool localCommand = type == "system" && str(line, "subtype") == "local_command";
+    // The summary itself follows the /compact command entry as its output,
+    // cut at the text limit. It is no prompt and starts no turn.
+    if (type == "user" && flag(line, "isCompactSummary") && !flag(line, "isSidechain")) {
+        if (line.contains("message") && line["message"].is_object())
+            if (const std::string summary = compactSummary(member(line["message"], "content")); !summary.empty()) {
+                json entry = {{"kind", "output"}, {"text", cut(summary, kMaxText)}};
+                entry.update(json{{"id", str(line, "uuid")}, {"time", str(line, "timestamp")}});
+                out.push_back(std::move(entry));
+            }
+        return;
+    }
     if (std::string queued; queuedPrompt(line, queued)) {
         json entry = {{"kind", "prompt"}, {"text", cut(queued, kMaxText)}};
         entry.update(json{{"id", str(line, "uuid")}, {"time", str(line, "timestamp")}});
