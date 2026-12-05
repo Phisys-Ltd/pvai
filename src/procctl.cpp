@@ -149,7 +149,7 @@ std::optional<Start> startOf(pid_t pid)
     proc_bsdinfo info{};
     if (pid <= 0 || proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) != static_cast<int>(sizeof info))
         return std::nullopt;
-    if (info.pbi_status == SZOMB)
+    if (info.pbi_status == 5) // SZOMB (<sys/proc.h> is not public)
         return std::nullopt;
     return Start{static_cast<long long>(info.pbi_start_tvsec) * 1000000LL + static_cast<long long>(info.pbi_start_tvusec),
                  static_cast<long long>(info.pbi_start_tvsec)};
@@ -169,7 +169,7 @@ std::vector<pid_t> childrenOf(pid_t parent)
 {
     std::vector<pid_t> out(256);
     for (;;) {
-        const int bytes = proc_listchildpids(parent, out.data(), static_cast<int>(out.size() * sizeof(pid_t)));
+        const int bytes = proc_listpids(PROC_PPID_ONLY, static_cast<uint32_t>(parent), out.data(), static_cast<int>(out.size() * sizeof(pid_t))); // bytes (proc_listchildpids counts pids instead)
         if (bytes <= 0)
             return {};
         const std::size_t n = static_cast<std::size_t>(bytes) / sizeof(pid_t);

@@ -7,6 +7,8 @@
 #include "support.h"
 #include "procctl.h"
 
+#include <cstdio>
+#include <cstdlib>
 #include <climits>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -82,6 +84,11 @@ void copyProgram(const std::string &from, const std::string &to)
     fs::create_directories(fs::path(to).parent_path());
     fs::copy_file(from, to, fs::copy_options::overwrite_existing);
     fs::permissions(to, fs::perms::owner_all);
+#ifdef __APPLE__
+    // A copied system binary keeps its platform signature and the kernel kills it (SIGKILL) at exec: sign the copy ad hoc.
+    if (std::system(("codesign --force -s - '" + to + "' >/dev/null 2>&1").c_str()) != 0)
+        std::fprintf(stderr, "codesign of %s failed\n", to.c_str());
+#endif
 }
 
 json app()
@@ -1282,7 +1289,11 @@ esac
         copyProgram("/bin/sleep", tools + "/claude");  // stands for Claude Code
         copyProgram("/bin/sleep", tools + "/codex");   // stands for a codex TUI
         copyProgram("/bin/sleep", tools + "/stranger");
-        copyProgram("/bin/sh", tools + "/pvaish");     // a wrapper with a child: renamed to pvaiw below
+        #ifdef __APPLE__
+        copyProgram("/bin/bash", tools + "/pvaish"); // macOS's /bin/sh execs /bin/bash, which would show as the program
+#else
+        copyProgram("/bin/sh", tools + "/pvaish");   // a wrapper with a child: renamed to pvaiw below
+#endif
         fs::create_directories(tools + "/sh");
         fs::rename(tools + "/pvaish", tools + "/sh/pvaiw");
         std::vector<pid_t> spawned;
