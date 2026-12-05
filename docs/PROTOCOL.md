@@ -486,6 +486,18 @@ daemon knows every live one on its host.
   Ctrl+U or deleting the text), so they never land in the middle of the
   owner's words. Worked out from the keys; it errs towards `true`.
 - `detached`: started by the daemon.
+- `pid`, `startedAt`, `killable` (since next version, read only): the process
+  `stop` with `force` may end (see "Force stop"). `pid` is the process id on
+  the host: for Claude Code the `pvai run` wrapper (also one the daemon
+  started), for a Codex thread a `pvai codex` TUI holds the TUI; `null` for
+  every other session (detached Codex threads, Kimi) and on a platform the
+  daemon cannot check processes on. `startedAt` is that process's start time,
+  Unix seconds, or `null` with `pid`. `killable` is `true` exactly where
+  `pid` is set, `false` otherwise: there `stop` with `force` can work. The
+  daemon records the process when the session registers or attaches and
+  only keeps a pid that runs the expected program (the app never sends a
+  pid, and a `pid` in a request is ignored). Missing fields (an older
+  daemon) mean not killable.
 - `stoppable`: `stop` can end it: detached sessions, and Codex threads that
   no `pvai codex` TUI holds (see "Codex sessions"). A Claude Code session
   in a terminal is the owner's to end there.
@@ -777,7 +789,7 @@ App to daemon:
 | `logout` | `ref`, `assistant` | (since 0.5.39) log an assistant out on this host (see "Install and login") |
 | `answer` | `ref`, `session`, `choice` | answer the session's dialog: `allow` (the first choice of a permission or question, "Yes, I trust this folder" for trust; Return for `screen`) or `deny` (Esc: the tool is refused and the turn ends; for trust, Claude Code exits; for `screen` it closes the dialog). Since 0.5.13 also `key:NAME`, one key into any dialog but `trust`: `up`, `down`, `left`, `right`, `enter`, `esc`, `tab`, `space`, or a digit or lower-case letter (an option's number, a shortcut such as `s`), or two digits (an option 10 and up: the cursor is moved there with the arrow keys and Return pressed, `bad-choice` when the dialog shows no such option or no cursor); the dialog stays open until the screen or a hook says otherwise. `send`: see "Delivery" under the session fields. Kimi: also `always` and `option:<id>`, see "Kimi sessions". Codex questions: `option:<n>` and `text:<words>`, see "Codex sessions" |
 | `interrupt` | `ref`, `session` | stop the running turn, like Esc in the terminal (into a dialog: deny); nothing happens while `idle`, `starting` or on the trust dialog. From the command line: `pvai interrupt SESSION` (since 0.5.81; the same session forms as `pvai stop`), which cancels the running turn or a hung request without ending the session |
-| `stop` | `ref`, `session` | end a `stoppable` session |
+| `stop` | `ref`, `session`, `force` | end a `stoppable` session. Since next version, `force: true` ends the session's process instead, on any `killable` session, including a Claude Code session in a terminal (see "Force stop"); a `force` that is not `true` is a plain `stop`. Not for guests (`guest-denied`) |
 | `rename` | `ref`, `session`, `label` | (since 0.5.74, `welcome.rename`) give a running session a new label, see "Renaming a session" |
 | `clearInput` | `ref`, `session` | empty the session's prompt box, wherever its cursor is, and leave shell mode (Ctrl+K and Ctrl+U to each line, then Backspace; Esc does not empty it); queued prompts go on once the box is free. Only while `inputClearable`. Not Claude Code's `/clear`, which starts a new conversation |
 | `restart` | `ref`, `session` | end the session's process and start it again, going on with the same conversation (see "Restart") |
@@ -806,14 +818,14 @@ Daemon to app:
 | `accepted` | `ref`, `session`, `delivery` | `delivery` is `typed` (went in now) or `queued`; under a `pvai run` of 0.5.15 or later always `queued`, and `delivered` follows once Claude Code has the prompt |
 | `uploaded` | `ref`, `session`, `path`, `name`, `size` | (since 0.5.83) a file is in the session's inbox: `path` absolute, `name` the stored file name; sent on the upload connection and to every app on its main connection (see "Files") |
 | `delivered` | `session`, `ref` | (since 0.5.15) a prompt is Claude Code's: `UserPromptSubmit` confirmed it, or for a slash command the wrapper saw it in the prompt box; `ref` the one of its `prompt`; to every app |
-| `rejected` | `ref`, `session`, `reason` | to `prompt`: `unknown-session`, `empty`, `too-long` (over 32 KiB); to `start`: `bad-cwd`, `unknown-assistant`, `no-assistant` (Codex's app server or `kimi acp` is not reachable, yet), `bad-start` (the assistant refused), `not-logged-in` (no login on the host, see "Login problems"), `not-installed` (the assistant's program is not on this host, see "Assistants"), `unknown-conversation` (no such `resume` id); to `answer`: `unknown-session`, `no-dialog`, `bad-choice`; to `stop`: `unknown-session`, `not-detached` (not `stoppable`); to `interrupt`: `unknown-session`; to `restart`: `unknown-session`, `not-restartable`, `busy` (only from `idle` without a `draft`); to `effort`: `unknown-session`, `bad-effort` (not in the assistant's `efforts`), `not-supported` (the assistant has no `efforts`), `busy` (another effort switch is pending); to `answer`, `clearInput`, `mode`, `model`, `effort` and `restart` (also): `stale-wrapper` (since 0.5.52, the session's `pvai run` reports a version older than 0.5.44, see `Session.stale`); to `rename`: `unknown-session`, `bad-label`, `taken` (see "Renaming a session"); to `clearInput`: `unknown-session`, `not-supported` (not Claude Code, or a `pvai run` older than 0.5.30), `busy` (not `inputClearable` now); to `propose`: `empty` (no text and no files), `too-long`, `bad-target`, `no-session` (a host alone), `ambiguous-target`, `bad-reply`, `too-many`, and since 0.6.0 `bad-file` (`files` is no array of at most 32 strings, or a path is not absolute, missing, no regular file after following links, unreadable, or its copy failed), `too-large` (a file over 50 MiB, or the files together over `welcome.upload.maxProposal`), `quota` (the open proposals together would hold more than `welcome.upload.maxOutbox`); to `download` (since 0.6.0, on its own connection, with `ref`, `proposal` and `file` as sent): `busy` (since 0.9.3: the device already has 4 downloads or fetches open), `unknown-proposal`, `unknown-file`, `bad-request` (`proposal` or `file` is missing or no string), `read-failed` (the copy cannot be opened); to `fetch` (since 0.6.2, on its own connection, with `ref` and `session` as sent, `session` `null` when it was no string), checked in this order: `busy` (since 0.9.3, as for `download`), `unknown-session` (no running session with that id), `bad-request` (a field is missing or no string, or `path` is not absolute), `not-found` (the path cannot be resolved), `not-a-file` (not a regular file after resolving links), `not-allowed` (a protected file, or outside the session's reach, see "Files"), `too-large` (over `welcome.fetch.maxFile`), `read-failed`; to `prompt` also `self-message` (its `from` is the target session itself) and, since 0.5.83, `bad-file` (a `files` entry is not a regular file in this session's inbox, or `files` is no array of at most 32 paths); to `upload` (since 0.5.83, on its own connection, with `ref` and `session` as sent): `unknown-session`, `bad-request` (a field is missing or of the wrong type, `sha256` is no 64 hex digits), `too-large` (`size` over `welcome.upload.maxFile`), `quota` (the session's inbox would hold more than `welcome.upload.maxSession`), `checksum`, `bad-name` (nothing is left of `name` after sanitising), `short` (the connection ended, or sent nothing for 60 s, before `size` bytes came), `write-failed` (the disk refused); to a guest's request (since 0.7.0, see "Sharing a session"), checked in this order: `expired` (the share's time is over), `ended`, `scope-moved` (the share's state), then `guest-denied` (a request or a session a guest may not use, or an answer while `dialogs` is off); to `share`: `unknown-session`, `not-listening` (direct access is off, with `text`), `bad-ttl`, `bad-request`, `not-ready` (the session has not reported its conversation yet), `too-many` (16 open invitations); to `share-revoke`, `share-confirm` and `share-move`: `unknown-share`, `bad-request`, `save-failed`, and for `share-confirm` `not-scope-moved`, `unknown-session`, `not-ready`, for `share-move` `unknown-session`, `conversation-mismatch` |
+| `rejected` | `ref`, `session`, `reason` | to `prompt`: `unknown-session`, `empty`, `too-long` (over 32 KiB); to `start`: `bad-cwd`, `unknown-assistant`, `no-assistant` (Codex's app server or `kimi acp` is not reachable, yet), `bad-start` (the assistant refused), `not-logged-in` (no login on the host, see "Login problems"), `not-installed` (the assistant's program is not on this host, see "Assistants"), `unknown-conversation` (no such `resume` id); to `answer`: `unknown-session`, `no-dialog`, `bad-choice`; to `stop`: `unknown-session`, `not-detached` (not `stoppable`: a Claude Code session in a terminal, a Codex thread a `pvai codex` TUI holds; the app can offer `force` there when `killable`; `not-detached` stays what it was), and for `force` (since next version) `not-supported` (the session is not `killable`, or its process is one that is shared: Codex's app server, Kimi's `kimi acp`, the daemon itself), `gone` (the process no longer exists: no signal, and the session is dropped from `sessions`), `not-verified` (the pid exists but is not the recorded process any more, another start time or another program: no signal is sent and the session stays); to `interrupt`: `unknown-session`; to `restart`: `unknown-session`, `not-restartable`, `busy` (only from `idle` without a `draft`); to `effort`: `unknown-session`, `bad-effort` (not in the assistant's `efforts`), `not-supported` (the assistant has no `efforts`), `busy` (another effort switch is pending); to `answer`, `clearInput`, `mode`, `model`, `effort` and `restart` (also): `stale-wrapper` (since 0.5.52, the session's `pvai run` reports a version older than 0.5.44, see `Session.stale`); to `rename`: `unknown-session`, `bad-label`, `taken` (see "Renaming a session"); to `clearInput`: `unknown-session`, `not-supported` (not Claude Code, or a `pvai run` older than 0.5.30), `busy` (not `inputClearable` now); to `propose`: `empty` (no text and no files), `too-long`, `bad-target`, `no-session` (a host alone), `ambiguous-target`, `bad-reply`, `too-many`, and since 0.6.0 `bad-file` (`files` is no array of at most 32 strings, or a path is not absolute, missing, no regular file after following links, unreadable, or its copy failed), `too-large` (a file over 50 MiB, or the files together over `welcome.upload.maxProposal`), `quota` (the open proposals together would hold more than `welcome.upload.maxOutbox`); to `download` (since 0.6.0, on its own connection, with `ref`, `proposal` and `file` as sent): `busy` (since 0.9.3: the device already has 4 downloads or fetches open), `unknown-proposal`, `unknown-file`, `bad-request` (`proposal` or `file` is missing or no string), `read-failed` (the copy cannot be opened); to `fetch` (since 0.6.2, on its own connection, with `ref` and `session` as sent, `session` `null` when it was no string), checked in this order: `busy` (since 0.9.3, as for `download`), `unknown-session` (no running session with that id), `bad-request` (a field is missing or no string, or `path` is not absolute), `not-found` (the path cannot be resolved), `not-a-file` (not a regular file after resolving links), `not-allowed` (a protected file, or outside the session's reach, see "Files"), `too-large` (over `welcome.fetch.maxFile`), `read-failed`; to `prompt` also `self-message` (its `from` is the target session itself) and, since 0.5.83, `bad-file` (a `files` entry is not a regular file in this session's inbox, or `files` is no array of at most 32 paths); to `upload` (since 0.5.83, on its own connection, with `ref` and `session` as sent): `unknown-session`, `bad-request` (a field is missing or of the wrong type, `sha256` is no 64 hex digits), `too-large` (`size` over `welcome.upload.maxFile`), `quota` (the session's inbox would hold more than `welcome.upload.maxSession`), `checksum`, `bad-name` (nothing is left of `name` after sanitising), `short` (the connection ended, or sent nothing for 60 s, before `size` bytes came), `write-failed` (the disk refused); to a guest's request (since 0.7.0, see "Sharing a session"), checked in this order: `expired` (the share's time is over), `ended`, `scope-moved` (the share's state), then `guest-denied` (a request or a session a guest may not use, or an answer while `dialogs` is off); to `share`: `unknown-session`, `not-listening` (direct access is off, with `text`), `bad-ttl`, `bad-request`, `not-ready` (the session has not reported its conversation yet), `too-many` (16 open invitations); to `share-revoke`, `share-confirm` and `share-move`: `unknown-share`, `bad-request`, `save-failed`, and for `share-confirm` `not-scope-moved`, `unknown-session`, `not-ready`, for `share-move` `unknown-session`, `conversation-mismatch` |
 | `started` | `ref`, `session` | the new session's id; it shows up in `sessions` when its wrapper is up (`starting`) |
 | `answered` | `ref`, `session` | the keys went in |
 | `renamed` | `ref`, `session`, `label` | the session carries `label` (trimmed) now; the `sessions` list follows |
 | `inputCleared` | `ref`, `session` | the keys for `clearInput` went in; `draft` and the state follow from the screen |
 | `interrupting` | `ref`, `session` | the Esc went in; the session turns `idle` when the transcript shows the interrupt, or after about 4 s anyway, then with its queue dropped (a hung session, such as one without a login). The prompt that was interrupted counts as cancelled and is never typed again; the prompt box is emptied first when Claude Code put the prompt back into it (`clearIf`, see `register`) |
 | `restarting` | `ref`, `session` | the session is ending for a restart; it goes `starting`, then `idle` again with the same `id` |
-| `stopping` | `ref`, `session` | the session is told to end; it leaves `sessions` when it has |
+| `stopping` | `ref`, `session` | the session is told to end; it leaves `sessions` when it has. Since next version for `stop` with `force`: also `force: true`, the process is being ended in stages (see "Force stop"); the session leaves `sessions` when its process has ended |
 | `projects` | `dirs: [path]` | most recently used first |
 | `browse` | `path`, `dirs: [name]`, `ok` | sorted, hidden ones left out; `ok: false` when `path` cannot be read |
 | `say` | `session`, `text`, `voice` | a turn ended; `text` is what to speak; `voice` tells whether the turn counts as spoken, or its answer has a 🔊 line (see "What gets spoken") |
@@ -1188,6 +1200,49 @@ for Claude Code; the differences:
   (local only, nothing is answered) until the TUI ends.
   A TUI thread shows up with its first prompt (within about 15 s); prompts
   from the app go into it like the owner's.
+
+## Force stop
+
+Since next version. `stop` ends what the daemon started and lets go of what
+nobody holds; a session in a terminal is the owner's (`not-detached`). With
+`force` the app can end it anyway, and end a hung one:
+
+```json
+{"type": "stop", "ref": 7, "session": "w1a2b3c4d", "force": true}
+{"type": "stopping", "ref": 7, "session": "w1a2b3c4d", "force": true}
+{"type": "rejected", "ref": 7, "session": "w1a2b3c4d", "reason": "not-verified"}
+```
+
+Only for paired owner devices and local clients (a guest gets
+`guest-denied`). The request has no pid and a `pid` in it is ignored: the
+daemon acts on the process it recorded for the session, and only where
+`killable` is `true`:
+
+- Claude Code (under `pvai run` in a terminal, or started by the daemon):
+  the wrapper gets `{"type": "terminate"}` first, as for a `stop` of a
+  detached session, and the owner sees the session end in the terminal. If
+  the wrapper still lives 3 s later it gets SIGTERM; 3 s after that SIGKILL,
+  and so does its Claude Code child (a direct child of the wrapper that runs
+  `claude`, or `node` running Claude Code's `cli.js`).
+- Codex TUI under `pvai codex`: only that TUI process: SIGTERM at once,
+  SIGKILL after 3 s if it is still there. The thread in the app server is
+  released as when the TUI ends by itself. Never Codex's shared app server.
+- Detached Codex threads, Kimi (its one `kimi acp` serves every session) and
+  anything without a known process: `rejected` with `not-supported`. A pid
+  that is 1 or lower, the daemon's own, or a shared process is refused the
+  same way.
+
+Before every signal the daemon checks that the pid still is the recorded
+process: it has the start time noted when the session registered, attached
+or was started (Linux: field 22 of `/proc/PID/stat`; macOS: the start time
+from `proc_pidinfo`), and runs the expected program (the wrapper: the
+daemon's own executable or one named `pvai`/`pvaiw`; the agent: `claude`,
+`codex` or the configured program, or `node` running the package's script).
+A pid that does not exist any more is `gone`; a pid that is another process
+is `not-verified`, and nothing is signalled. A wrapper whose pid is not a
+pvai wrapper at `register` is simply not `killable`. Every step goes to the
+daemon's log with the device's name. The records are in memory only; a
+daemon restart takes them again from the wrappers' `register`.
 
 ## Kimi sessions
 

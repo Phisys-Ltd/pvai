@@ -583,6 +583,12 @@ int main(int argc, char **argv)
             else
                 wrong += std::string(type) + "=" + answer.dump() + " ";
         }
+        // Force-stopping a session: not a guest's, not even its own.
+        for (const char *session : {"wa", "wb"}) {
+            guestA.send({{"type", "stop"}, {"ref", "f"}, {"session", session}, {"force", true}});
+            const json answer = guestA.next("rejected");
+            check(reasonOf(answer) == "guest-denied", std::string("stop with force from a guest (") + session + "): guest-denied: " + answer.dump());
+        }
         check(refused == static_cast<int>(types.size()), "every other request: guest-denied (" + std::to_string(refused) + "/" + std::to_string(types.size()) + ") " + wrong);
     }
     // The turn of that prompt ends; then the session is idle again.

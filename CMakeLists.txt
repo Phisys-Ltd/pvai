@@ -50,6 +50,7 @@ add_library(pvai_core STATIC
     src/tls.cpp
     src/transcript.cpp
     src/text.cpp
+    src/procctl.cpp
     src/files.cpp
     src/sys_win.cpp
     src/process_win.cpp

@@ -42,6 +42,7 @@ public:
     // SIGKILL for one that stays more than 2 s.
     void reapClosed();
     bool hasClosed() const { return !closed_.empty(); }
+    pid_t pid() const { return child_; }
 
 private:
     struct Closed {
@@ -116,6 +117,13 @@ public:
     void conversations(const std::string &cwd, std::function<void(std::vector<Conversation>)> done) override;
     void start(const StartRequest &request, Started done) override;
 
+    std::vector<pid_t> sharedProcesses() const override
+    {
+        std::vector<pid_t> out;
+        if (link_.pid() > 0)
+            out.push_back(link_.pid());
+        return out;
+    }
     void service() override;
     void tick(Clock::time_point now) override;
     std::optional<Clock::time_point> deadline() const override;

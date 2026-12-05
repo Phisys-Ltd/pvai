@@ -221,6 +221,13 @@ ClaudeSession::ClaudeSession(Host &host, Conn &wrapper, const json &registration
     canClear_ = flag(registration, "clear");
     if (const json v = member(registration, "version"); v.is_string())
         wrapperVersion_ = cut(oneLine(v.get<std::string>(), 64), 32);
+    // The wrapper's pid, kept only when it is a pvai wrapper (a client's word
+    // for a pid is never trusted): `stop` with `force` ends it by this record.
+    if (const json p = member(registration, "pid"); p.is_number_integer()) {
+        proc_ = proc::make(static_cast<pid_t>(p.get<long long>()), proc::Kind::Wrapper, claudeBinary());
+        if (!proc_)
+            host_.log(id_ + ": registered pid " + std::to_string(p.get<long long>()) + " is no pvai wrapper here: not killable");
+    }
     canPace_ = flag(registration, "paced");
     submitCheck_ = flag(registration, "submitCheck");
     typedUnchecked_ = flag(registration, "typedUnchecked");
@@ -811,6 +818,13 @@ void ClaudeSession::terminate()
     modelDone("failed", "ended");
     effortDone("failed", "ended");
     wrapper_.send({{"type", "terminate"}});
+}
+
+bool ClaudeSession::terminateGracefully()
+{
+    stopping_ = true;
+    terminate();
+    return true;
 }
 
 // A wrapper of another pvai only starts Claude Code again inside itself,

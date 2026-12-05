@@ -53,6 +53,13 @@ public:
     bool wrapperUnversioned() const override { return wrapperVersion_.empty(); }
     void tick(Clock::time_point now) override;
     std::optional<Clock::time_point> deadline() const override;
+    std::optional<proc::Ref> processRef() const override { return proc_; }
+    bool terminateGracefully() override;
+    void skewStartForTest() override
+    {
+        if (proc_)
+            proc_->token += 1;
+    }
 
     // From the hook, the status line and the wrapper.
     void onHook(const json &event);
@@ -79,6 +86,7 @@ protected:
     void submit(const Prompt &prompt) override;
     void terminate();
     bool stopping_ = false; // `stop` asked for the end
+    std::optional<proc::Ref> proc_; // the wrapper, as it registered (in memory only)
 
 private:
     void armEscapeCheck(bool forceIdle = false);

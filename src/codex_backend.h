@@ -33,6 +33,8 @@ public:
     json describe() const override;
     // Not while a `pvai codex` TUI has it open: that is the owner's to end.
     bool stoppable() const override;
+    // The `pvai codex` TUI that holds this thread, for `stop` with `force`.
+    std::optional<proc::Ref> processRef() const override;
 
     std::string answer(const std::string &choice) override;
     std::string setMode(const std::string &mode, const json &ref) override;
@@ -129,6 +131,8 @@ public:
         forgetOwn(thread);
     }
     bool heldByTui(const std::string &thread) const;
+    // The TUI holding `thread`, as it attached (none: no TUI, or its pid is no codex).
+    std::optional<proc::Ref> tuiProcess(const std::string &thread) const;
     // Lets go of a thread that is not ours (unsubscribes; not taken on again
     // while it stays loaded).
     void release(const std::string &thread);
@@ -211,6 +215,7 @@ private:
         unsigned long long id = 0;
         std::string cwd;
         std::set<std::string> threads;
+        std::optional<proc::Ref> process; // the TUI itself (attach.pid), in memory only
     };
     std::vector<Tui> tuis_;
     // Threads left when their TUI ended: not taken on again while they stay

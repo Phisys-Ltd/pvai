@@ -7,6 +7,7 @@
 #pragma once
 
 #include "common.h"
+#include "procctl.h"
 #include "text.h"
 
 #include <chrono>
@@ -101,6 +102,15 @@ public:
     virtual bool detached() const = 0;
     // `stop` can end it: what the daemon started, and what nobody else holds.
     virtual bool stoppable() const { return detached(); }
+    // The process `stop` with `force` may end for this session, as recorded
+    // when it registered or attached: a Claude wrapper under `pvai run` or
+    // `pvai start`, a Codex TUI under `pvai codex`. None for the rest.
+    virtual std::optional<proc::Ref> processRef() const { return std::nullopt; }
+    // `force`'s first stage for a session whose process takes a message
+    // (Claude's wrapper: `terminate`). Returns whether it sent one.
+    virtual bool terminateGracefully() { return false; }
+    // Test hook: records another start time, as a reused pid would have.
+    virtual void skewStartForTest() {}
     // The entry in `sessions`.
     virtual json describe() const;
 
@@ -347,6 +357,9 @@ public:
     // A process of this assistant that pvai started in the owner's terminal
     // (`pvai codex`) said hello; `id` stands for it until processEnded.
     virtual void processStarted(unsigned long long, const json &) {}
+    // Processes of this backend that serve every session (Kimi's one `kimi
+    // acp`): never the target of `stop` with `force`.
+    virtual std::vector<pid_t> sharedProcesses() const { return {}; }
     virtual void processEnded(unsigned long long) {}
 
     // The daemon's loop: an fd to watch, its events, time-driven work.

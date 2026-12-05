@@ -1548,6 +1548,19 @@ bool CodexBackend::heldByTui(const std::string &thread) const
     return std::any_of(tuis_.begin(), tuis_.end(), [&](const Tui &tui) { return tui.threads.count(thread) > 0; });
 }
 
+std::optional<proc::Ref> CodexBackend::tuiProcess(const std::string &thread) const
+{
+    for (const auto &tui : tuis_)
+        if (tui.threads.count(thread))
+            return tui.process;
+    return std::nullopt;
+}
+
+std::optional<proc::Ref> CodexSession::processRef() const
+{
+    return detached_ ? std::nullopt : backend_.tuiProcess(id_);
+}
+
 void CodexBackend::release(const std::string &thread)
 {
     call("thread/unsubscribe", {{"threadId", thread}});
@@ -1556,7 +1569,13 @@ void CodexBackend::release(const std::string &thread)
 
 void CodexBackend::processStarted(unsigned long long id, const json &hello)
 {
-    Tui tui{id, str(hello, "cwd"), {}};
+    Tui tui{id, str(hello, "cwd"), {}, {}};
+    // The TUI's pid, kept only when it is a codex TUI (never the app server, the daemon or pid 1).
+    if (const json p = member(hello, "pid"); p.is_number_integer()) {
+        tui.process = proc::make(static_cast<pid_t>(p.get<long long>()), proc::Kind::CodexTui, program());
+        if (!tui.process)
+            host_.log("codex: attached pid " + std::to_string(p.get<long long>()) + " is no codex TUI here: not killable");
+    }
     if (const std::string resume = str(hello, "resume"); !resume.empty()) {
         tui.threads.insert(resume);
         released_.erase(resume);

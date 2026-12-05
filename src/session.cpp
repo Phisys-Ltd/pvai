@@ -193,7 +193,7 @@ void sortByStart(json &entries)
 
 json Session::describe() const
 {
-    return {{"id", id_},
+    json entry = {{"id", id_},
             {"assistant", assistant()},
             {"label", label_},
             {"cwd", cwd_},
@@ -211,7 +211,16 @@ json Session::describe() const
             {"mode", mode_},
             {"effort", effort_},
             {"claudeSession", nullptr},
-            {"wrapperVersion", nullptr}};
+            {"wrapperVersion", nullptr},
+            {"pid", nullptr},
+            {"startedAt", nullptr},
+            {"killable", false}};
+    if (const auto ref = processRef()) {
+        entry["pid"] = static_cast<long long>(ref->pid);
+        entry["startedAt"] = ref->startedAt;
+        entry["killable"] = true;
+    }
+    return entry;
 }
 
 void Session::setRetry(json retry)

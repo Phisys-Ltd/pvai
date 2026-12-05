@@ -5,6 +5,7 @@
 //
 // usage: pvai-session-test /path/to/pvai
 #include "support.h"
+#include "procctl.h"
 
 #include <climits>
 #include <fcntl.h>
@@ -35,6 +36,52 @@ std::string readFile(const std::string &path)
 {
     std::ifstream in(path);
     return std::string(std::istreambuf_iterator<char>(in), {});
+}
+
+
+// ---- Processes the force-stop tests spawn themselves: nothing else is ever signalled.
+
+// Starts `exe args...`, with SIGTERM ignored when asked (an ignored signal survives exec).
+pid_t spawnProgram(const std::string &exe, const std::vector<std::string> &args, bool ignoreTerm)
+{
+    const pid_t pid = ::fork();
+    if (pid == 0) {
+        if (ignoreTerm)
+            ::signal(SIGTERM, SIG_IGN);
+        std::vector<char *> argv;
+        argv.push_back(const_cast<char *>(exe.c_str()));
+        for (const auto &arg : args)
+            argv.push_back(const_cast<char *>(arg.c_str()));
+        argv.push_back(nullptr);
+        ::execv(exe.c_str(), argv.data());
+        ::_exit(127);
+    }
+    // Back only once the exec happened (until then the child still is this test program).
+    const std::string want = fs::path(exe).filename().string();
+    for (int i = 0; i < 100 && pid > 0 && fs::path(proc::exePath(pid)).filename().string() != want; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    return pid;
+}
+
+// Whether the process is gone (a zombie that is reaped here counts).
+bool processGone(pid_t pid, int ms = 0)
+{
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    for (;;) {
+        ::waitpid(pid, nullptr, WNOHANG); // only reaps what is our own child
+        if (!proc::startOf(pid))
+            return true;
+        if (std::chrono::steady_clock::now() >= until)
+            return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+}
+
+void copyProgram(const std::string &from, const std::string &to)
+{
+    fs::create_directories(fs::path(to).parent_path());
+    fs::copy_file(from, to, fs::copy_options::overwrite_existing);
+    fs::permissions(to, fs::perms::owner_all);
 }
 
 json app()
@@ -245,7 +292,7 @@ protected:
         }
         else if (method == "thread/resume") {
             const std::string tid = params.value("threadId", "");
-            if (tid == "t-tui" || tid == "t-new" || tid == "t-arch" || tid == "t-tui2" || tid == "t-free")
+            if (tid == "t-tui" || tid == "t-new" || tid == "t-arch" || tid == "t-tui2" || tid == "t-free" || tid == "t-force")
                 reply(id, {{"thread", thread(tid, "/tmp")}});
             else if (tid == "t-kid")
                 reply(id, {{"thread", kid()}});
@@ -1227,6 +1274,125 @@ esac
     check(wrapper.next("keys").value("data", "") == "\r", "allow is Return");
     a.send({{"type", "stop"}, {"ref", 13}, {"session", "wterm"}});
     check(a.next("rejected").value("reason", "") == "not-detached", "a terminal session is the owner's to end");
+
+    // ---- `stop` with `force`: only processes this test spawned, found by the daemon's own record.
+    {
+        const std::string tools = home + "/force-tools";
+        copyProgram("/bin/sleep", tools + "/pvaiw");   // stands for a pvai wrapper
+        copyProgram("/bin/sleep", tools + "/claude");  // stands for Claude Code
+        copyProgram("/bin/sleep", tools + "/codex");   // stands for a codex TUI
+        copyProgram("/bin/sleep", tools + "/stranger");
+        copyProgram("/bin/sh", tools + "/pvaish");     // a wrapper with a child: renamed to pvaiw below
+        fs::create_directories(tools + "/sh");
+        fs::rename(tools + "/pvaish", tools + "/sh/pvaiw");
+        std::vector<pid_t> spawned;
+        auto track = [&](pid_t pid) {
+            spawned.push_back(pid);
+            return pid;
+        };
+        auto registerWrapper = [&](LineClient &w, const std::string &id, pid_t pid) {
+            w.send({{"type", "register"}, {"version", kVersion}, {"id", id}, {"cwd", project}, {"label", id}, {"pid", static_cast<long long>(pid)}});
+            return waitSession(a, id, [](const json &) { return true; });
+        };
+
+        // 1. A wrapper that ends on terminate: the session shows pid, startedAt, killable.
+        const pid_t p1 = track(spawnProgram(tools + "/pvaiw", {"1000"}, false));
+        const auto start1 = proc::startOf(p1);
+        auto w1p = std::make_unique<LineClient>();
+        LineClient &w1 = *w1p;
+        json f1 = registerWrapper(w1, "force-1", p1);
+        check(f1.value("pid", 0) == p1 && f1.value("killable", false) && start1 && f1.value("startedAt", 0LL) == start1->startedAt && !f1.value("stoppable", true),
+              "a terminal Claude session: pid, startedAt, killable (not stoppable): " + f1.dump());
+        a.send({{"type", "stop"}, {"ref", 70}, {"session", "force-1"}, {"pid", 1}});
+        check(a.next("rejected").value("reason", "") == "not-detached", "plain stop of a terminal session is still not-detached");
+        a.send({{"type", "stop"}, {"ref", 71}, {"session", "force-1"}, {"force", true}, {"pid", 1}});
+        const json stopping = a.next("stopping");
+        check(stopping.value("force", false) && stopping.value("session", "") == "force-1" && stopping.value("ref", 0) == 71, "force: stopping with force: " + stopping.dump());
+        check(!w1.next("terminate").empty(), "the wrapper is told to terminate first");
+        check(!processGone(p1), "the process is not signalled at once");
+        w1p.reset();
+        check(!a.next("sessions", [](const json &m) { return sessionIn(m, "force-1").empty(); }).empty(), "the session ends with its wrapper");
+        check(processGone(p1, 5000), "a wrapper that is still there after 3 s gets SIGTERM and ends");
+
+        // 2. A wrapper that ignores terminate and SIGTERM, with its Claude child: SIGTERM, then SIGKILL for both.
+        const pid_t p2 = track(spawnProgram(tools + "/sh/pvaiw", {"-c", "trap '' TERM; " + tools + "/claude 1000 & wait"}, true));
+        pid_t kid = 0;
+        for (int i = 0; i < 50 && !kid; ++i) {
+            for (const pid_t c : proc::childrenOf(p2))
+                kid = c;
+            if (!kid)
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        check(kid > 0, "the fake wrapper has a Claude child");
+        auto w2p = std::make_unique<LineClient>();
+        LineClient &w2 = *w2p;
+        registerWrapper(w2, "force-2", p2);
+        a.send({{"type", "stop"}, {"ref", 72}, {"session", "force-2"}, {"force", true}});
+        check(!a.next("stopping").empty(), "force on a wrapper that ignores everything");
+        check(!w2.next("terminate").empty(), "terminate first");
+        check(!processGone(p2, 4200) && !processGone(kid), "after SIGTERM (ignored) both still live");
+        check(processGone(p2, 6000), "SIGKILL ends the wrapper");
+        check(processGone(kid, 2000), "and its Claude child");
+        w2p.reset();
+
+        // 3. Another start time (a reused pid): no signal, not-verified, the session stays.
+        const pid_t p3 = track(spawnProgram(tools + "/pvaiw", {"1000"}, false));
+        auto w3p = std::make_unique<LineClient>();
+        LineClient &w3 = *w3p;
+        registerWrapper(w3, "force-3", p3);
+        a.send({{"type", "testSkewStart"}, {"ref", 73}, {"session", "force-3"}});
+        a.next("testArmed");
+        a.send({{"type", "stop"}, {"ref", 74}, {"session", "force-3"}, {"force", true}});
+        const json skewed = a.next("rejected");
+        check(skewed.value("reason", "") == "not-verified", "another start time: not-verified: " + skewed.dump());
+        a.send({{"type", "stop"}, {"ref", 80}, {"session", "force-3"}, {"force", true}});
+        check(a.next("rejected").value("reason", "") == "not-verified" && !processGone(p3, 500), "no signal, and the session stays (asked twice)");
+        check(readFile(daemonLog).find("identity mismatch") != std::string::npos, "the mismatch is logged");
+
+        // 4. A pid that is no wrapper is never recorded: not killable, not-supported.
+        const pid_t p4 = track(spawnProgram(tools + "/stranger", {"1000"}, false));
+        LineClient w4;
+        json f4 = registerWrapper(w4, "force-4", p4);
+        check(f4.value("pid", json()).is_null() && !f4.value("killable", true), "a pid that runs another program is no pid: " + f4.dump());
+        a.send({{"type", "stop"}, {"ref", 75}, {"session", "force-4"}, {"force", true}});
+        check(a.next("rejected").value("reason", "") == "not-supported", "so force is not-supported");
+        check(!processGone(p4, 300), "and the stranger lives");
+
+        // 5. The wrapper is gone: gone, and the session is dropped.
+        const pid_t p5 = track(spawnProgram(tools + "/pvaiw", {"1000"}, false));
+        LineClient w5;
+        registerWrapper(w5, "force-5", p5);
+        ::kill(p5, SIGKILL);
+        check(processGone(p5, 3000), "the fake wrapper died");
+        a.send({{"type", "stop"}, {"ref", 76}, {"session", "force-5"}, {"force", true}});
+        const json vanished = a.next("rejected");
+        check(vanished.value("reason", "") == "gone", "a pid that no longer exists: gone: " + vanished.dump());
+        check(!a.next("sessions", [](const json &m) { return sessionIn(m, "force-5").empty(); }).empty(), "and the session is dropped");
+
+        // 6. A Codex TUI: only that process, SIGTERM then SIGKILL; a detached thread is not-supported.
+        const pid_t p6 = track(spawnProgram(tools + "/codex", {"1000"}, false));
+        {
+            LineClient tui;
+            tui.send({{"type", "attach"}, {"assistant", "codex"}, {"cwd", "/tmp"}, {"resume", "t-force"}, {"pid", static_cast<long long>(p6)}});
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            codex.send({{"method", "thread/started"}, {"params", {{"thread", {{"id", "t-force"}, {"parentThreadId", nullptr}}}}}});
+            json t = waitSession(a, "t-force", [](const json &s) { return s.value("killable", false); });
+            check(t.value("pid", 0) == p6 && !t.value("detached", true) && t.value("startedAt", json()).is_number(), "a Codex TUI thread: pid, startedAt, killable: " + t.dump());
+            a.send({{"type", "stop"}, {"ref", 77}, {"session", "t-force"}, {"force", true}});
+            check(!a.next("stopping").empty(), "force on a Codex TUI");
+            check(processGone(p6, 2000), "the TUI gets SIGTERM at once");
+        }
+        a.next("sessions", [](const json &m) { return sessionIn(m, "t-force").empty(); });
+        a.send({{"type", "stop"}, {"ref", 78}, {"session", "t-arch"}, {"force", true}});
+        check(a.next("rejected").value("reason", "") == "not-supported", "force on a detached Codex thread: not-supported");
+        a.send({{"type", "stop"}, {"ref", 79}, {"session", "no-such"}, {"force", true}});
+        check(a.next("rejected").value("reason", "") == "unknown-session", "force on an unknown session");
+
+        for (const pid_t pid : spawned) // only what this test started
+            ::kill(pid, SIGKILL);
+        for (const pid_t pid : spawned)
+            processGone(pid, 1000);
+    }
     {
         LineClient status;
         status.send({{"type", "status"}, {"id", "wterm"}, {"status", {{"version", "1.0.0"}, {"model", {{"display_name", "Opus"}}}}}});
@@ -3793,7 +3959,8 @@ esac
     {
         const std::string longLabel(65, 'x');
         auto w1 = std::make_unique<LineClient>();
-        LineClient w2;
+        auto w2p = std::make_unique<LineClient>();
+        LineClient &w2 = *w2p;
         w1->send({{"type", "register"}, {"version", kVersion}, {"id", "wren"}, {"cwd", project}, {"label", "alpha"}});
         w2.send({{"type", "register"}, {"version", kVersion}, {"id", "wren2"}, {"cwd", project}, {"label", "beta"}});
         check(!waitSession(a, "wren2", [](const json &) { return true; }).empty(), "rename: two sessions");

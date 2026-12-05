@@ -627,6 +627,7 @@ public:
             for (const auto &backend : backends_)
                 guarded(backend->name() + " tick", [&] { backend->tick(Clock::now()); });
             directTick();
+            forceStopTick();
             mdns_.tick(Clock::now());
             hashTick();
             expireProposals();
@@ -1908,6 +1909,10 @@ private:
             onSubscribe(peer, message);
         else if (type == "testUndelivered")
             onTestUndelivered(peer, message);
+        else if (type == "testSkewStart")
+            onTestSkewStart(peer, message);
+        else if (type == "stop" && message.contains("force") && message["force"] == true)
+            onForceStop(peer, message);
         else if (type == "start")
             onStart(peer, message);
         else if (type == "conversations")
@@ -2263,6 +2268,128 @@ private:
         if (const std::string why = session->armUndelivered(reason, inBox); !why.empty())
             return reject(peer, ref, id, why);
         peer->conn->send({{"type", "testArmed"}, {"ref", ref}, {"session", id}, {"reason", reason}, {"inBox", inBox}});
+    }
+
+    // Hidden test hook: the session's recorded process start time is changed, as if its pid was reused.
+    void onTestSkewStart(Peer *peer, const json &message)
+    {
+        const json ref = member(message, "ref");
+        const std::string id = message.value("session", "");
+        if (peer->ssl || peer->guest)
+            return reject(peer, ref, id, "not-local");
+        Session *session = this->session(id);
+        if (!session)
+            return reject(peer, ref, id, "unknown-session");
+        session->skewStartForTest();
+        peer->conn->send({{"type", "testArmed"}, {"ref", ref}, {"session", id}});
+    }
+
+    // ---- `stop` with `force`: ends the process a session stands for ----
+    //
+    // Only the process the daemon recorded when the session registered or
+    // attached, and only while the pid still has that start time and runs the
+    // expected program (src/procctl.h). The request carries no pid.
+
+    struct ForceStop {
+        std::string session;
+        std::string device;
+        proc::Ref ref;
+        int stage = 0; // 0: terminate / SIGTERM sent, 1: SIGTERM sent
+        Clock::time_point at;
+    };
+    std::vector<ForceStop> forceStops_;
+    static constexpr std::chrono::seconds kForceStep{3};
+
+    bool sharedProcess(pid_t pid) const
+    {
+        for (const auto &backend : backends_) {
+            const auto shared = backend->sharedProcesses();
+            if (std::find(shared.begin(), shared.end(), pid) != shared.end())
+                return true;
+        }
+        return false;
+    }
+
+    void onForceStop(Peer *peer, const json &message)
+    {
+        const json ref = member(message, "ref");
+        const std::string id = message.value("session", "");
+        const std::string who = peer->deviceName.empty() ? std::string("local client") : "\"" + peer->deviceName + "\"";
+        Session *session = this->session(id);
+        if (!session)
+            return reject(peer, ref, id, "unknown-session");
+        const auto target = session->processRef();
+        if (!target) {
+            logLine("force stop by " + who + ": " + id + ": no process known (not-supported)");
+            return reject(peer, ref, id, "not-supported");
+        }
+        if (target->pid <= 1 || target->pid == ::getpid() || sharedProcess(target->pid)) {
+            logLine("force stop by " + who + ": " + id + ": refused pid " + std::to_string(target->pid) + " (shared or the daemon itself)");
+            return reject(peer, ref, id, "not-supported");
+        }
+        for (const auto &running : forceStops_)
+            if (running.session == id) { // already under way: the same answer again
+                peer->conn->send({{"type", "stopping"}, {"ref", ref}, {"session", id}, {"force", true}});
+                return;
+            }
+        std::string why;
+        switch (proc::verify(*target, why)) {
+        case proc::Check::Gone:
+            logLine("force stop by " + who + ": " + id + ": " + why + ", the session is dropped");
+            session->end();
+            return reject(peer, ref, id, "gone");
+        case proc::Check::Mismatch:
+            logLine("force stop by " + who + ": " + id + ": identity mismatch: " + why + "; no signal sent");
+            return reject(peer, ref, id, "not-verified");
+        case proc::Check::Ok:
+            break;
+        }
+        ForceStop step{id, who, *target, 0, Clock::now() + kForceStep};
+        if (session->terminateGracefully()) {
+            logLine("force stop by " + who + ": " + id + ": terminate to the wrapper (pid " + std::to_string(target->pid) + ")");
+        } else {
+            logLine("force stop by " + who + ": " + id + ": SIGTERM pid " + std::to_string(target->pid));
+            proc::terminate(target->pid);
+            step.stage = 1;
+        }
+        forceStops_.push_back(std::move(step));
+        peer->conn->send({{"type", "stopping"}, {"ref", ref}, {"session", id}, {"force", true}});
+    }
+
+    void forceStopTick()
+    {
+        const auto now = Clock::now();
+        for (std::size_t i = 0; i < forceStops_.size();) {
+            ForceStop &step = forceStops_[i];
+            if (now < step.at) {
+                ++i;
+                continue;
+            }
+            std::string why;
+            const std::string head = "force stop by " + step.device + ": " + step.session + ": ";
+            if (proc::verify(step.ref, why) != proc::Check::Ok) {
+                logLine(head + "pid " + std::to_string(step.ref.pid) + " has ended" + (why.find("another") != std::string::npos || why.find("runs") != std::string::npos ? " (" + why + "; no signal sent)" : std::string()));
+                forceStops_.erase(forceStops_.begin() + static_cast<long>(i));
+                continue;
+            }
+            if (step.stage == 0) {
+                logLine(head + "SIGTERM pid " + std::to_string(step.ref.pid));
+                proc::terminate(step.ref.pid);
+                step.stage = 1;
+                step.at = now + kForceStep;
+                ++i;
+                continue;
+            }
+            const std::vector<pid_t> children = proc::agentChildren(step.ref);
+            std::string text = head + "SIGKILL pid " + std::to_string(step.ref.pid);
+            for (const pid_t child : children)
+                text += ", child " + std::to_string(child);
+            logLine(text);
+            proc::kill(step.ref.pid);
+            for (const pid_t child : children)
+                proc::kill(child);
+            forceStops_.erase(forceStops_.begin() + static_cast<long>(i));
+        }
     }
 
     void onSessionCommand(Peer *peer, const json &message, const SessionCommand &command)
@@ -2754,6 +2881,8 @@ private:
         for (const auto &job : jobs_)
             take(job.ended ? Clock::now() + std::chrono::milliseconds(20) : job.deadline);
         take(setup_->deadline());
+        for (const auto &step : forceStops_)
+            take(step.at);
         if (hashing())
             take(Clock::now());
         take(directDeadline());
