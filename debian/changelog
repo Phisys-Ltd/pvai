@@ -1,3 +1,17 @@
+pvai (0.10.0-1) trixie; urgency=medium
+
+  * stop with force ends a hung session's process: Claude Code under pvai run (also in a terminal) or pvai start, and a Codex TUI under pvai codex; staged (the wrapper's terminate, then SIGTERM, then SIGKILL for the wrapper and its agent child), each step only after the process's start time and program are verified (rejected gone, not-verified, not-supported). Sessions carry pid, startedAt and killable. Never a shared process (the Codex app server, Kimi's kimi acp). Owner devices and local clients only.
+  * Windows port: the daemon, detached and terminal Claude Code sessions on ConPTY, hooks, direct TLS access, pairing and mDNS, and autostart at logon (pvai install-service) build and run on Windows (MSYS2 UCRT64). No Windows package yet.
+  * Claude Code's prompt suggestions are switched off in pvai's sessions (CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false unless already set): the dimmed suggestion merged with short prompts and hid a late paste.
+  * The wrapper waits up to 5 s for a paste to show in the prompt box (was 2 s); Claude Code draws it 0.2 to 1.8 s late.
+  * Pairing links name the address of the default route and skip 169.254/16 addresses.
+  * TLS identities are made in a way that also works with OpenSSL 4.
+  * The inbox's startup pass removes empty directories at once (macOS kept them).
+  * A hidden test command, pvai test-undelivered, ends the next prompt of a session in the undelivered dialog.
+  * Tests: pass on macOS (canonical project folder, the daemon's environment kept across restarts in the direct test).
+
+ -- Marius Schumacher <marius.schumacher@phisys.com>  Sat, 05 Dec 2026 19:42:46 +0100
+
 pvai (0.9.7-1) trixie; urgency=medium
 
   * A prompt that does not go in (third failed typed check, or Claude Code does not take the Return) waits on the new undelivered dialog with the prompt text, the reason, a plain message, inBox and the lower screen, and one undelivered attention, instead of a screen dialog showing conversation lines. Answers: allow retries with the check, send types it unchecked, deny drops it; when the prompt still stands in the box, allow and deny empty the box first and send is refused. A real dialog on screen still gives the screen dialog.
