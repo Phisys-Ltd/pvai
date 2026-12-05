@@ -28,6 +28,8 @@
 #include <climits>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
+#include <fstream>
 #include <memory>
 #include <deque>
 #include <optional>
@@ -41,6 +43,70 @@ namespace pvai {
 namespace {
 
 using Clock = std::chrono::steady_clock;
+
+// PVAI_TRACE_PTY=<file>: every chunk written to and read from the PTY master,
+// and the wrapper's decisions around typing, one timestamped line each.
+// Off (and free: one bool test) unless the variable names a file.
+class PtyTrace {
+public:
+    explicit PtyTrace(const std::string &id) : id_(id)
+    {
+        const char *path = std::getenv("PVAI_TRACE_PTY");
+        if (path && *path)
+            out_.open(path, std::ios::app | std::ios::binary);
+    }
+    bool on() const { return out_.is_open(); }
+    // ">" written to the master, "<" read from it.
+    void data(char direction, const char *bytes, std::size_t size)
+    {
+        if (!on())
+            return;
+        static const char digits[] = "0123456789abcdef";
+        std::string text;
+        for (std::size_t i = 0; i < size; ++i) {
+            const unsigned char c = static_cast<unsigned char>(bytes[i]);
+            if (c == '\\') {
+                text += "\\\\";
+            } else if (c == '"') {
+                text += "\\\"";
+            } else if (c >= 0x20 && c < 0x7f) {
+                text += static_cast<char>(c);
+            } else {
+                text += "\\x";
+                text += digits[c >> 4];
+                text += digits[c & 15];
+            }
+        }
+        line(std::string(1, direction) + " " + std::to_string(size) + " \"" + text + "\"");
+    }
+    // A decision of the wrapper.
+    void mark(const std::string &what)
+    {
+        if (on())
+            line("# " + what);
+    }
+
+private:
+    void line(const std::string &body)
+    {
+        const auto now = std::chrono::system_clock::now();
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
+        const std::time_t seconds = static_cast<std::time_t>(ms / 1000);
+        std::tm parts{};
+#ifdef _WIN32
+        localtime_s(&parts, &seconds);
+#else
+        localtime_r(&seconds, &parts);
+#endif
+        char stamp[32];
+        std::snprintf(stamp, sizeof stamp, "%04d-%02d-%02d %02d:%02d:%02d.%03d", parts.tm_year + 1900, parts.tm_mon + 1, parts.tm_mday,
+                      parts.tm_hour, parts.tm_min, parts.tm_sec, static_cast<int>(ms % 1000));
+        out_ << stamp << ' ' << id_ << ' ' << body << '\n';
+        out_.flush();
+    }
+    std::ofstream out_;
+    std::string id_;
+};
 
 pid_t g_child = -1;
 int g_winchPipe[2] = {-1, -1};
@@ -524,6 +590,7 @@ int runWrapper(const WrapperOptions &options)
     const std::string id = options.id.empty() ? "w" + randomHex(4) : options.id;
     const std::string cwd = currentDir();
     const bool detached = options.detached;
+    PtyTrace trace(id);
 
     const bool tty = !detached && ::isatty(STDIN_FILENO);
     winsize size{};
@@ -770,6 +837,7 @@ int runWrapper(const WrapperOptions &options)
     // multi-line one, and leaves shell mode: Ctrl+K and Ctrl+U each take
     // one line, Backspace into an empty box ends shell mode. Esc does neither.
     auto clearBox = [&] {
+        trace.mark("clearBox");
         pacedGap = std::chrono::milliseconds(20);
         paced.assign(40, "\x0b\x15");
         paced.insert(paced.end(), 3, "\x7f");
@@ -788,6 +856,8 @@ int runWrapper(const WrapperOptions &options)
     // was pasted, for the daemon's log: an encoding, emoji-width or timing
     // mismatch shows there).
     auto typed = [&](bool ok, const char *how = "", const char *reason = "", const std::string *box = nullptr, const std::string *expected = nullptr, bool withScreen = false) {
+        if (trace.on())
+            trace.mark(std::string("typed ok=") + (ok ? "true" : "false") + " how=" + how + " reason=" + reason + (ok ? " (shown)" : (std::string(reason) == "paste-not-shown" ? " (not shown)" : "")) + (box ? " box=" + std::to_string(box->size()) + " bytes" : ""));
         if (daemon) {
             json message = {{"type", "typed"}, {"ok", ok}, {"how", how}, {"screen", ok && !withScreen ? json() : json(screenSnapshot(screen))}};
             if (!ok && *reason)
@@ -962,9 +1032,11 @@ int runWrapper(const WrapperOptions &options)
         // anyway" after a Return that did not take): pasted again
         // it would stand there twice. Only the Return follows.
         if (promptStands(screen, text)) {
+            trace.mark("typing: text already in the box, only Return follows, deadline 2000 ms");
             typing = Typing{box, Clock::now() + std::chrono::milliseconds(2000), text, promptLinesShown(screen, text), true, noReturn};
             return;
         }
+        trace.mark(std::string("paste start: ") + std::to_string(text.size()) + " bytes, bracketed=" + (modes.on("2004") ? "yes" : "no") + ", deadline 5000 ms, box before=" + std::to_string(box.size()) + " bytes");
         if (modes.on("2004")) {
             toMaster += "\x1b[200~" + text + "\x1b[201~";
         } else {
@@ -1023,6 +1095,7 @@ int runWrapper(const WrapperOptions &options)
             char buffer[65536];
             const ssize_t n = sys::read(master, buffer, sizeof buffer);
             if (n > 0) {
+                trace.data('<', buffer, static_cast<std::size_t>(n));
                 if (!detached)
                     writeTerminal(STDOUT_FILENO, buffer, static_cast<std::size_t>(n));
                 for (auto &viewer : viewers) {
@@ -1060,8 +1133,10 @@ int runWrapper(const WrapperOptions &options)
         }
         if ((fds[0].revents & POLLOUT) && !toMaster.empty()) {
             const ssize_t n = sys::write(master, toMaster.data(), toMaster.size());
-            if (n > 0)
+            if (n > 0) {
+                trace.data('>', toMaster.data(), static_cast<std::size_t>(n));
                 toMaster.erase(0, static_cast<std::size_t>(n));
+            }
         }
         if (fds[1].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) {
             char buffer[4096];
@@ -1235,6 +1310,7 @@ int runWrapper(const WrapperOptions &options)
                 typing.reset();
                 typed(true, "taken");
             } else if (shown || Clock::now() >= typing->until) {
+                trace.mark(std::string(shown ? "box shows the paste" : "deadline reached, box does not show the paste") + ", settled=" + (settled ? "yes" : "no") + ", box=" + std::to_string(box.size()) + " bytes");
                 const bool noReturn = typing->noReturn;
                 if (shown && !noReturn) {
                     returnAt = Clock::now() + std::chrono::milliseconds(250);
@@ -1391,6 +1467,7 @@ int runWrapper(const WrapperOptions &options)
             }
         }
         if (returnAt && Clock::now() >= *returnAt) {
+            trace.mark("Return sent");
             toMaster += "\r";
             returnAt.reset();
         }

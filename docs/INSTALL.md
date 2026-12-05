@@ -416,6 +416,17 @@ Then the program:
 - **A session does not show up.** Was it started through `pvai run` or
   `pvai codex`? Is `pvai install-hooks` happy ("in place")? Is the
   daemon running (`pgrep -fl 'pvai daemon'`)?
+- **A prompt is "paste not shown" although the box is empty.** Capture the
+  raw terminal traffic: set `PVAI_TRACE_PTY=<file>` in the environment of
+  the wrapper (`PVAI_TRACE_PTY=/tmp/pty.log pvai run`). Sessions the daemon
+  starts inherit the daemon's environment, so set the variable where the
+  daemon starts (on Windows: `setx PVAI_TRACE_PTY C:\Users\you\pty.log`,
+  then `pvai daemon restart` from a new terminal). Every chunk written to
+  (`>`) or read from (`<`) the terminal is appended as
+  `<date time.ms> <session id> <dir> <bytes> "<text, \xNN for the rest>"`,
+  with `# ...` lines for the wrapper's decisions (paste start, deadline,
+  box shows / does not show the paste, Return sent, clearBox). It is off
+  when unset and records everything typed, so delete the file afterwards.
 - **Restart the daemon**: `pvai daemon restart` (refused while prompts are
   queued; `--force` drops them). A daemon that no longer answers:
   `pkill -f '^pvai daemon'; pvai token >/dev/null`.
