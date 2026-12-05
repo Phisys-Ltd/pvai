@@ -1453,6 +1453,92 @@ esac
         check(noClear.value("reason", "") == "not-supported", "an older wrapper cannot clear: " + noClear.dump());
     }
 
+    // An undelivered prompt (since the wrapper sends a reason): after the
+    // third failed check it is `undelivered`, not a screen dialog, unless a
+    // dialog really stands on the screen.
+    {
+        LineClient uw;
+        uw.send({{"type", "register"}, {"version", kVersion}, {"id", "wundel"}, {"cwd", project}, {"label", "undel"}, {"restart", true}, {"verify", true}, {"clear", true}});
+        hook("wundel", {{"hook_event_name", "SessionStart"}, {"session_id", "undel-1"}, {"source", "startup"}});
+        check(!waitSession(a, "wundel", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "undelivered: idle");
+        const std::string longText = "Bitte " + std::string(400, 'x');
+        const std::string lower = "Next steps:\n1. do this\n2. do that";
+        a.send({{"type", "prompt"}, {"ref", 200}, {"session", "wundel"}, {"text", longText}});
+        for (int i = 0; i < 3; ++i) {
+            check(uw.next("type", {}, 20000).value("text", "") == longText, "undelivered: typed, try " + std::to_string(i + 1));
+            if (i == 0)
+                uw.send({{"type", "typed"}, {"ok", false}, {"reason", "paste-not-shown"}, {"screen", lower},
+                         {"box", ""}, {"expected", "\xF0\x9F\x8E\x99 Bitte"}});
+            else
+                uw.send({{"type", "typed"}, {"ok", false}, {"reason", "no-box"}, {"screen", lower}});
+            uw.send({{"type", "screen"}, {"dialog", nullptr}, {"prompt", true}});
+        }
+        const json gist = a.next("attention", [](const json &m) { return m.value("session", "") == "wundel" && m.value("kind", "") == "undelivered"; }, 20000);
+        check(gist.value("text", "") == longText.substr(0, 40) + "\xE2\x80\xA6", "undelivered: attention with the first 40 characters: " + gist.dump());
+        json card = waitSession(a, "wundel", [](const json &s) { return s.value("dialog", json()) == "undelivered"; });
+        const json info = sub(card, "dialogInfo");
+        check(card.value("state", "") == "waiting" && card.value("queued", 0) == 1 && info.value("text", "") == longText.substr(0, 300) + "\xE2\x80\xA6"
+                  && info.value("reason", "") == "no-box" && info.value("message", "") == "The prompt box was not visible."
+                  && info.value("screen", "") == lower,
+              "undelivered: dialogInfo has text, reason, message, screen: " + card.dump());
+        const std::string log = readFile(daemonLog);
+        check(log.find("typed check failed (paste-not-shown)") != std::string::npos
+                  && log.find("paste not shown, box \"\", expected \"\\xf0\\x9f\\x8e\\x99 Bitte\"") != std::string::npos,
+              "undelivered: paste-not-shown logs the box and the expected text escaped");
+        check(log.find("typed check failed (no-box)") != std::string::npos && log.find("typed check failed 3 times (no-box), waits for the owner") != std::string::npos,
+              "undelivered: the log names the reason");
+        check(uw.next("type", {}, 1500).empty(), "undelivered: not typed again by itself");
+        // allow: tried again with the check, no key goes to Claude Code
+        a.send({{"type", "answer"}, {"ref", 201}, {"session", "wundel"}, {"choice", "allow"}});
+        uw.send({{"type", "screen"}, {"dialog", nullptr}, {"prompt", true}});
+        // It fails again until it gives up once more, with a new reason.
+        for (int i = 0; i < 3; ++i) {
+            const json retry = uw.next("type", {}, 20000);
+            check(retry.value("verify", false) && retry.value("text", "") == longText, "undelivered: allow types it with the check, try " + std::to_string(i + 1));
+            uw.send({{"type", "typed"}, {"ok", false}, {"reason", "drawing"}, {"screen", lower}});
+            uw.send({{"type", "screen"}, {"dialog", nullptr}, {"prompt", true}});
+        }
+        card = waitSession(a, "wundel", [](const json &s) { return s.value("dialog", json()) == "undelivered" && sub(s, "dialogInfo").value("reason", "") == "drawing"; }, 5000);
+        check(!card.empty(), "undelivered: again after allow, with the new reason");
+        a.send({{"type", "answer"}, {"ref", 202}, {"session", "wundel"}, {"choice", "send"}});
+        const json anyway = uw.next("type");
+        check(anyway.value("text", "") == longText && !anyway.value("verify", true), "undelivered: send types it without the check");
+        uw.send({{"type", "typed"}, {"ok", true}});
+        hook("wundel", {{"hook_event_name", "UserPromptSubmit"}, {"session_id", "undel-1"}, {"prompt", longText}});
+        check(a.next("delivered", [](const json &m) { return m.value("ref", 0) == 200; }).value("session", "") == "wundel", "undelivered: send delivers it");
+        hook("wundel", {{"hook_event_name", "Stop"}, {"session_id", "undel-1"}, {"last_assistant_message", "Ok."}});
+        check(!waitSession(a, "wundel", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "undelivered: idle again");
+
+        // deny gives it up: dropped, idle, the dialog closed
+        a.send({{"type", "prompt"}, {"ref", 203}, {"session", "wundel"}, {"text", "zweiter"}});
+        for (int i = 0; i < 3; ++i) {
+            check(uw.next("type", {}, 20000).value("text", "") == "zweiter", "undelivered deny: typed");
+            uw.send({{"type", "typed"}, {"ok", false}, {"reason", "draft"}, {"screen", lower}});
+            uw.send({{"type", "screen"}, {"dialog", nullptr}, {"prompt", true}});
+        }
+        check(!waitSession(a, "wundel", [](const json &s) { return s.value("dialog", json()) == "undelivered"; }, 20000).empty(), "undelivered deny: the dialog");
+        a.send({{"type", "answer"}, {"ref", 204}, {"session", "wundel"}, {"choice", "deny"}});
+        const json gone = a.next("dropped", [](const json &m) { return m["prompts"][0].value("ref", 0) == 203; }, 3000);
+        check(!gone.empty() && gone["prompts"][0].value("text", "") == "zweiter", "undelivered deny: dropped with the text: " + gone.dump());
+        check(!waitSession(a, "wundel", [](const json &s) { return s.value("state", "") == "idle" && s.value("dialog", json()).is_null() && s.value("queued", -1) == 0; }).empty(),
+              "undelivered deny: idle, no dialog, queue empty");
+
+        // a real dialog on the screen keeps today's screen dialog
+        a.send({{"type", "prompt"}, {"ref", 205}, {"session", "wundel"}, {"text", "dritter"}});
+        const std::string question = "Something new\n\xE2\x9D\xAF 1. Yes";
+        for (int i = 0; i < 3; ++i) {
+            if (i > 0) // a retry waits for a free prompt: the dialog came and went
+                uw.send({{"type", "screen"}, {"dialog", nullptr}, {"prompt", true}});
+            check(uw.next("type", {}, 20000).value("text", "") == "dritter", "undelivered screen: typed");
+            uw.send({{"type", "screen"}, {"dialog", question}, {"prompt", false}});
+            uw.send({{"type", "typed"}, {"ok", false}, {"reason", "dialog"}, {"screen", question}});
+        }
+        card = waitSession(a, "wundel", [](const json &s) { return s.value("dialog", json()) == "screen"; }, 20000);
+        check(!card.empty() && sub(card, "dialogInfo").value("text", "") == question, "a real dialog: still a screen dialog: " + card.dump());
+        check(a.next("attention", [](const json &m) { return m.value("session", "") == "wundel" && m.value("kind", "") == "stuck"; }, 1000).value("text", "") == "dritter",
+              "and the stuck attention as before");
+    }
+
     // A `!` line in the wrapper's hands (typed, the answer not here yet) when
     // a late Stop of an earlier turn arrives: it is not put back and typed a
     // second time (the wrapper answered the second type with a failed check,
@@ -1634,7 +1720,7 @@ esac
             const std::string log = home + "/ign2.log";
             const std::string pidFile = launch("wign2", log, 1000);
             a.send({{"type", "prompt"}, {"ref", 91}, {"session", "wign2"}, {"text", "drei"}});
-            const json stuck = a.next("attention", [](const json &m) { return m.value("kind", "") == "stuck"; }, 40000);
+            const json stuck = a.next("attention", [](const json &m) { return m.value("kind", "") == "undelivered"; }, 40000);
             check(stuck.value("text", "") == "drei", "ignored Returns: the owner is told: " + stuck.dump());
             const auto got = lines(log);
             const std::vector<std::string> want = {"P:drei", "I:drei", "I:drei", "I:drei"};
@@ -1760,7 +1846,7 @@ esac
                 check(rw.next("type", {}, 1500).empty(), "same screen: not typed again within the pause (try " + std::to_string(i + 1) + ")");
             }
         }
-        check(a.next("attention", [](const json &m) { return m.value("kind", "") == "stuck"; }, 2000).value("text", "") == "/compact",
+        check(a.next("attention", [](const json &m) { return m.value("kind", "") == "undelivered"; }, 2000).value("text", "") == "/compact",
               "bounded retry: the owner is told after three tries");
         rw.send({{"type", "screen"}, {"dialog", nullptr}, {"prompt", true}});
         check(rw.next("type", {}, 2500).empty(), "bounded retry: not typed a fourth time by itself");
@@ -1983,12 +2069,12 @@ esac
             const std::string log = home + "/plain.log";
             const std::string pidFile = launch("wplain", log, "plain");
             a.send({{"type", "prompt"}, {"ref", 122}, {"session", "wplain"}, {"text", "diktat"}});
-            check(!a.next("attention", [](const json &m) { return m.value("session", "") == "wplain" && m.value("kind", "") == "screen"; }, 30000).empty(),
-                  "the box never shows the paste: the owner sees the screen once the retries are over");
+            check(!a.next("attention", [](const json &m) { return m.value("session", "") == "wplain" && m.value("kind", "") == "undelivered"; }, 30000).empty(),
+                  "the box never shows the paste: the owner hears the prompt did not go in once the retries are over");
             std::this_thread::sleep_for(std::chrono::milliseconds(1500)); // the wrapper has emptied the box
             a.send({{"type", "answer"}, {"ref", 123}, {"session", "wplain"}, {"choice", "send"}});
-            check(!a.next("attention", [](const json &m) { return m.value("session", "") == "wplain" && m.value("kind", "") == "stuck"; }, 40000).empty(),
-                  "sent anyway, still not in the box: stuck");
+            check(!a.next("attention", [](const json &m) { return m.value("session", "") == "wplain" && m.value("kind", "") == "undelivered"; }, 40000).empty(),
+                  "sent anyway, still not in the box: undelivered again");
             check(readFile(log).find('R') == std::string::npos && readFile(log).find("P:") != std::string::npos,
                   "pasted, but no Return was pressed: [" + readFile(log) + "]");
             (void)std::system(("kill $(cat '" + pidFile + "') 2>/dev/null").c_str());
@@ -2064,10 +2150,12 @@ esac
         sw.send({{"type", "typed"}, {"ok", true}});
         sw.send({{"type", "submitted"}, {"ok", true}}); // ignored
         sw.send({{"type", "submitted"}, {"ok", false}});
-        const json stuck2 = a.next("attention", [](const json &m) { return m.value("kind", "") == "stuck"; }, 2000);
+        const json stuck2 = a.next("attention", [](const json &m) { return m.value("kind", "") == "undelivered"; }, 2000);
         check(stuck2.value("text", "") == "eins", "the failure tells the app: " + stuck2.dump());
-        json shown = waitSession(a, "wstuck", [](const json &s) { return s.value("dialog", json()) == "screen"; });
-        check(!shown.empty() && shown.value("queued", 0) == 1, "and the owner sees a screen dialog, the prompt waits: " + shown.dump());
+        json shown = waitSession(a, "wstuck", [](const json &s) { return s.value("dialog", json()) == "undelivered"; });
+        check(!shown.empty() && shown.value("queued", 0) == 1 && sub(shown, "dialogInfo").value("reason", "") == "return-ignored"
+                  && sub(shown, "dialogInfo").value("text", "") == "eins",
+              "and the owner sees an undelivered dialog, the prompt waits: " + shown.dump());
         check(sw.next("type", {}, 3000).empty(), "it is not typed again by itself");
         a.send({{"type", "answer"}, {"ref", 84}, {"session", "wstuck"}, {"choice", "send"}});
         check(sw.next("type").value("text", "") == "eins", "answer send types it");
@@ -2080,7 +2168,7 @@ esac
         check(sw.next("type").value("text", "") == "zwei", "a prompt is typed");
         sw.send({{"type", "typed"}, {"ok", true}});
         sw.send({{"type", "submitted"}, {"ok", false}});
-        check(!waitSession(a, "wstuck", [](const json &s) { return s.value("dialog", json()) == "screen"; }).empty(), "first failure: a screen dialog");
+        check(!waitSession(a, "wstuck", [](const json &s) { return s.value("dialog", json()) == "undelivered"; }).empty(), "first failure: an undelivered dialog");
         a.send({{"type", "prompt"}, {"ref", 91}, {"session", "wstuck"}, {"text", "danach"}});
         a.send({{"type", "answer"}, {"ref", 92}, {"session", "wstuck"}, {"choice", "send"}});
         check(sw.next("type").value("text", "") == "zwei", "answer send types it once more");
@@ -2102,7 +2190,7 @@ esac
         check(sw.next("type").value("text", "") == "vier", "a prompt is typed");
         sw.send({{"type", "typed"}, {"ok", true}});
         sw.send({{"type", "submitted"}, {"ok", false}});
-        check(!waitSession(a, "wstuck", [](const json &s) { return s.value("dialog", json()) == "screen"; }).empty(), "a screen dialog");
+        check(!waitSession(a, "wstuck", [](const json &s) { return s.value("dialog", json()) == "undelivered"; }).empty(), "an undelivered dialog");
         a.send({{"type", "interrupt"}, {"ref", 94}, {"session", "wstuck"}});
         check(!a.next("dropped", [](const json &m) { return m["prompts"][0].value("ref", 0) == 93; }, 3000).empty(), "interrupt drops the stuck prompt");
         check(!waitSession(a, "wstuck", [](const json &s) { return s.value("state", "") == "idle" && s.value("dialog", json()).is_null() && s.value("queued", -1) == 0; }).empty(),
@@ -2113,8 +2201,10 @@ esac
         check(sw.next("type").value("text", "") == "fuenf", "a prompt is typed");
         sw.send({{"type", "typed"}, {"ok", true}});
         sw.send({{"type", "submitted"}, {"ok", false}, {"screen", "\xE2\x9C\x94 Update installed \xC2\xB7 Restart to update\n\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\n\xE2\x9D\xAF fuenf\n\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80"}});
-        json upd = waitSession(a, "wstuck", [](const json &s) { return s.value("dialog", json()) == "screen"; });
-        check(!upd.empty() && upd["dialogInfo"].value("reason", "") == "update-installed", "the dialog says why: " + upd.dump());
+        json upd = waitSession(a, "wstuck", [](const json &s) { return s.value("dialog", json()) == "undelivered"; });
+        check(!upd.empty() && upd["dialogInfo"].value("reason", "") == "update-installed"
+                  && upd["dialogInfo"].value("message", "") == "Claude Code installed an update and needs a restart.",
+              "the dialog says why: " + upd.dump());
         check(readFile(daemonLog).find("installed an update and needs a restart") != std::string::npos, "the log says so");
         a.send({{"type", "restart"}, {"ref", 96}, {"session", "wstuck"}});
         check(!a.next("restarting", {}, 2000).empty(), "restart is accepted from that state");
@@ -3670,7 +3760,7 @@ esac
             }
         }
         const Observed d = observe(a, "wflash", 1500);
-        check(d.shown && d.has("stuck") && d.has("screen"), "flash (d): the dialog and the attention show after the last failure");
+        check(d.shown && d.has("undelivered") && !d.has("stuck") && !d.has("screen"), "flash (d): the dialog and the undelivered attention show after the last failure");
         a.send({{"type", "answer"}, {"ref", 182}, {"session", "wflash"}, {"choice", "send"}});
         check(fw.next("type", {}, 3000).value("text", "") == "zwei", "flash (d): the owner's send types it");
         fw.send({{"type", "typed"}, {"ok", true}});

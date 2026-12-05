@@ -597,12 +597,6 @@ int runWrapper(const WrapperOptions &options)
                       {"mode", modeShown.empty() ? json() : json(modeShown)}, {"login", loginShown},
                       {"working", turnWorking}});
     };
-    auto promptFree = [&](std::string &box) {
-        bool shell = false;
-        // The box shows and no dialog stands over it; a session survey stands
-        // above a box that stays and takes single keys, so it counts too.
-        return !screen.syncOpen() && promptBox(screen, box, &shell) && !shell && screenDialog(screen).empty();
-    };
     // Keys that go in one small group at a time: Claude Code drops control
     // keys that arrive in one large chunk.
     std::deque<std::string> paced;
@@ -678,9 +672,31 @@ int runWrapper(const WrapperOptions &options)
     };
     // how: "shown" (the box shows it, Return follows) or "taken" (a
     // conversation line shows it already, no Return), for the daemon's log.
-    auto typed = [&](bool ok, const char *how = "") {
-        if (daemon)
-            daemon->send({{"type", "typed"}, {"ok", ok}, {"how", how}, {"screen", ok ? json() : json(screenSnapshot(screen))}});
+    // reason, on a failure, says why for the daemon's log and the owner:
+    // typing (keys still going), drawing (the screen is not settled), dialog,
+    // no-box, draft (shell mode, the owner's words or a paste left over),
+    // held (a prompt waits already, or the held one was dropped),
+    // paste-not-shown (the paste went in, the box never showed it, the paste
+    // is cleared; `box` and `expected` then say what the box held and what
+    // was pasted, for the daemon's log: an encoding, emoji-width or timing
+    // mismatch shows there).
+    auto typed = [&](bool ok, const char *how = "", const char *reason = "", const std::string *box = nullptr, const std::string *expected = nullptr) {
+        if (daemon) {
+            json message = {{"type", "typed"}, {"ok", ok}, {"how", how}, {"screen", ok ? json() : json(screenSnapshot(screen))}};
+            if (!ok && *reason)
+                message["reason"] = reason;
+            // Bytes cut at 200, on a character boundary; the log shortens further.
+            auto shortText = [](std::string text) {
+                if (text.size() > 200)
+                    text.resize(utf8Boundary(text, 200));
+                return text;
+            };
+            if (!ok && box)
+                message["box"] = shortText(*box);
+            if (!ok && expected)
+                message["expected"] = shortText(*expected);
+            daemon->send(message);
+        }
         // The daemon retries once it hears the prompt is free: it needs the
         // screen as it is now, also when it did not change.
         if (daemon && !ok)
@@ -788,11 +804,11 @@ int runWrapper(const WrapperOptions &options)
         loginShown = false; // a relaunch (a restart): the new screen says
         if (typing) {
             typing.reset();
-            typed(false);
+            typed(false, "", "typing");
         }
         if (held) {
             held.reset();
-            typed(false);
+            typed(false, "", "held");
         }
         toMaster.clear();
         returnAt.reset();
@@ -808,19 +824,29 @@ int runWrapper(const WrapperOptions &options)
         std::string text = pvai::str(message, "text");
         std::string box;
         const bool verify = pvai::flag(message, "verify");
-        if (verify && (typing || submitCheck || leftover || !paced.empty() || !promptFree(box))) {
-            typed(false);
+        // Why the prompt cannot go in now, in a fixed order (one code). The
+        // dialog comes before the box: a dialog hides it, and it is the more
+        // useful word. Without `verify` the owner says the prompt is free
+        // ("send anyway"): the free-box check is skipped, nothing else. Never
+        // into a dialog the screen shows, and the Return still waits for the
+        // paste to show in the box.
+        const char *why = nullptr;
+        bool shell = false;
+        if (typing || submitCheck || !paced.empty())
+            why = "typing";
+        else if (screen.syncOpen())
+            why = "drawing";
+        else if (!screenDialog(screen).empty())
+            why = "dialog";
+        else if (verify && !promptBox(screen, box, &shell))
+            why = "no-box";
+        else if (verify && (shell || leftover))
+            why = "draft";
+        if (why) {
+            typed(false, "", why);
             return;
         }
         if (!verify) {
-            // The owner says the prompt is free ("send anyway"):
-            // the free-box check is skipped, nothing else. Never
-            // into a dialog the screen shows, and the Return
-            // still waits for the paste to show in the box.
-            if (typing || submitCheck || !paced.empty() || screen.syncOpen() || !screenDialog(screen).empty()) {
-                typed(false);
-                return;
-            }
             leftover = false;
             promptBox(screen, box);
         }
@@ -948,7 +974,7 @@ int runWrapper(const WrapperOptions &options)
                 const std::string type = pvai::str(message, "type");
                 if (type == "type") {
                     if (pvai::flag(message, "verify") && held) {
-                        typed(false); // one waits already
+                        typed(false, "", "held"); // one waits already
                         continue;
                     }
                     if (pvai::flag(message, "verify") && drawing()) {
@@ -1077,7 +1103,7 @@ int runWrapper(const WrapperOptions &options)
                 startType(message);
             } else if (Clock::now() >= held->until) {
                 held.reset();
-                typed(false);
+                typed(false, "", "drawing");
             }
         }
         if (typing && (screenSettled() || Clock::now() >= typing->until)) {
@@ -1101,10 +1127,11 @@ int runWrapper(const WrapperOptions &options)
                     returnAt = Clock::now() + std::chrono::milliseconds(250);
                     submitCheck = SubmitCheck{box, typing->text, typing->seen, 0, *returnAt + std::chrono::milliseconds(1500)};
                 }
+                const std::string pastedText = typing->text;
                 typing.reset();
                 if (!shown)
                     leftover = true;
-                typed(shown, shown ? "shown" : "");
+                typed(shown, shown ? "shown" : "", "paste-not-shown", &box, &pastedText);
             }
         }
         if (submitCheck && Clock::now() >= submitCheck->at && !returnAt) {

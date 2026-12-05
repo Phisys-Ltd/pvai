@@ -1857,7 +1857,7 @@ private:
                                   message.contains("working") && message["working"].is_boolean() ? std::optional<bool>(message["working"].get<bool>())
                                                                                               : std::nullopt);
             else if (type == "typed")
-                session->onTyped(message.value("ok", false), str(message, "screen"), str(message, "how"));
+                session->onTyped(message.value("ok", false), str(message, "screen"), str(message, "how"), str(message, "reason"), str(message, "box"), str(message, "expected"));
             else if (type == "submitted")
                 session->onSubmitted(message.value("ok", false), str(message, "why"), str(message, "screen"));
             else if (type == "snapshot")

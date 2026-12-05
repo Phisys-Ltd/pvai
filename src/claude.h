@@ -68,7 +68,7 @@ public:
     json efforts() const override { return claudeEfforts(); }
     std::string setEffort(const std::string &effort, const json &ref) override;
     void onExited(int status, const std::string &screen);
-    void onTyped(bool ok, const std::string &screen, const std::string &how = "");
+    void onTyped(bool ok, const std::string &screen, const std::string &how = "", const std::string &reason = "", const std::string &box = "", const std::string &expected = "");
     void onSubmitted(bool ok, const std::string &why = "", const std::string &screen = "");
     void onSnapshot(const std::string &screen);
     bool confirmsDelivery() const override { return verify_; }
@@ -102,7 +102,9 @@ private:
     void modeDone(const std::string &state, const std::string &error = {});
     void delivered();
     void dropQueued(const std::string &text);
-    void notDelivered(const std::string &screen, bool retry, bool quiet = false, const std::string &reason = "");
+    bool notDelivered(const std::string &screen, bool retry, bool quiet = false, const std::string &reason = "", const std::optional<std::string> &giveUp = std::nullopt);
+    static std::string undeliveredMessage(const std::string &reason, bool stands);
+    void dropUndelivered();
     void dropStuck(const std::string &why, bool fromQueue = true);
     void revealRetry();
     void lost(const Prompt &prompt, const std::string &why);

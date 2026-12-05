@@ -366,7 +366,7 @@ daemon knows every live one on its host.
   dialog of its own (since 0.5.77), the session is published `busy` with
   no `dialog` and raises no `screen` attention: the prompt is on its way.
   The dialog and its attention appear at once when a real dialog shows up
-  or the owner acts, after the last failed try (then with `stuck`), or when
+  or the owner acts, after the last failed try (then the `undelivered` dialog, below), or when
   the retry has not happened a few seconds after its pause; the `screen` attention text is the last lines above the
   prompt box (or the dialog's first lines), up to 4 lines and 300 bytes; when
   the prompt that did not go in stands unsent in the box (since 0.5.72) it
@@ -386,6 +386,49 @@ daemon knows every live one on its host.
   `dialogInfo.reason` is `update-installed` and `restart` is accepted from
   that dialog; the queued prompt goes in after the restart. `answer` `send` types the first queued prompt without the free-box check
   (the owner sees that the prompt is free and the box was not recognised).
+  Since next version a prompt that gives up (the last failed typed check, or
+  the first failed Return) puts the session in `waiting` with `dialog`
+  `undelivered` instead of `screen`, and raises attention `undelivered`
+  instead of `screen` and `stuck`, unless the screen shows a real dialog at
+  that moment (then it stays the `screen` dialog with `stuck` as before: that
+  dialog needs its answer first, and one that comes up later turns an
+  `undelivered` dialog into the `screen` dialog). The prompt stays at the
+  front of `queued`. A prompt typed anyway (`answer` `send`) that the wrapper
+  could not type gives up the same way. The wrapper says why a typed check
+  failed (`typed` with `ok: false` also carries `reason`, one of `typing`
+  (keys or a paste still going, a Return waiting for its check), `drawing`
+  (the screen has not settled, a synchronized update is open, or a turn
+  draws), `dialog` (a dialog stands over or under the box), `no-box` (no
+  prompt box found), `draft` (the box is in shell mode, holds words that are
+  not ours, or a paste is left in it), `held` (another prompt waits already,
+  or the one that waited was dropped) and `paste-not-shown` (the paste
+  went in, the box never showed it within 2 s, and the paste is cleared;
+  not one of the checks before the paste, the box may look empty afterwards;
+  `typed` then also carries `box` and `expected`, what the box held and what
+  was pasted, each cut to 200 bytes, which the daemon logs cut to 80 bytes
+  with bytes outside printable ASCII as `\xNN`, for an encoding, emoji-width
+  or timing mismatch such as a spoken prompt's `🎙 ` mark on Windows); the
+  others are evaluated in that order, one code). The daemon logs it
+  (`typed check failed (no-box)`, `typed check failed 3 times (no-box), waits
+  for the owner`); an older wrapper sends none and the log stays without it.
+  `dialogInfo` of an `undelivered` dialog:
+  ```json
+  {"text": "Please refactor the parser ...", "reason": "no-box",
+   "message": "The prompt box was not visible.", "screen": "Next steps:\n1. ..."}
+  ```
+  `text` is the prompt cut to 300 bytes (with `…` appended when cut); `reason` the wrapper's code,
+  `return-ignored` for a Return Claude Code did not take, or
+  `update-installed` (see above); `null` from an old wrapper; `message` one
+  plain English sentence for it (`The prompt stands in the box, not sent.`
+  when the prompt stands unsent in the box); `screen` the lower part of the
+  screen, as `dialogInfo.text` of a `screen` dialog is, for a "show screen"
+  view. Answers: `send` types the prompt without the free-box check, `allow`
+  tries it again with the check (no key goes to Claude Code), `deny` drops
+  it (`dropped`; the session is `idle`; after a failed Return what is
+  queued behind it waits as described above). `clearInput`, `interrupt` and
+  `restart` work as on the `screen` dialog. Attention `undelivered` has the
+  prompt cut to 40 bytes (with `…` appended when cut) as `text`. While a retry is pending the
+  session stays `busy` without a dialog, as before.
   Since 0.5.71 the wrapper still never presses Return into something that is
   not the paste: it refuses (`typed` `ok: false`) while a `screen` dialog
   stands (answer the dialog instead), and presses Return only once the box
@@ -483,7 +526,10 @@ daemon knows every live one on its host.
   terminal it thinks lacks Unicode, ">" and a space (since 0.9.6). While the
   prompt box has never shown, the wrapper looks at a reported start dialog
   again every 2 s and 0.7 s after keys went in, so a box drawn later clears it.
-- `dialogInfo`: while `dialog` is set, what it is about, else `null` (a `screen` dialog of a failed Return also has `reason: "update-installed"` since 0.5.80, see "Delivery"):
+  `undelivered` (since next version) is not a question of Claude Code: a
+  prompt the daemon could not type gave up (see "Delivery"); it is the
+  owner's decision whether to send it anyway, try it again or drop it.
+- `dialogInfo`: while `dialog` is set, what it is about, else `null` (a `screen` dialog of a failed Return also has `reason: "update-installed"` since 0.5.80, see "Delivery"; the shape of an `undelivered` dialog is given there):
   ```json
   {"tool": "Bash", "text": "git push origin main", "description": "Push the branch",
    "message": "Claude needs your permission to use Bash"}
@@ -604,10 +650,9 @@ daemon knows every live one on its host.
   showed it, from which the daemon logs the prompt box and footer
   (about 300 characters, for a slash or shell command only). On `ok: false`
   the daemon ends a pending slash or shell command (`attention` `stuck`) and
-  puts a normal prompt back at the front of the queue: typed again once,
-  silently, once the box is empty; the second time for the same prompt it
-  is `screen`-blocked with `attention` `stuck`, as for any prompt that did
-  not go in. `pvai daemon stop|restart`
+  puts a normal prompt back at the front of the queue behind the
+  `undelivered` dialog (since next version; before, the `screen` dialog with
+  `stuck`); the second failure of the same prompt drops it (see "Delivery"). `pvai daemon stop|restart`
   prints how many sessions run a `pvai run` that is not its own version
   (the daemon lists the wrappers' versions in `shutting-down.wrappers`).
   `clearIf` (0.5.76) says the wrapper understands `{"type": "clear", "if":
@@ -764,7 +809,7 @@ Daemon to app:
 | `projects` | `dirs: [path]` | most recently used first |
 | `browse` | `path`, `dirs: [name]`, `ok` | sorted, hidden ones left out; `ok: false` when `path` cannot be read |
 | `say` | `session`, `text`, `voice` | a turn ended; `text` is what to speak; `voice` tells whether the turn counts as spoken, or its answer has a 🔊 line (see "What gets spoken") |
-| `attention` | `session`, `kind`, `text` | the session started waiting on a dialog; `kind` as `dialog`; `text` is Claude Code's notification message (for `trust`: the folder; for `screen`: the last lines above the prompt box, or the dialog's first lines). Also `kind: "login"` (the assistant's login is gone or no longer works, for Claude Code, Codex and Kimi; see "Login problems"; `text` is a fixed sentence such as "Codex is not logged in.") and, since 0.5.18, `kind: "ended"`: a Claude Code session the app started ended within 90 s or with an error, not by `stop`; `text` is the last lines its screen showed (up to 10, such as "command not found" or "Not logged in"), or the exit status; the session leaves `sessions` as usual. Since 0.5.34 also `kind: "model"`: the assistant changed the model on its own (see "Models"); since 0.5.50 `kind: "limited"`: a Claude Code session hit its usage limit, `text` is Claude Code's message (see "Usage limit"); since 0.5.63 `kind: "stuck"`: sent when the wrapper reports that Claude Code did not act on the Return (`submitted` with `ok: false`, see `register`): for a slash or shell command the box was emptied and the session is idle again; for a prompt the first failure leaves it at the front of the queue behind the `screen` dialog, and the second failure of the same prompt (since 0.5.80) drops it (`dropped`) and leaves the session `idle`; `text` is the first 40 characters |
+| `attention` | `session`, `kind`, `text` | the session started waiting on a dialog; `kind` as `dialog`; `text` is Claude Code's notification message (for `trust`: the folder; for `screen`: the last lines above the prompt box, or the dialog's first lines). Also `kind: "login"` (the assistant's login is gone or no longer works, for Claude Code, Codex and Kimi; see "Login problems"; `text` is a fixed sentence such as "Codex is not logged in.") and, since 0.5.18, `kind: "ended"`: a Claude Code session the app started ended within 90 s or with an error, not by `stop`; `text` is the last lines its screen showed (up to 10, such as "command not found" or "Not logged in"), or the exit status; the session leaves `sessions` as usual. Since 0.5.34 also `kind: "model"`: the assistant changed the model on its own (see "Models"); since 0.5.50 `kind: "limited"`: a Claude Code session hit its usage limit, `text` is Claude Code's message (see "Usage limit"); since 0.5.63 `kind: "stuck"`: sent when the wrapper reports that Claude Code did not act on the Return (`submitted` with `ok: false`, see `register`): for a slash or shell command the box was emptied and the session is idle again; for a prompt the first failure leaves it at the front of the queue behind the `undelivered` dialog (since next version, with attention `undelivered` instead of `stuck`; the `screen` dialog and `stuck` when a real dialog shows), and the second failure of the same prompt (since 0.5.80) drops it (`dropped`) and leaves the session `idle`; `text` is the first 40 characters. Since next version also `kind: "undelivered"`: a prompt did not go in and gave up, the session waits on the `undelivered` dialog (see "Delivery"); `text` is the prompt cut to 40 bytes (with `…` appended when cut) |
 | `history` | `session`, `entries: [Entry]` | answer to `subscribe`, oldest first; sent again, to every subscriber, when the session moves to another transcript (`/clear`): the view starts over |
 | `usage` | `session`, `usage` | the session's `usage` changed (not sent for a change of `costUsd` alone) |
 | `conversations` | `assistant`, `cwd`, `conversations: [Conversation]` | answer to `conversations` |

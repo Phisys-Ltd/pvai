@@ -486,6 +486,16 @@ std::string ClaudeSession::answer(const std::string &choice)
         }
         return {};
     }
+    // The prompt that did not go in: `allow` looks again with the check,
+    // `deny` gives it up. No key goes to Claude Code, the screen has no
+    // question of its own.
+    if (dialog_ == "undelivered") {
+        if (choice == "deny")
+            dropUndelivered();
+        else
+            retryIfBlocked();
+        return {};
+    }
     if (dialog_ == "screen") {
         wrapper_.send({{"type", "keys"}, {"data", choice == "deny" ? "\x1b" : "\r"}});
         if (choice == "deny" && blockedByReturn_) { // the owner gives the stuck prompt up
@@ -600,7 +610,7 @@ void ClaudeSession::interrupt()
         return;
     host_.log(id_ + ": interrupt from the app (state " + state_ + (inFlight_ ? ", a prompt in flight" : "") + ")");
     wrapper_.send({{"type", "keys"}, {"data", "\x1b"}});
-    if (dialog_ == "screen") { // Esc closes it; the screen says when
+    if (dialog_ == "screen" || dialog_ == "undelivered") { // Esc closes it; the screen says when
         if (blockedByReturn_) { // the stuck prompt is given up, not typed again
             dropStuck("interrupted");
             return;
@@ -732,7 +742,7 @@ bool ClaudeSession::restartNow() const
 {
     if (state_ == "idle" && !draft_)
         return true;
-    return state_ == "waiting" && dialog_ == "screen" && blocked_ && blockedByReturn_ && blockReason_ == "update-installed";
+    return state_ == "waiting" && (dialog_ == "screen" || dialog_ == "undelivered") && blocked_ && blockedByReturn_ && blockReason_ == "update-installed";
 }
 
 // The wrapper empties the box; its `draft` and `screen` say when it is
@@ -938,7 +948,7 @@ void ClaudeSession::onHook(const json &event)
             dialogInfo_["questions"] = questionsOf(input);
             dialogInfo_["current"] = 0;
         }
-        if (state_ == "waiting" && !dialog_.empty() && dialog_ != "screen") {
+        if (state_ == "waiting" && !dialog_.empty() && dialog_ != "screen" && dialog_ != "undelivered") {
             changed();
             return;
         }
@@ -952,7 +962,7 @@ void ClaudeSession::onHook(const json &event)
         if (idleNudge || state_ == "idle")
             return;
         // PermissionRequest came first: only its words are new.
-        if (state_ == "waiting" && !dialog_.empty() && dialog_ != "screen" && dialogInfo_.is_object()) {
+        if (state_ == "waiting" && !dialog_.empty() && dialog_ != "screen" && dialog_ != "undelivered" && dialogInfo_.is_object()) {
             dialogInfo_["message"] = text.empty() ? json() : json(cut(text, kDialogTextMax));
             changed();
             return;
@@ -1046,7 +1056,7 @@ void ClaudeSession::onInput(bool escape, const std::string &key)
         armEscapeCheck();
     if (key == "other")
         return;
-    if (state_ == "waiting" && dialog_ != "trust" && dialog_ != "screen") {
+    if (state_ == "waiting" && dialog_ != "trust" && dialog_ != "screen" && dialog_ != "undelivered") {
         state_ = "busy";
         dialog_.clear();
         changed();
@@ -1248,6 +1258,13 @@ void ClaudeSession::onScreen(const std::string &text, bool prompt, const std::st
     if (blocked_) {
         if (!text.empty())
             revealRetry(); // a real dialog stands: shown at once
+        // A dialog that comes up over an undelivered prompt must be answered
+        // first: it is the screen dialog again.
+        if (!text.empty() && dialog_ == "undelivered") {
+            dialog_ = "screen";
+            dialogInfo_ = nullptr;
+            attention("screen", screenGist(text));
+        }
         if (!text.empty() && member(dialogInfo_, "text") != json(text)) {
             dialogInfo_ = screenInfo(text);
             if (!blockReason_.empty())
@@ -1314,14 +1331,40 @@ void ClaudeSession::onExited(int status, const std::string &screen)
     attention("ended", tail.empty() ? "Claude Code ended (exit status " + std::to_string(status) + ")." : tail);
 }
 
+// Text for the log: cut to `limit` bytes, bytes outside printable ASCII as \xNN.
+static std::string escapeBytes(const std::string &text, std::size_t limit)
+{
+    static const char *digits = "0123456789abcdef";
+    std::string out;
+    for (std::size_t i = 0; i < text.size() && i < limit; ++i) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        if (c >= 0x20 && c < 0x7f && c != '"' && c != '\\') {
+            out += static_cast<char>(c);
+        } else {
+            out += "\\x";
+            out += digits[c >> 4];
+            out += digits[c & 15];
+        }
+    }
+    if (text.size() > limit)
+        out += "...";
+    return out;
+}
+
 // The wrapper's answer to a prompt typed with `verify`.
-void ClaudeSession::onTyped(bool ok, const std::string &screen, const std::string &how)
+void ClaudeSession::onTyped(bool ok, const std::string &screen, const std::string &how, const std::string &reason, const std::string &box, const std::string &expected)
 {
     if (!inFlight_ || !typedDeadline_)
         return;
     typedDeadline_.reset();
     const bool unchecked = uncheckedInFlight_;
     uncheckedInFlight_ = false;
+    const std::string why = reason.empty() ? "" : " (" + reason + ")"; // old wrappers send none
+    // What the box held against what was pasted, escaped: an encoding,
+    // emoji-width or timing mismatch shows here (spoken prompts start with a
+    // microphone mark).
+    if (!ok && reason == "paste-not-shown")
+        host_.log(id_ + ": paste not shown, box \"" + escapeBytes(box, 80) + "\", expected \"" + escapeBytes(expected, 80) + "\"");
     if (ok) {
         failedScreen_.clear();
         sameFails_ = 0;
@@ -1330,10 +1373,10 @@ void ClaudeSession::onTyped(bool ok, const std::string &screen, const std::strin
         // Sent anyway, and the wrapper pressed no Return (a dialog stands, the
         // box never showed the paste): not typed again by itself, the owner
         // looks at the screen.
-        host_.log(id_ + ": typed anyway, the box did not show the paste");
+        host_.log(id_ + ": typed anyway, the box did not show the paste" + why);
         const std::string text = cut(inFlight_->text, 40);
-        notDelivered(screen, false);
-        attention("stuck", text);
+        if (!notDelivered(screen, false, false, "", reason))
+            attention("stuck", text);
         return;
     }
     if (ok && !how.empty())
@@ -1344,11 +1387,11 @@ void ClaudeSession::onTyped(bool ok, const std::string &screen, const std::strin
         // paste (Claude Code busy compacting) typed the same /compact 146
         // times in 3 minutes.
         if (++inFlight_->typedFailures >= kTypedTries) {
-            host_.log(id_ + ": typed check failed " + std::to_string(kTypedTries) + " times, waits for the owner");
+            host_.log(id_ + ": typed check failed " + std::to_string(kTypedTries) + " times" + why + ", waits for the owner");
             const std::string text = cut(inFlight_->text, 40);
             inFlight_->typedFailures = 0;
-            notDelivered(screen, false);
-            attention("stuck", text);
+            if (!notDelivered(screen, false, false, "", reason))
+                attention("stuck", text);
             return;
         }
         // Typed again only after a pause that doubles while the screen is
@@ -1356,7 +1399,7 @@ void ClaudeSession::onTyped(bool ok, const std::string &screen, const std::strin
         // cannot wait for a change): 2 s, 4 s.
         sameFails_ = screen == failedScreen_ ? sameFails_ + 1 : 1;
         failedScreen_ = screen;
-        host_.log(id_ + ": typed check failed");
+        host_.log(id_ + ": typed check failed" + why);
         notDelivered(screen, true, screenText_.empty());
         typedPauseUntil_ = Clock::now() + kTypedRetryBase * (1 << std::min(sameFails_ - 1, 3));
         retryAt_ = *typedPauseUntil_;
@@ -1433,7 +1476,11 @@ void ClaudeSession::lost(const Prompt &prompt, const std::string &why)
 
 // The prompt did not go in: in front of the queue again, and the session
 // waits on the screen until the prompt box is free.
-void ClaudeSession::notDelivered(const std::string &screen, bool retry, bool quiet, const std::string &reason)
+// `giveUp` (with the wrapper's reason, empty from an old one): the prompt will not be tried by itself again. Where no dialog
+// stands on the screen the owner is told the prompt did not go in
+// (`undelivered`, true is returned and the caller raises no attention); a
+// real dialog is still the screen dialog, it needs its answer first.
+bool ClaudeSession::notDelivered(const std::string &screen, bool retry, bool quiet, const std::string &reason, const std::optional<std::string> &giveUp)
 {
     // Its own prompt stands unsent in the box: say that, the lines above the
     // box are only the conversation and read as if it had gone.
@@ -1467,6 +1514,18 @@ void ClaudeSession::notDelivered(const std::string &screen, bool retry, bool qui
     dialogInfo_ = screenInfo(screen);
     if (!blockReason_.empty())
         dialogInfo_["reason"] = blockReason_;
+    if (giveUp && !queue_.empty() && screenText_.empty() && *giveUp != "dialog") {
+        const std::string &text = queue_.front().text;
+        const json lower = dialogInfo_.contains("text") && dialogInfo_["text"].is_string() ? dialogInfo_["text"] : json("");
+        dialog_ = "undelivered";
+        dialogInfo_ = {{"text", cut(text, 300)},
+                       {"reason", giveUp->empty() ? json() : json(*giveUp)},
+                       {"message", undeliveredMessage(*giveUp, !stands.empty())},
+                       {"screen", lower}};
+        attention("undelivered", cut(text, 40));
+        changed();
+        return true;
+    }
     if (!asked) {
         std::string first = stands.substr(0, stands.find('\n'));
         if (first.size() > 60)
@@ -1478,6 +1537,51 @@ void ClaudeSession::notDelivered(const std::string &screen, bool retry, bool qui
             attention("screen", gist);
     }
     changed();
+    return false;
+}
+
+// One plain sentence for the owner, for each reason the prompt did not go in.
+// The prompt that stands in the box says so first: it only needs the Return.
+std::string ClaudeSession::undeliveredMessage(const std::string &reason, bool stands)
+{
+    if (stands)
+        return "The prompt stands in the box, not sent.";
+    if (reason == "drawing")
+        return "Claude Code kept redrawing its screen.";
+    if (reason == "no-box")
+        return "The prompt box was not visible.";
+    if (reason == "dialog")
+        return "A dialog was in the way.";
+    if (reason == "draft")
+        return "The prompt box holds other text.";
+    if (reason == "typing")
+        return "Another input was still being typed.";
+    if (reason == "held")
+        return "Another prompt was waiting to be typed.";
+    if (reason == "paste-not-shown")
+        return "The prompt did not show up in the box.";
+    if (reason == "return-ignored")
+        return "Claude Code did not take the Return.";
+    if (reason == "update-installed")
+        return "Claude Code installed an update and needs a restart.";
+    return "The prompt could not be typed.";
+}
+
+// The owner gives the undelivered prompt up: `dropped`, the session is idle.
+// The rest of the queue goes on; after a Return that did not take it is held
+// back as with any stuck prompt (see dropStuck).
+void ClaudeSession::dropUndelivered()
+{
+    const bool byReturn = blockedByReturn_;
+    if (!queue_.empty()) {
+        const Prompt prompt = queue_.front();
+        queue_.pop_front();
+        lost(prompt, "denied");
+    }
+    dropStuck("denied", false);
+    held_ = byReturn;
+    if (!held_)
+        deliver();
 }
 
 // The keys went to a screen the daemon is waiting on: look at it again in a moment.
@@ -1659,8 +1763,10 @@ void ClaudeSession::onSubmitted(bool ok, const std::string &why, const std::stri
         return;
     }
     returnFailed_ = true;
-    notDelivered("Claude Code did not take the Return for:\n" + shown, false, false, reason);
-    attention("stuck", cut(text, 40));
+    // The screen is the caller's own text here: the prompt's lines above
+    // the box tell nothing, a dialog on the real screen does.
+    if (!notDelivered("Claude Code did not take the Return for:\n" + shown, false, false, reason, reason.empty() ? "return-ignored" : reason))
+        attention("stuck", cut(text, 40));
 }
 
 void ClaudeSession::tick(Clock::time_point now)
