@@ -2681,9 +2681,11 @@ void ClaudeBackend::start(const StartRequest &request, Started done)
     // directory". A failure only means the sessions ask as before.
     if (!trustTried_ && !inboxTrustDisabled()) {
         trustTried_ = true;
-        if (const std::string why = trustSkipReason(inboxRoot(), homeDir()); !why.empty()) {
+        if (inboxTrusted()) {
+            // Covered already (the folder or an ancestor): nothing to do.
+        } else if (const std::string why = trustSkipReason(inboxRoot(), homeDir()); !why.empty()) {
             host_.log("inbox trust skipped: " + why);
-        } else if (!inboxTrusted()) {
+        } else {
             host_.runProcess({selfExe(), "trust-inbox"}, std::chrono::seconds(40), [this, request, done, bin](int, const std::string &output) {
                 host_.log("inbox trust: " + trim(output.substr(0, 300), " \r\n"));
                 launch(bin, request, done);

@@ -245,10 +245,10 @@ int settle(bool ok, const std::string &line)
 int runTrustInbox()
 {
     const std::string root = inboxRoot();
-    if (const std::string why = trustSkipReason(root, homeDir()); !why.empty())
-        return settle(true, "skipped: " + why);
     if (pathTrusted(claudeConfigFile(), root))
         return settle(true, "already trusted");
+    if (const std::string why = trustSkipReason(root, homeDir()); !why.empty())
+        return settle(true, "skipped: " + why);
     const std::string bin = claudeBinary();
     if (bin.empty())
         return settle(false, "failed: Claude Code is not installed");

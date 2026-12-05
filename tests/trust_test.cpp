@@ -237,6 +237,11 @@ esac
     startTwo("git");
     check(!fs::exists(runs), "inside a git repository: no trust run");
     check(!pathTrusted(config, inboxRoot()), "git: nothing trusted");
+    // A trusted ancestor inside a git repository: already covered, no run.
+    reset();
+    writeFile(config, json({{"projects", {{home.path, {{"hasTrustDialogAccepted", true}}}}}}).dump());
+    startTwo("git, trusted");
+    check(!fs::exists(runs), "trusted ancestor inside a git repository: no trust run");
     fs::remove_all(home.path + "/.git");
 
     return finish();
