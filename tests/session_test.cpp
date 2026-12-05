@@ -1661,6 +1661,30 @@ esac
         check(!tw.next("clear", {}, 3000).empty(), "test hook: deny clears the box");
         check(!a.next("dropped", [](const json &m) { return m["prompts"][0].value("ref", 0) == 1721; }, 3000).empty(), "test hook: deny drops it");
         check(!waitSession(a, "wtest", [](const json &s) { return s.value("state", "") == "idle" && s.value("dialog", json()).is_null(); }).empty(), "test hook: idle after deny");
+        // update-installed: the state of a real failed Return, restart is accepted
+        a.send({{"type", "testUndelivered"}, {"ref", 1750}, {"session", "wtest"}, {"reason", "update-installed"}});
+        a.next("testArmed", [](const json &m) { return m.value("ref", 0) == 1750; });
+        a.send({{"type", "prompt"}, {"ref", 1751}, {"session", "wtest"}, {"text", "update test"}});
+        card = waitSession(a, "wtest", isCard);
+        check(!card.empty() && sub(card, "dialogInfo").value("reason", "") == "update-installed" && card["queued"] == 1, "test hook: update-installed dialog: " + card.dump());
+        a.send({{"type", "restart"}, {"ref", 1752}, {"session", "wtest"}});
+        check(!a.next("restarting", {}, 2000).empty(), "test hook: restart is accepted for update-installed");
+        check(!tw.next("restart", {}, 2000).empty(), "test hook: the wrapper restarts");
+        hook("wtest", {{"hook_event_name", "SessionStart"}, {"session_id", "tst-1"}, {"source", "resume"}});
+        check(tw.next("type", {}, 5000).value("text", "") == "update test", "test hook: the prompt goes in after the restart");
+        tw.send({{"type", "typed"}, {"ok", true}});
+        hook("wtest", {{"hook_event_name", "UserPromptSubmit"}, {"session_id", "tst-1"}, {"prompt", "update test"}});
+        hook("wtest", {{"hook_event_name", "Stop"}, {"session_id", "tst-1"}, {"last_assistant_message", "Ok."}});
+        check(!waitSession(a, "wtest", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "test hook: idle after the update restart");
+        // return-ignored: deny drops it as after a real failed Return
+        a.send({{"type", "testUndelivered"}, {"ref", 1760}, {"session", "wtest"}, {"reason", "return-ignored"}});
+        a.next("testArmed", [](const json &m) { return m.value("ref", 0) == 1760; });
+        a.send({{"type", "prompt"}, {"ref", 1761}, {"session", "wtest"}, {"text", "ignored test"}});
+        card = waitSession(a, "wtest", isCard);
+        check(!card.empty() && sub(card, "dialogInfo").value("reason", "") == "return-ignored", "test hook: return-ignored dialog: " + card.dump());
+        a.send({{"type", "answer"}, {"ref", 1762}, {"session", "wtest"}, {"choice", "deny"}});
+        check(!a.next("dropped", [](const json &m) { return m["prompts"][0].value("ref", 0) == 1761; }, 3000).empty(), "test hook: deny drops the return-ignored prompt");
+        check(!waitSession(a, "wtest", [](const json &s) { return s.value("state", "") == "idle" && s.value("dialog", json()).is_null(); }).empty(), "test hook: idle after deny of return-ignored");
         a.send({{"type", "testUndelivered"}, {"ref", 1730}, {"session", "wtest"}, {"reason", "typing"}});
         a.next("testArmed", [](const json &m) { return m.value("ref", 0) == 1730; });
         a.send({{"type", "interrupt"}, {"ref", 1731}, {"session", "wtest"}});

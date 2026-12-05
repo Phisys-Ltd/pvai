@@ -104,6 +104,8 @@ private:
     void delivered();
     void dropQueued(const std::string &text);
     bool notDelivered(const std::string &screen, bool retry, bool quiet = false, const std::string &reason = "", const std::optional<std::string> &giveUp = std::nullopt);
+    bool notDeliveredByReturn(const std::string &screen, const std::string &reason);
+    bool notDeliveredForTest(const std::string &screen, const std::string &code);
     static std::string undeliveredMessage(const std::string &reason, bool stands);
     void dropUndelivered();
     void dropStuck(const std::string &why, bool fromQueue = true);

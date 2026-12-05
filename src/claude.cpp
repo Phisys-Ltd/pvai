@@ -390,7 +390,7 @@ void ClaudeSession::submit(const Prompt &original)
             state_ = "busy";
             return;
         }
-        notDelivered("", false, false, "", armed.reason);
+        notDeliveredForTest("", armed.reason);
         return;
     }
     const bool verify = verify_ && !sendUnchecked_;
@@ -1411,7 +1411,7 @@ void ClaudeSession::onTyped(bool ok, const std::string &screen, const std::strin
         const std::string reason = *testPaste_;
         testPaste_.reset();
         if (ok) {
-            notDelivered(screen, false, false, "", reason);
+            notDeliveredForTest(screen, reason);
             // The box shows the prompt by the wrapper's word, whatever the screen read says.
             if (dialog_ == "undelivered" && dialogInfo_.is_object() && !dialogInfo_.value("inBox", false)) {
                 dialogInfo_["inBox"] = true;
@@ -1827,11 +1827,28 @@ void ClaudeSession::onSubmitted(bool ok, const std::string &why, const std::stri
         attention("stuck", cut(text, 40));
         return;
     }
-    returnFailed_ = true;
     // The screen is the caller's own text here: the prompt's lines above
     // the box tell nothing, a dialog on the real screen does.
-    if (!notDelivered("Claude Code did not take the Return for:\n" + shown, false, false, reason, reason.empty() ? "return-ignored" : reason))
+    if (!notDeliveredByReturn("Claude Code did not take the Return for:\n" + shown, reason))
         attention("stuck", cut(text, 40));
+}
+
+// The state a first failed Return leaves: restart (update-installed) and
+// deny (the rest of the queue stays held) depend on it. `reason` is
+// "update-installed" or empty (return-ignored).
+bool ClaudeSession::notDeliveredByReturn(const std::string &screen, const std::string &reason)
+{
+    returnFailed_ = true;
+    return notDelivered(screen, false, false, reason, reason.empty() ? "return-ignored" : reason);
+}
+
+// The test hook ends a prompt as the reason says; the two Return reasons
+// leave exactly the state of a real failed Return.
+bool ClaudeSession::notDeliveredForTest(const std::string &screen, const std::string &code)
+{
+    if (code == "return-ignored" || code == "update-installed")
+        return notDeliveredByReturn(screen, code == "update-installed" ? code : "");
+    return notDelivered(screen, false, false, "", code);
 }
 
 void ClaudeSession::tick(Clock::time_point now)
