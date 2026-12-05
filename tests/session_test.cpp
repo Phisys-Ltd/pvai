@@ -1479,7 +1479,7 @@ esac
         const json info = sub(card, "dialogInfo");
         check(card.value("state", "") == "waiting" && card.value("queued", 0) == 1 && info.value("text", "") == longText.substr(0, 300) + "\xE2\x80\xA6"
                   && info.value("reason", "") == "no-box" && info.value("message", "") == "The prompt box was not visible."
-                  && info.value("screen", "") == lower,
+                  && info.value("screen", "") == lower && info.contains("inBox") && info["inBox"] == false,
               "undelivered: dialogInfo has text, reason, message, screen: " + card.dump());
         const std::string log = readFile(daemonLog);
         check(log.find("typed check failed (paste-not-shown)") != std::string::npos
@@ -1522,6 +1522,38 @@ esac
         check(!gone.empty() && gone["prompts"][0].value("text", "") == "zweiter", "undelivered deny: dropped with the text: " + gone.dump());
         check(!waitSession(a, "wundel", [](const json &s) { return s.value("state", "") == "idle" && s.value("dialog", json()).is_null() && s.value("queued", -1) == 0; }).empty(),
               "undelivered deny: idle, no dialog, queue empty");
+
+        // its own prompt stands in the box: inBox, send refused, allow and deny clear the box
+        {
+            const std::string rule = "\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80";
+            const std::string standing = "Some earlier lines\n" + rule + "\n\xE2\x9D\xAF vierter\n" + rule + "\n";
+            const auto fail3 = [&](int ref) {
+                for (int i = 0; i < 3; ++i) {
+                    check(uw.next("type", {}, 20000).value("text", "") == "vierter", "undelivered inBox: typed " + std::to_string(ref));
+                    uw.send({{"type", "typed"}, {"ok", false}, {"reason", "draft"}, {"screen", standing}});
+                    uw.send({{"type", "screen"}, {"dialog", nullptr}, {"prompt", true}});
+                }
+            };
+            a.send({{"type", "prompt"}, {"ref", 210}, {"session", "wundel"}, {"text", "vierter"}});
+            fail3(210);
+            card = waitSession(a, "wundel", [](const json &s) { return s.value("dialog", json()) == "undelivered"; }, 20000);
+            check(!card.empty() && sub(card, "dialogInfo").value("inBox", false) && sub(card, "dialogInfo").value("reason", "") == "draft"
+                      && sub(card, "dialogInfo").value("message", "") == "The prompt stands in the box, not sent.",
+                  "undelivered inBox: inBox true, real reason: " + card.dump());
+            a.send({{"type", "answer"}, {"ref", 211}, {"session", "wundel"}, {"choice", "send"}});
+            check(a.next("rejected", [](const json &m) { return m.value("ref", 0) == 211; }).value("reason", "") == "bad-choice", "undelivered inBox: send is bad-choice");
+            check(uw.next("type", {}, 1000).empty(), "undelivered inBox: send typed nothing");
+            a.send({{"type", "answer"}, {"ref", 212}, {"session", "wundel"}, {"choice", "allow"}});
+            check(!uw.next("clear", {}, 3000).empty(), "undelivered inBox: allow clears the box");
+            uw.send({{"type", "screen"}, {"dialog", nullptr}, {"prompt", true}});
+            fail3(212);
+            card = waitSession(a, "wundel", [](const json &s) { return s.value("dialog", json()) == "undelivered"; }, 20000);
+            check(!card.empty(), "undelivered inBox: the dialog again after the retry");
+            a.send({{"type", "answer"}, {"ref", 213}, {"session", "wundel"}, {"choice", "deny"}});
+            check(!uw.next("clear", {}, 3000).empty(), "undelivered inBox: deny clears the box");
+            check(!a.next("dropped", [](const json &m) { return m["prompts"][0].value("ref", 0) == 210; }, 3000).empty(), "undelivered inBox: deny drops it");
+            check(!waitSession(a, "wundel", [](const json &s) { return s.value("state", "") == "idle" && s.value("dialog", json()).is_null(); }).empty(), "undelivered inBox: idle");
+        }
 
         // a real dialog on the screen keeps today's screen dialog
         a.send({{"type", "prompt"}, {"ref", 205}, {"session", "wundel"}, {"text", "dritter"}});

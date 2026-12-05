@@ -463,6 +463,8 @@ std::string ClaudeSession::answer(const std::string &choice)
     if (choice == "send" && blocked_) {
         if (queue_.empty())
             return "no-dialog";
+        if (dialog_ == "undelivered" && dialogInfo_.value("inBox", false))
+            return "bad-choice"; // the prompt already stands in the box: a second paste would double it
         sendUnchecked_ = true;
         unblock();
         return {};
@@ -490,6 +492,15 @@ std::string ClaudeSession::answer(const std::string &choice)
     // `deny` gives it up. No key goes to Claude Code, the screen has no
     // question of its own.
     if (dialog_ == "undelivered") {
+        // Its own prompt stands in the box: the box is emptied first, else the
+        // retry sees a draft (allow) or the text stays behind (deny).
+        if (dialogInfo_.value("inBox", false)) {
+            if (!canClear_)
+                return "not-supported";
+            if (choice == "allow")
+                return clear(); // clearable() holds here: waiting and blocked
+            wrapper_.send({{"type", "clear"}});
+        }
         if (choice == "deny")
             dropUndelivered();
         else
@@ -1218,11 +1229,11 @@ static std::string promptInBox(const std::string &screen, const std::string &tex
         return "";
     std::size_t below = lines.size();
     for (int i = static_cast<int>(lines.size()) - 1; i > 0; --i) {
-        if (lines[i] == rule || lines[i].compare(0, 3, rule) == 0) {
+        if (lines[i].compare(0, rule.size(), rule) == 0) {
             below = static_cast<std::size_t>(i);
             continue;
         }
-        if (lines[i - 1].compare(0, 3, rule) == 0 && lines[i].compare(0, 3, "\xE2\x9D\xAF") == 0) {
+        if (lines[i - 1].compare(0, rule.size(), rule) == 0 && lines[i].compare(0, 3, "\xE2\x9D\xAF") == 0) {
             std::string box;
             for (std::size_t k = i; k < below; ++k)
                 box += lines[k] + "\n";
@@ -1521,6 +1532,7 @@ bool ClaudeSession::notDelivered(const std::string &screen, bool retry, bool qui
         dialogInfo_ = {{"text", cut(text, 300)},
                        {"reason", giveUp->empty() ? json() : json(*giveUp)},
                        {"message", undeliveredMessage(*giveUp, !stands.empty())},
+                       {"inBox", !stands.empty()},
                        {"screen", lower}};
         attention("undelivered", cut(text, 40));
         changed();

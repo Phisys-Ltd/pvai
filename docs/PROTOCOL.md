@@ -413,7 +413,7 @@ daemon knows every live one on its host.
   for the owner`); an older wrapper sends none and the log stays without it.
   `dialogInfo` of an `undelivered` dialog:
   ```json
-  {"text": "Please refactor the parser ...", "reason": "no-box",
+  {"text": "Please refactor the parser ...", "reason": "no-box", "inBox": false,
    "message": "The prompt box was not visible.", "screen": "Next steps:\n1. ..."}
   ```
   `text` is the prompt cut to 300 bytes (with `…` appended when cut); `reason` the wrapper's code,
@@ -422,10 +422,18 @@ daemon knows every live one on its host.
   plain English sentence for it (`The prompt stands in the box, not sent.`
   when the prompt stands unsent in the box); `screen` the lower part of the
   screen, as `dialogInfo.text` of a `screen` dialog is, for a "show screen"
-  view. Answers: `send` types the prompt without the free-box check, `allow`
-  tries it again with the check (no key goes to Claude Code), `deny` drops
-  it (`dropped`; the session is `idle`; after a failed Return what is
-  queued behind it waits as described above). `clearInput`, `interrupt` and
+  view. `inBox` is `true` exactly when the prompt stands unsent in
+  Claude Code's box (then `message` is the sentence above; `reason` stays the
+  real code). Answers with `inBox: false`: `send` types the prompt without
+  the free-box check, `allow` tries it again with the check (no key goes to
+  Claude Code), `deny` drops it (`dropped`; the session is `idle`; after a
+  failed Return what is queued behind it waits as described above). With
+  `inBox: true` the box is emptied first, so nothing is pasted twice or
+  left behind: `allow` sends the wrapper `clear` and then tries again with
+  the check, `deny` sends `clear` and then drops the prompt as above, `send`
+  is rejected with `bad-choice` (the app does not offer it). A wrapper that
+  cannot clear (no `clear` in its `register`) makes `allow` and `deny`
+  answer `not-supported`. `clearInput`, `interrupt` and
   `restart` work as on the `screen` dialog. Attention `undelivered` has the
   prompt cut to 40 bytes (with `…` appended when cut) as `text`. While a retry is pending the
   session stays `busy` without a dialog, as before.
