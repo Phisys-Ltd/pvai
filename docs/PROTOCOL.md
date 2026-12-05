@@ -2147,8 +2147,16 @@ a second.
 | `resumed` | | since 0.5.50, internal and optional: Claude Code went on by itself after a `limited`; an app that does not know the kind skips it |
 | `command` | `text` | a slash command that ran in Claude Code itself (`/compact`, `/context`, `/model opus`), a shell command the owner typed with `!` (`! git status`), or `/compact` for a compaction Claude Code started itself (the context ran full, or idle before the prompt cache expired) |
 | `answer` | `text`, `answeredBy` | since 0.7.0, the daemon's own entry, not from the transcript: a dialog was answered through pvai; `text` is the choice (cut at 200 bytes), `answeredBy` who (see "Sharing a session"); an app that does not know the kind skips it |
-| `output` | `text` | what such a command printed (for `!`: stdout, then stderr), terminal colours removed, cut at 4 KiB (empty output is not passed on) |
+| `output` | `text` | what such a command printed (for `!`: stdout, then stderr), terminal colours removed, cut at 4 KiB (empty output is not passed on); since next version, the `output` that follows a `/compact` `command` (manual or started by Claude Code) is the compaction summary, cut at 64 KiB (see below) |
 
+- Since next version a compaction's summary follows its `/compact` `command`
+  entry as an `output` entry (command first, then output; the output's `id` is
+  the id of the summary line in the transcript, so it is stable across
+  history reloads). Its text is the summary without Claude Code's wrapper (the
+  "This session is being continued..." paragraph and the `<system-reminder>`
+  tool list), starting at `Summary:`; cut at 64 KiB, like `text`. It is never a
+  `prompt` and starts no turn. Codex compactions pass no summary (the
+  app server does not give one).
 - `id` is unique per transcript; an app that reconnects and subscribes again
   replaces its view with the `history`.
 - The `say` of a turn may arrive before that turn's last `text` entry.

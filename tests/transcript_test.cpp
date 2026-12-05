@@ -252,11 +252,52 @@ int main()
         check(t.wakeTurns() == 1, "a meta hand-back and an answer: one wake turn");
     }
 
+    // Manual and auto compactions with Claude Code's wrapper around the summary.
+    {
+        const std::string wrapped = "This session is being continued from a previous conversation that ran out of context.\n\n"
+                                    "<system-reminder>\n<tools-used-before-summary>Bash</tools-used-before-summary>\n</system-reminder>\n"
+                                    "Summary:\n1. Request: x\n\nThe messages after this summary are kept.";
+        auto summaryLine = [&](const std::string &uuid, const pvai::json &content) {
+            return pvai::json({{"type", "user"}, {"uuid", uuid}, {"isCompactSummary", true}, {"timestamp", "2026-12-04T10:00:00Z"},
+                               {"message", {{"role", "user"}, {"content", content}}}}).dump() + "\n";
+        };
+        const std::string file = home.path + "/compactions.jsonl";
+        std::ofstream(file) << userLine(40, "hello")
+                            << userLine(41, "<command-name>/compact</command-name>\n<command-args></command-args>")
+                            << R"({"type":"system","subtype":"compact_boundary","uuid":"b1","compactMetadata":{"trigger":"manual"}})" "\n"
+                            << summaryLine("c1", wrapped)
+                            << R"({"type":"system","subtype":"compact_boundary","uuid":"b2","compactMetadata":{"trigger":"auto"}})" "\n"
+                            << summaryLine("c2", pvai::json::array({{{"type", "text"}, {"text", wrapped}}}))
+                            << summaryLine("c3", "Summary:\n" + std::string(70 * 1024, 'x'));
+        pvai::TranscriptTail t;
+        t.follow(file);
+        const auto entries = t.poll();
+        std::string order;
+        for (const auto &e : entries)
+            order += e.value("kind", "") + ":" + e.value("id", "") + "|";
+        check(order == "prompt:u40|command:u41|output:c1|command:b2|output:c2|output:c3|",
+              "command then output, ids from the lines, no prompt for a summary: " + order);
+        check(t.compactions() == 2, "two compactions counted");
+        std::string first, third;
+        for (const auto &e : entries) {
+            if (e.value("id", "") == "c1")
+                first = e.value("text", "");
+            if (e.value("id", "") == "c3")
+                third = e.value("text", "");
+        }
+        check(first == "Summary:\n1. Request: x\n\nThe messages after this summary are kept.", "the wrapper is stripped: " + first);
+        check(third.size() <= 64 * 1024 + 16 && third.size() > 60 * 1024, "a summary is cut at 64 KiB, not 4 KiB");
+        pvai::TranscriptTail again;
+        again.follow(file);
+        check(again.poll() == entries, "a reload gives the same entries and ids");
+    }
+
     tail.follow(idle);
     got.clear();
     for (const auto &e : tail.poll())
         got += e.value("kind", "") + ":" + e.value("text", "") + "|";
-    check(got == "prompt:hello|text:hi|command:/compact|", "a compaction is a /compact entry, its summary none: " + got);
+    check(got == "prompt:hello|text:hi|command:/compact|output:This session is being continued from a previous conversation|",
+          "an auto compaction is a /compact entry, then its summary as output: " + got);
     // A pasted prompt shows without its frame, like the plain one.
     const std::string pasted = home.path + "/pasted.jsonl";
     std::ofstream(pasted) << userLine(30, "\n\n<pasted_content id=\"8916\">\n[Message p1 from x]\nhi\n</pasted_content id=\"8916\">")
