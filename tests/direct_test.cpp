@@ -53,8 +53,11 @@ int logCount(const std::string &text)
 // PVAI_PREAUTH_MS: the time before a hello is 2 s here, to test it without waiting 10.
 // The comparison cases restart it with extraEnv: loopback counts as a local
 // address (PVAI_TEST_LOOPBACK_LOCAL, test only) and a request times out after 2.5 s.
+std::vector<std::pair<std::string, std::string>> g_extraEnv; // what the daemon runs with now
+
 void startDaemon(const std::vector<std::pair<std::string, std::string>> &extraEnv = {})
 {
+    g_extraEnv = extraEnv;
     std::vector<std::pair<std::string, std::string>> env = {{"PVAI_PREAUTH_MS", "2000"}};
     env.insert(env.end(), extraEnv.begin(), extraEnv.end());
     g_daemon.start(g_pvai, g_port + 1, 500, false, env);
@@ -68,7 +71,7 @@ void freshAddress()
     if (g_aliases)
         return;
     stopDaemon();
-    startDaemon();
+    startDaemon(g_extraEnv); // the same environment: a case may need PVAI_TEST_LOOPBACK_LOCAL
 }
 
 bool canBind(unsigned source)
