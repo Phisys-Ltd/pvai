@@ -1244,6 +1244,15 @@ pvai wrapper at `register` is simply not `killable`. Every step goes to the
 daemon's log with the device's name. The records are in memory only; a
 daemon restart takes them again from the wrappers' `register`.
 
+On Windows the start time is the process's creation time (`GetProcessTimes`),
+the program is compared without case and without `.exe` (`pvai.exe`,
+`pvaiw.exe`, `claude.exe`, `codex.exe`, `node.exe` running the package), and
+there are no signals: the steps stay the same (`terminate` to the wrapper,
+then 3 s later and 3 s after that), but each one ends the process
+(`TerminateProcess`, through a handle on which the start time and program
+were checked just before). Ending a wrapper ends its Claude Code child with it.
+The log still names the steps SIGTERM and SIGKILL.
+
 ## Kimi sessions
 
 Since 0.5.16. The daemon starts one `kimi acp` (Kimi Code's Agent Client
