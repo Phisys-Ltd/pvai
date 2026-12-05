@@ -612,6 +612,12 @@ int runWrapper(const WrapperOptions &options)
         }
         if (g_child == 0) {
             resetChildSignals();
+            // The wrapper ends Claude Code with SIGHUP (the daemon's `stop`) and SIGTERM. A wrapper
+            // that was started with them ignored (nohup, a CI job, an ssh command) would pass that on
+            // through exec, and the first Claude Code it starts would never hear a stop; a relaunch
+            // would pass on the wrapper's own handlers until exec instead.
+            ::signal(SIGHUP, SIG_DFL);
+            ::signal(SIGTERM, SIG_DFL);
             for (const auto &[name, value] : childEnv)
                 ::setenv(name.c_str(), value.c_str(), 1);
             ::execvp(childArgv[0], childArgv.data());
