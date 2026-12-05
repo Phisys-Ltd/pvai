@@ -109,7 +109,9 @@ void cleanInbox(std::chrono::seconds maxAge, std::chrono::seconds emptyDirAge)
         if (!fs::is_empty(dir, ec) || ec)
             continue;
         const auto touched = fs::last_write_time(dir, ec);
-        if (!ec && now - touched >= emptyDirAge)
+        // No age asked for: the directory goes now. Its time may be a hair ahead of
+        // the clock (macOS), just after the last file left it.
+        if (!ec && (emptyDirAge.count() <= 0 || now - touched >= emptyDirAge))
             fs::remove(dir, ec);
     }
 }
