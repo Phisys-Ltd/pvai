@@ -1,3 +1,12 @@
+pvai (0.9.7-1) trixie; urgency=medium
+
+  * A prompt that does not go in (third failed typed check, or Claude Code does not take the Return) waits on the new undelivered dialog with the prompt text, the reason, a plain message, inBox and the lower screen, and one undelivered attention, instead of a screen dialog showing conversation lines. Answers: allow retries with the check, send types it unchecked, deny drops it; when the prompt still stands in the box, allow and deny empty the box first and send is refused. A real dialog on screen still gives the screen dialog.
+  * The wrapper sends the reason of every failed typed check (typing, drawing, dialog, no-box, draft, held, paste-not-shown); the daemon logs it with the box and footer, and for paste-not-shown the box and the expected text, escaped.
+  * A prompt standing unsent in the box is recognised again (the rule comparison never matched), also behind Windows' ">" pointer.
+  * After /compact (manual or automatic) the compaction summary follows the command as an output entry, cut at 64 KiB, as Claude Code shows it in the terminal.
+
+ -- Marius Schumacher <marius.schumacher@phisys.com>  Sat, 05 Dec 2026 12:19:14 +0100
+
 pvai (0.9.6-1) trixie; urgency=medium
 
   * Provider retries are visible: sessions carry retry (attempt, of, at, status, text, each when known) while Codex or Claude Code waits to retry a throttled or broken request; it clears when answers flow again or the turn ends. Codex's willRetry errors were dropped silently.
