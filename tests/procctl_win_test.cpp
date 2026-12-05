@@ -106,6 +106,14 @@ int sleeper(int argc, char **argv)
     wchar_t self[MAX_PATH];
     GetModuleFileNameW(nullptr, self, MAX_PATH);
     if (fs::path(self).filename() == L"claude.exe") {
+        if (argc == 2 && std::string(argv[1]) == "--version") {
+            std::printf("1.0.0 (Claude Code)\n");
+            return 0;
+        }
+        if (argc >= 2 && std::string(argv[1]) == "auth") { // the daemon's login probe
+            std::printf("{\"loggedIn\": false}\n");
+            return 0;
+        }
         Sleep(120 * 1000);
         return 0;
     }
