@@ -3070,6 +3070,27 @@ esac
         check(wrapperSaw("wtok1c", "", "other") == "unset", "pvai run -- another command: no token, though marker and file exist");
         // A: an inherited token is never replaced.
         check(wrapperSaw("wtok2", inherited) == inherited, "pvai run: an inherited CLAUDE_CODE_OAUTH_TOKEN is left alone, the file does not override it");
+        // Prompt suggestions are off for Claude Code unless the owner exported a choice.
+        {
+            auto suggestionSaw = [&](const std::string &id, const std::string &inheritedValue, bool claude = true) {
+                const std::string out = home + "/" + id + ".env";
+                fs::remove(out);
+                const std::string program = claude ? "'" + home + "/alt/claude' '" + out + "'"
+                                                   : "sh -c 'echo \"${CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION-unset}\" > " + out + "; exec sleep 20'";
+                writeFile(home + "/alt/claude", "#!/bin/sh\necho \"${CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION-unset}\" > \"$1\"; exec sleep 20\n", true);
+                (void)std::system(("cd '" + project + "' && "
+                                   + (inheritedValue.empty() ? "" : "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION='" + inheritedValue + "' ") + g_pvai
+                                   + " run --detached --id " + id + " -- " + program + " >/dev/null 2>&1 &")
+                                      .c_str());
+                const auto seenLines = waitLines(out, 1);
+                (void)gone(id);
+                return seenLines.empty() ? std::string("(nothing)") : seenLines[0];
+            };
+            check(suggestionSaw("wsug1", "") == "false", "pvai run: claude gets CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false by default");
+            check(suggestionSaw("wsug2", "true") == "true", "pvai run: an inherited CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION is kept");
+            check(suggestionSaw("wsug3", "", false) == "unset", "pvai run -- another command: no suggestion variable");
+            writeFile(home + "/alt/claude", "#!/bin/sh\necho \"${CLAUDE_CODE_OAUTH_TOKEN-unset}\" > \"$1\"; exec sleep 20\n", true);
+        }
         // C: no marker, no token.
         fs::remove(markerFile);
         check(wrapperSaw("wtok3", "") == "unset", "pvai run without the marker: no token, though the file exists");

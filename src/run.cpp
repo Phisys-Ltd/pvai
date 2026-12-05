@@ -505,6 +505,12 @@ int runWrapper(const WrapperOptions &options)
         // and exec it only sets the environment and execs.
         std::vector<std::pair<std::string, std::string>> childEnv = {{kEnvId, id}, {kEnvSocket, daemonSocket()}};
         childEnv.insert(childEnv.end(), tokenEnv.begin(), tokenEnv.end());
+        // Claude Code's prompt suggestions (dimmed ghost text in the prompt box)
+        // break the typed check: a short prompt merges into the suggestion and
+        // the box never equals the prompt, and the ghost hides a late paste. So
+        // they are off in our sessions, unless the owner exported a choice.
+        if (isClaudeCommand(command[0]) && !std::getenv("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION"))
+            childEnv.emplace_back("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "false");
         std::vector<char *> childArgv;
         for (auto &arg : command)
             childArgv.push_back(arg.data());

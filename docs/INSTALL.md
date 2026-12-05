@@ -131,6 +131,10 @@ changes. A symlinked `settings.json` is written at its target. The first origina
 `~/.claude/settings.json.pvai-bak` (an existing backup is not overwritten). `pvai uninstall-hooks` takes the
 entries out again.
 
+pvai switches off Claude Code's prompt suggestions in its sessions (it sets
+`CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false` for the `claude` it starts); export
+`CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=true` to keep them.
+
 **The daemon after a reboot.** On its own the daemon starts when something
 needs it (`pvai run`, `pvai token`), so after a reboot the app finds no
 host until then. On Linux with systemd,

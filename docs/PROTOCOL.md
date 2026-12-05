@@ -1998,6 +1998,8 @@ requests below.
   when the basename of the command is `claude` or the command is the
   program `PVAI_CLAUDE` / the search finds; `pvai run -- COMMAND` with
   another command never gets the token.
+- Since next version: the wrapper also sets `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false`
+  for Claude Code unless its own environment already has that variable.
 - Precedence: a `CLAUDE_CODE_OAUTH_TOKEN` that is already in a process's
   environment (the daemon's or the wrapper's shell) is left alone and the
   file is never applied over it. Without it the file is a fallback as
