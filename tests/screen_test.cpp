@@ -284,6 +284,9 @@ int main()
         check(plain.size() == 3 && plain[1].label == "Yes, and don't ask again for foo (shift+tab)" && plain[1].description.empty()
                   && !plain[1].selected,
               "a permission dialog's rows stay whole");
+        const auto second = pvai::screenOptions("Select model\n  1. Default \xE2\x9C\x94\n\xE2\x9D\xAF 2. Sonnet\n  3. Haiku\n\nEnter to confirm");
+        check(second.size() == 3 && !second[0].cursor && second[0].selected && second[1].cursor && !second[1].selected && !second[2].cursor,
+              "numbered picker: cursor on row 2, check mark stays on row 1");
         check(pvai::surveyOptions(picker)[0].second == "Default (recommended)", "surveyOptions gives the name alone");
     }
     // Claude Code's offer under the prompt box (auto mode setup): the select
@@ -470,6 +473,11 @@ int main()
         feed(w, "\x1b[2J\x1b[H Adding a new directory:\r\n " + wdir + "\r\n This directory is part of the repository at C:\\. Trusting it trusts all.\r\n\r\n > 1. No, exit\r\n   2. Yes, add it");
         check(pvai::addDirAction(w, wdir) == pvai::AddDirAction::Gone, "repository variant, new style: not answered");
         check(pvai::addDirAction(w, "C:\\Other\\inbox") == pvai::AddDirAction::Gone, "another path: not answered");
+        {
+            const std::string t = "Adding a new directory:\nC:\\x\n\n\xE2\x9D\xAF No, start without it\n  Yes, add it\n\nEnter to confirm";
+            const auto o = pvai::screenOptions(t);
+            check(o.size() == 2 && o[0].cursor && !o[1].cursor && !o[0].selected && pvai::screenUnnumbered(t), "unnumbered add-dir: cursor on option 1");
+        }
         {
             const std::string t = "Adding a new directory:\nC:\\x\n\n> No, start without it\n  Yes, add it\n\nEnter to confirm";
             const auto o = pvai::screenOptions(t);

@@ -96,6 +96,7 @@ std::vector<std::pair<std::string, std::string>> surveyOptions(const std::string
 struct ScreenOption {
     std::string id, label, description;
     bool selected = false;
+    bool cursor = false; // the row behind the pointer; not the check mark
 };
 std::vector<ScreenOption> screenOptions(const std::string &text);
 

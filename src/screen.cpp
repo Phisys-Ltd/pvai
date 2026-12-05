@@ -853,6 +853,7 @@ std::vector<ScreenOption> screenOptions(const std::string &text)
             if (std::string id, rest; numberedRow(text.substr(from, end - from), &id, &rest)) {
                 ScreenOption option;
                 option.id = id;
+                option.cursor = pointerLen(trim(text.substr(from, end - from), " ")) > 0;
                 splitOption(rest, option.label, option.description, option.selected);
                 out.push_back(std::move(option));
             }
@@ -865,6 +866,7 @@ std::vector<ScreenOption> screenOptions(const std::string &text)
             for (std::size_t i = 0; i < rows.size(); ++i) {
                 ScreenOption option;
                 option.id = std::to_string(i + 1);
+                option.cursor = static_cast<int>(i) == cursor;
                 splitOption(rows[i], option.label, option.description, option.selected);
                 out.push_back(std::move(option));
             }
@@ -886,7 +888,7 @@ std::vector<ScreenOption> screenOptions(const std::string &text)
                 starts.push_back(i);
         for (std::size_t k = 0; k < starts.size(); ++k) {
             const std::size_t to = k + 1 < starts.size() ? starts[k + 1] : row.size();
-            out.push_back({row.substr(starts[k], 1), trim(row.substr(starts[k] + 3, to - starts[k] - 3), " "), "", false});
+            out.push_back({row.substr(starts[k], 1), trim(row.substr(starts[k] + 3, to - starts[k] - 3), " "), "", false, false});
         }
     }
     return out;

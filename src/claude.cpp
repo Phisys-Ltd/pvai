@@ -1250,8 +1250,12 @@ static json screenInfo(const std::string &text)
                 entry["description"] = option.description;
             if (option.selected)
                 entry["selected"] = true;
+            if (option.cursor)
+                entry["cursor"] = true;
             info["options"].push_back(std::move(entry));
         }
+        if (screenUnnumbered(text))
+            info["unnumbered"] = true;
     }
     return info;
 }
