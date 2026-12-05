@@ -1558,6 +1558,23 @@ esac
             check(!waitSession(a, "wundel", [](const json &s) { return s.value("state", "") == "idle" && s.value("dialog", json()).is_null(); }).empty(), "undelivered inBox: idle");
         }
 
+        // a Windows box marks its row with "> " instead of the pointer: inBox as well
+        {
+            const std::string rule = "\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80";
+            const std::string winBox = "Some earlier lines\n" + rule + "\n> /context\n" + rule + "\n";
+            a.send({{"type", "prompt"}, {"ref", 220}, {"session", "wundel"}, {"text", "/context"}});
+            for (int i = 0; i < 3; ++i) {
+                check(uw.next("type", {}, 20000).value("text", "") == "/context", "undelivered inBox windows: typed");
+                uw.send({{"type", "typed"}, {"ok", false}, {"reason", "draft"}, {"screen", winBox}});
+                uw.send({{"type", "screen"}, {"dialog", nullptr}, {"prompt", true}});
+            }
+            card = waitSession(a, "wundel", [](const json &s) { return s.value("dialog", json()) == "undelivered"; }, 20000);
+            check(!card.empty() && sub(card, "dialogInfo").value("inBox", false), "undelivered inBox windows: a \"> \" box gives inBox true: " + card.dump());
+            a.send({{"type", "answer"}, {"ref", 221}, {"session", "wundel"}, {"choice", "deny"}});
+            check(!uw.next("clear", {}, 3000).empty(), "undelivered inBox windows: deny clears the box");
+            check(!waitSession(a, "wundel", [](const json &s) { return s.value("state", "") == "idle" && s.value("dialog", json()).is_null(); }).empty(), "undelivered inBox windows: idle");
+        }
+
         // a real dialog on the screen keeps today's screen dialog
         a.send({{"type", "prompt"}, {"ref", 205}, {"session", "wundel"}, {"text", "dritter"}});
         const std::string question = "Something new\n\xE2\x9D\xAF 1. Yes";

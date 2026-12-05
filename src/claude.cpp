@@ -1233,7 +1233,7 @@ static std::string promptInBox(const std::string &screen, const std::string &tex
             below = static_cast<std::size_t>(i);
             continue;
         }
-        if (lines[i - 1].compare(0, rule.size(), rule) == 0 && lines[i].compare(0, 3, "\xE2\x9D\xAF") == 0) {
+        if (lines[i - 1].compare(0, rule.size(), rule) == 0 && pointerLen(lines[i]) > 0) {
             std::string box;
             for (std::size_t k = i; k < below; ++k)
                 box += lines[k] + "\n";
