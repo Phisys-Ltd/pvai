@@ -869,7 +869,11 @@ int runWrapper(const WrapperOptions &options)
         }
         // Return as a separate keystroke, once the prompt box
         // shows the paste.
-        typing = Typing{box, Clock::now() + std::chrono::milliseconds(2000), text, promptLinesShown(screen, text), false, noReturn};
+        // Claude Code draws a paste late and unevenly: 0.2 to 1.8 s measured (2.1.337,
+        // ConPTY, steps of about 0.2 s), with or without a suggestion in the box. Until
+        // then the box still shows what it held (on Windows the dimmed suggestion, on
+        // Linux an empty prompt), which looked like a paste that was lost.
+        typing = Typing{box, Clock::now() + std::chrono::milliseconds(5000), text, promptLinesShown(screen, text), false, noReturn};
     };
     for (;;) {
         std::vector<pollfd> fds;

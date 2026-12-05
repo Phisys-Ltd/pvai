@@ -1732,7 +1732,7 @@ esac
     // 0.5.60: a paste the check did not see in time stays in the box; the
     // wrapper empties it before the retry, else the prompt goes in twice.
     // A fake Claude Code draws the box, shows the first paste only after
-    // 3 s and writes what Return submits.
+    // 6 s (past the 5 s paste deadline) and writes what Return submits.
     {
         const std::string tui = bin + "/fake-tui.py";
         const std::string submitted = home + "/tui.submitted";
@@ -1758,7 +1758,7 @@ esac
                   "            box += buf[6:end].decode()\n"
                   "            buf = buf[end + 6:]\n"
                   "            pastes += 1\n"
-                  "            if pastes == 1: time.sleep(3)\n"
+                  "            if pastes == 1: time.sleep(6)\n"
                   "        elif buf[:1] == b'\\x1b':\n"
                   "            if len(buf) < 6: break\n"
                   "            buf = buf[6:]\n"
