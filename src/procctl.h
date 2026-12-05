@@ -7,8 +7,9 @@
 // stands for, and whether a pid still is that process. A pid alone is never
 // enough (it can be reused): the start time recorded when the session
 // registered must match, and the program must be the expected one.
-// Linux (/proc) and macOS (libproc) are implemented; elsewhere nothing is
-// killable (`supported()` is false, so no session reports a pid).
+// Linux (/proc) and macOS (libproc) are implemented in procctl.cpp, Windows
+// (pid_t is the process id there, as in sys.h) in procctl_win.cpp; elsewhere
+// nothing is killable (`supported()` is false, so no session reports a pid).
 #pragma once
 
 #include <sys/types.h>
@@ -61,7 +62,9 @@ bool isAgent(pid_t pid, Kind kind, const std::string &program);
 std::optional<Ref> make(pid_t pid, Kind kind, const std::string &program);
 // Whether `ref` still is the process it was made for. `why` says what failed.
 Check verify(const Ref &ref, std::string &why);
-// The signals, to one pid (never a group). Call verify() first.
+// The signals, to one pid (never a group). Call verify() first. On Windows
+// both end the process, and only a pid that verify() or agentChildren() just
+// checked: it is checked again on the handle that ends it (procctl_win.cpp).
 void terminate(pid_t pid); // SIGTERM
 void kill(pid_t pid);      // SIGKILL
 // The direct children of the (verified) process that run its agent.

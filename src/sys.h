@@ -295,6 +295,9 @@ int rename(const char *from, const char *to);
 // ends that job (the child and everything it started).
 // Registers a started child (spawnChild does it).
 void adoptChild(pid_t pid, HANDLE process, HANDLE job);
+// The Job Object of a registered child started with ChildOptions::ownGroup;
+// null for any other pid. The table keeps owning it (never close it).
+HANDLE childJob(pid_t pid);
 // waitpid(pid, &status, 0 or WNOHANG) for a registered child: pid when it
 // ended (status = its exit code), 0 when it still runs (WNOHANG), -1 with
 // errno ECHILD when it is unknown. pid -1 is not supported.

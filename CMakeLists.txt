@@ -69,6 +69,8 @@ if(WIN32)
     target_compile_definitions(pvai_core PUBLIC _WIN32_WINNT=0x0A00 WINVER=0x0A00 UNICODE _UNICODE
                                                 WIN32_LEAN_AND_MEAN NOMINMAX)
     target_link_libraries(pvai_core PUBLIC ws2_32 iphlpapi bcrypt advapi32 userenv shell32 ole32)
+    # `stop` with `force` on Windows (procctl.cpp is the POSIX one).
+    target_sources(pvai_core PRIVATE src/procctl_win.cpp)
 endif()
 
 add_executable(pvai src/main.cpp)
@@ -127,6 +129,12 @@ if(BUILD_TESTING)
     pvai_test(pvai-service-test tests/service_test.cpp service-plist)
     pvai_test(pvai-common-test tests/common_test.cpp common $<TARGET_FILE:pvai>)
     pvai_test(pvai-transcript-test tests/transcript_test.cpp transcript)
+    if(WIN32)
+        # procctl_win.cpp and `stop` with `force` against a daemon of its own
+        # (the force-stop cases of session-test need fork and /bin/sh).
+        list(APPEND PVAI_WINDOWS_TESTS pvai-procctl-test)
+        pvai_test(pvai-procctl-test tests/procctl_win_test.cpp procctl-win $<TARGET_FILE:pvai>)
+    endif()
 endif()
 
 # libFuzzer on what a client may send before login (clang only):

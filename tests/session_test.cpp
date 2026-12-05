@@ -41,6 +41,7 @@ std::string readFile(const std::string &path)
 }
 
 
+#ifndef _WIN32 // fork and exec; Windows has tests/procctl_win_test.cpp
 // ---- Processes the force-stop tests spawn themselves: nothing else is ever signalled.
 
 // Starts `exe args...`, with SIGTERM ignored when asked (an ignored signal survives exec).
@@ -90,6 +91,7 @@ void copyProgram(const std::string &from, const std::string &to)
         std::fprintf(stderr, "codesign of %s failed\n", to.c_str());
 #endif
 }
+#endif
 
 json app()
 {
@@ -1282,6 +1284,7 @@ esac
     a.send({{"type", "stop"}, {"ref", 13}, {"session", "wterm"}});
     check(a.next("rejected").value("reason", "") == "not-detached", "a terminal session is the owner's to end");
 
+#ifndef _WIN32 // fork, /bin/sleep and /bin/sh; Windows: tests/procctl_win_test.cpp
     // ---- `stop` with `force`: only processes this test spawned, found by the daemon's own record.
     {
         const std::string tools = home + "/force-tools";
@@ -1404,6 +1407,7 @@ esac
         for (const pid_t pid : spawned)
             processGone(pid, 1000);
     }
+#endif
     {
         LineClient status;
         status.send({{"type", "status"}, {"id", "wterm"}, {"status", {{"version", "1.0.0"}, {"model", {{"display_name", "Opus"}}}}}});

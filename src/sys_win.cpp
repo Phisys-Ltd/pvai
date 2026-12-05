@@ -709,6 +709,13 @@ void adoptChild(pid_t pid, HANDLE process, HANDLE job)
     g_children[pid] = Child{process, job};
 }
 
+HANDLE childJob(pid_t pid)
+{
+    std::lock_guard lock(g_childMutex);
+    const auto it = g_children.find(pid);
+    return it == g_children.end() || it->second.thread ? nullptr : it->second.job;
+}
+
 pid_t waitpid(pid_t pid, int *status, int options)
 {
     Child child;

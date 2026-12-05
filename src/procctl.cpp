@@ -1,5 +1,8 @@
 #include "procctl.h"
 
+// POSIX only; Windows: procctl_win.cpp.
+#ifndef _WIN32
+
 #include <signal.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -291,3 +294,5 @@ std::vector<pid_t> agentChildren(const Ref &ref)
 }
 
 } // namespace pvai::proc
+
+#endif // _WIN32
