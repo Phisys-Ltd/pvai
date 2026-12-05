@@ -470,6 +470,16 @@ int main()
         feed(w, "\x1b[2J\x1b[H Adding a new directory:\r\n " + wdir + "\r\n This directory is part of the repository at C:\\. Trusting it trusts all.\r\n\r\n > 1. No, exit\r\n   2. Yes, add it");
         check(pvai::addDirAction(w, wdir) == pvai::AddDirAction::Gone, "repository variant, new style: not answered");
         check(pvai::addDirAction(w, "C:\\Other\\inbox") == pvai::AddDirAction::Gone, "another path: not answered");
+        {
+            const std::string t = "Adding a new directory:\nC:\\x\n\n> No, start without it\n  Yes, add it\n\nEnter to confirm";
+            const auto o = pvai::screenOptions(t);
+            check(o.size() == 2 && o[0].id == "1" && o[0].label == "No, start without it" && o[1].id == "2" && o[1].label == "Yes, add it",
+                  "unnumbered options: ids are positions");
+            check(pvai::screenUnnumbered(t) && !pvai::screenUnnumbered("A\n\xE2\x9D\xAF 1. Yes\n  2. No"), "unnumbered recognised, numbered not");
+            const auto yes = pvai::screenMoveTo(t, "2"), no = pvai::screenMoveTo(t, "1");
+            check(yes && *yes == std::vector<std::string>({"down", "enter"}) && no && *no == std::vector<std::string>({"enter"}), "unnumbered: move to the position, Return");
+            check(!pvai::screenMoveTo(t, "3") && pvai::screenOptions("Do you?\n> No, start\n").empty(), "one row, or a position out of range: nothing");
+        }
         // Claude Code 2.1.337: options not numbered, "No" first and preselected.
         const std::string un = "\x1b[2J\x1b[H Adding a new directory:\r\n\r\n " + wdir
             + "\r\n\r\n This session hasn't worked here before. Is this a directory you created or one you trust?\r\n Your answer holds for this session.\r\n\r\n Security guide\r\n\r\n";

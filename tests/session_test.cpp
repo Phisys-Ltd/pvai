@@ -2335,6 +2335,29 @@ esac
         check(ended.value("kind", "") == "ended", "No, exit: the session ends with an attention: " + ended.dump());
     }
 
+    // Unnumbered start dialog (Claude Code 2.1.333+): options by position, and
+    // choosing one moves the pointer there and presses Return (digits do nothing).
+    {
+        const std::string text = "Adding a new directory:\n/root/.cache/pvai/inbox\n\nThis directory is part of the repository at /root. Trusting it trusts that whole repository.\n\n"
+                                 "\xE2\x9D\xAF No, start without it\n  Yes, add it\n\nEnter to confirm \xC2\xB7 Esc to exit";
+        LineClient w;
+        w.send({{"type", "register"}, {"version", kVersion}, {"id", "wadd1u"}, {"cwd", project}, {"label", "add"}, {"restart", true}, {"verify", true}, {"paced", true}});
+        w.send({{"type", "dialog"}, {"kind", "trust"}});
+        check(!waitSession(a, "wadd1u", [](const json &s) { return s.value("dialog", json()) == "trust"; }).empty(), "wadd1u: trust shown");
+        a.send({{"type", "answer"}, {"ref", 95}, {"session", "wadd1u"}, {"choice", "allow"}});
+        w.next("keys");
+        waitSession(a, "wadd1u", [](const json &s) { return s.value("state", "") == "starting"; });
+        w.send({{"type", "screen"}, {"dialog", text}, {"prompt", false}});
+        const json shown = waitSession(a, "wadd1u", [](const json &s) { return s.value("dialog", json()) == "screen"; });
+        const json opts = sub(shown, "dialogInfo").value("options", json());
+        check(opts == json::array({{{"id", "1"}, {"label", "No, start without it"}}, {{"id", "2"}, {"label", "Yes, add it"}}}),
+              "wadd1u: the unnumbered options reach the app: " + opts.dump());
+        a.send({{"type", "answer"}, {"ref", 96}, {"session", "wadd1u"}, {"choice", "key:2"}});
+        check(w.next("paced")["keys"] == json::array({"\x1b[B", "\r"}), "wadd1u: Yes: Down, Return");
+        a.send({{"type", "answer"}, {"ref", 97}, {"session", "wadd1u"}, {"choice", "key:1"}});
+        check(w.next("paced")["keys"] == json::array({"\r"}), "wadd1u: No: Return");
+    }
+
     // clear (0.5.30): empties the prompt box, a draft or a command left in
     // shell mode, and the queue goes on.
     {

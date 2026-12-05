@@ -105,6 +105,11 @@ std::vector<ScreenOption> screenOptions(const std::string &text);
 // in the text.
 std::optional<std::vector<std::string>> screenMoveTo(const std::string &text, const std::string &id);
 
+// Whether the text lists unnumbered options (Yes/No rows with the pointer on
+// one, "No, start without it" / "Yes, add it"): their ids are positions, 1
+// up, and no digit selects them: only screenMoveTo does.
+bool screenUnnumbered(const std::string &text);
+
 // Claude Code's prompt box: the lines between the last two rules on the
 // screen, the first starting with "❯", or with "!" in shell mode (`shell`
 // set then: what is typed there runs as a command, no prompt may go in);

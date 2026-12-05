@@ -465,7 +465,11 @@ std::string ClaudeSession::answer(const std::string &choice)
         const bool number = key.size() == 2 && std::isdigit(static_cast<unsigned char>(key[0])) && std::isdigit(static_cast<unsigned char>(key[1]));
         if (it == keys.end() && !number && !(key.size() == 1 && ((key[0] >= '0' && key[0] <= '9') || (key[0] >= 'a' && key[0] <= 'z'))))
             return "bad-choice";
-        if (number) {
+        // Unnumbered options (Claude Code 2.1.333+): digits do nothing there, the
+        // cursor is moved to the position and Return pressed.
+        const bool unnumbered = !number && key.size() == 1 && std::isdigit(static_cast<unsigned char>(key[0])) && dialog_ == "screen"
+                                && canPace_ && screenUnnumbered(str(dialogInfo_, "text"));
+        if (number || unnumbered) {
             // An option 10 and up: a digit would select option 1 at once, so
             // the cursor is moved there with the arrow keys and Return pressed.
             const auto moves = dialog_ == "screen" && canPace_ ? screenMoveTo(str(dialogInfo_, "text"), key) : std::nullopt;

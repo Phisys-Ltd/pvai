@@ -776,87 +776,6 @@ std::string askBelow(const Screen &screen, int top)
 
 } // namespace
 
-std::vector<ScreenOption> screenOptions(const std::string &text)
-{
-    std::vector<ScreenOption> out;
-    bool survey = false;
-    for (const char *q : kSurveyQuestions)
-        survey = survey || text.find(q) != std::string::npos;
-    if (!survey) {
-        std::size_t from = 0;
-        while (from < text.size()) {
-            std::size_t end = text.find('\n', from);
-            if (end == std::string::npos)
-                end = text.size();
-            if (std::string id, rest; numberedRow(text.substr(from, end - from), &id, &rest)) {
-                ScreenOption option;
-                option.id = id;
-                splitOption(rest, option.label, option.description, option.selected);
-                out.push_back(std::move(option));
-            }
-            from = end + 1;
-        }
-        if (out.size() < 2)
-            out.clear();
-        return out;
-    }
-    std::size_t line = 0;
-    while (line < text.size()) {
-        std::size_t end = text.find('\n', line);
-        if (end == std::string::npos)
-            end = text.size();
-        const std::string row = trim(text.substr(line, end - line), " ");
-        line = end + 1;
-        if (!optionsRow(row))
-            continue;
-        std::vector<std::size_t> starts;
-        for (std::size_t i = 0; i < row.size(); ++i)
-            if (optionAt(row, i))
-                starts.push_back(i);
-        for (std::size_t k = 0; k < starts.size(); ++k) {
-            const std::size_t to = k + 1 < starts.size() ? starts[k + 1] : row.size();
-            out.push_back({row.substr(starts[k], 1), trim(row.substr(starts[k] + 3, to - starts[k] - 3), " "), "", false});
-        }
-    }
-    return out;
-}
-
-std::optional<std::vector<std::string>> screenMoveTo(const std::string &text, const std::string &id)
-{
-    std::vector<std::string> ids;
-    int cursor = -1, target = -1;
-    std::size_t from = 0;
-    while (from < text.size()) {
-        std::size_t end = text.find('\n', from);
-        if (end == std::string::npos)
-            end = text.size();
-        const std::string row = text.substr(from, end - from);
-        from = end + 1;
-        std::string rowId;
-        if (!numberedRow(row, &rowId))
-            continue;
-        const std::string t = trim(row, " ");
-        if (pointerLen(t) > 0)
-            cursor = static_cast<int>(ids.size());
-        if (rowId == id)
-            target = static_cast<int>(ids.size());
-        ids.push_back(rowId);
-    }
-    if (cursor < 0 || target < 0)
-        return std::nullopt;
-    std::vector<std::string> keys(static_cast<std::size_t>(std::abs(target - cursor)), target > cursor ? "down" : "up");
-    keys.push_back("enter");
-    return keys;
-}
-
-std::vector<std::pair<std::string, std::string>> surveyOptions(const std::string &text)
-{
-    std::vector<std::pair<std::string, std::string>> out;
-    for (const auto &option : screenOptions(text))
-        out.push_back({option.id, option.label});
-    return out;
-}
-
 namespace {
 
 // The text of an option row of the add-dir dialog, numbered ("1. Yes, add it",
@@ -881,7 +800,147 @@ bool dialogOption(const std::string &row, std::string &label)
     return false;
 }
 
+// The option rows of an unnumbered dialog (Claude Code 2.1.333 and later): the
+// last run of consecutive Yes/No rows with at least two; `labels` are their
+// texts, `cursor` the index of the one behind the pointer (-1: none).
+std::vector<std::string> unnumberedRows(const std::string &text, int &cursor)
+{
+    std::vector<std::string> best, run;
+    int bestCursor = -1, runCursor = -1;
+    auto close = [&] {
+        if (run.size() >= 2) {
+            best = run;
+            bestCursor = runCursor;
+        }
+        run.clear();
+        runCursor = -1;
+    };
+    std::size_t from = 0;
+    while (from <= text.size()) {
+        std::size_t end = text.find('\n', from);
+        if (end == std::string::npos)
+            end = text.size();
+        const std::string row = text.substr(from, end - from);
+        from = end + 1;
+        if (std::string label; dialogOption(row, label) && !numberedRow(row)) {
+            if (pointerLen(trim(row, " ")) > 0)
+                runCursor = static_cast<int>(run.size());
+            run.push_back(label);
+        } else
+            close();
+        if (end == text.size())
+            break;
+    }
+    close();
+    cursor = bestCursor;
+    return best;
+}
+
 } // namespace
+
+std::vector<ScreenOption> screenOptions(const std::string &text)
+{
+    std::vector<ScreenOption> out;
+    bool survey = false;
+    for (const char *q : kSurveyQuestions)
+        survey = survey || text.find(q) != std::string::npos;
+    if (!survey) {
+        std::size_t from = 0;
+        while (from < text.size()) {
+            std::size_t end = text.find('\n', from);
+            if (end == std::string::npos)
+                end = text.size();
+            if (std::string id, rest; numberedRow(text.substr(from, end - from), &id, &rest)) {
+                ScreenOption option;
+                option.id = id;
+                splitOption(rest, option.label, option.description, option.selected);
+                out.push_back(std::move(option));
+            }
+            from = end + 1;
+        }
+        if (out.size() < 2) {
+            out.clear();
+            int cursor = -1;
+            const auto rows = unnumberedRows(text, cursor);
+            for (std::size_t i = 0; i < rows.size(); ++i) {
+                ScreenOption option;
+                option.id = std::to_string(i + 1);
+                splitOption(rows[i], option.label, option.description, option.selected);
+                out.push_back(std::move(option));
+            }
+        }
+        return out;
+    }
+    std::size_t line = 0;
+    while (line < text.size()) {
+        std::size_t end = text.find('\n', line);
+        if (end == std::string::npos)
+            end = text.size();
+        const std::string row = trim(text.substr(line, end - line), " ");
+        line = end + 1;
+        if (!optionsRow(row))
+            continue;
+        std::vector<std::size_t> starts;
+        for (std::size_t i = 0; i < row.size(); ++i)
+            if (optionAt(row, i))
+                starts.push_back(i);
+        for (std::size_t k = 0; k < starts.size(); ++k) {
+            const std::size_t to = k + 1 < starts.size() ? starts[k + 1] : row.size();
+            out.push_back({row.substr(starts[k], 1), trim(row.substr(starts[k] + 3, to - starts[k] - 3), " "), "", false});
+        }
+    }
+    return out;
+}
+
+bool screenUnnumbered(const std::string &text)
+{
+    int cursor = -1;
+    return !unnumberedRows(text, cursor).empty();
+}
+
+std::optional<std::vector<std::string>> screenMoveTo(const std::string &text, const std::string &id)
+{
+    std::vector<std::string> ids;
+    int cursor = -1, target = -1;
+    std::size_t from = 0;
+    while (from < text.size()) {
+        std::size_t end = text.find('\n', from);
+        if (end == std::string::npos)
+            end = text.size();
+        const std::string row = text.substr(from, end - from);
+        from = end + 1;
+        std::string rowId;
+        if (!numberedRow(row, &rowId))
+            continue;
+        const std::string t = trim(row, " ");
+        if (pointerLen(t) > 0)
+            cursor = static_cast<int>(ids.size());
+        if (rowId == id)
+            target = static_cast<int>(ids.size());
+        ids.push_back(rowId);
+    }
+    if (ids.empty()) {
+        // Unnumbered options: the ids are their positions, 1 up.
+        const auto rows = unnumberedRows(text, cursor);
+        if (cursor >= 0 && std::isdigit(static_cast<unsigned char>(id[0])) && id.size() <= 2)
+            target = std::atoi(id.c_str()) - 1;
+        if (target >= static_cast<int>(rows.size()))
+            target = -1;
+    }
+    if (cursor < 0 || target < 0)
+        return std::nullopt;
+    std::vector<std::string> keys(static_cast<std::size_t>(std::abs(target - cursor)), target > cursor ? "down" : "up");
+    keys.push_back("enter");
+    return keys;
+}
+
+std::vector<std::pair<std::string, std::string>> surveyOptions(const std::string &text)
+{
+    std::vector<std::pair<std::string, std::string>> out;
+    for (const auto &option : screenOptions(text))
+        out.push_back({option.id, option.label});
+    return out;
+}
 
 AddDirAction addDirAction(const Screen &screen, const std::string &dir)
 {
