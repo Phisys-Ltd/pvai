@@ -174,6 +174,7 @@ esac
 )SH",
               true);
     ::setenv("PVAI_CLAUDE", claude.c_str(), 1);
+    ::setenv("PVAI_INBOX_TRUST", "1", 1); // whichever daemon answers is the one under test
     ::setenv("PVAI_CODEX", "", 1);
     ::unsetenv(kEnvId);
     const std::string project = realHome + "/proj";
@@ -193,6 +194,12 @@ esac
         app.send({{"type", "start"}, {"ref", 2}, {"assistant", "claude"}, {"cwd", project}});
         check(waitFor([&] { return lines(started) >= 2; }, 15000), what + ": the second session starts");
         check(readFile(started).find("--add-dir " + inboxRoot()) != std::string::npos, what + ": sessions still get --add-dir");
+        // The sessions' wrappers end before the daemon does: a wrapper that
+        // outlives its daemon starts a new one (with this process's environment), which
+        // would then answer the next scenario in place of its own daemon.
+        (void)std::system(("pkill -f -- '" + bin + "/claude' >/dev/null 2>&1").c_str());
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        daemon.stop();
     };
     auto reset = [&] {
         fs::remove(runs);
