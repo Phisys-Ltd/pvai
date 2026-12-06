@@ -880,7 +880,7 @@ int runWrapper(const WrapperOptions &options)
     // mismatch shows there).
     auto typed = [&](bool ok, const char *how = "", const char *reason = "", const std::string *box = nullptr, const std::string *expected = nullptr, bool withScreen = false) {
         if (trace.on())
-            trace.mark(std::string("typed ok=") + (ok ? "true" : "false") + " how=" + how + " reason=" + reason + (ok ? " (shown)" : (std::string(reason) == "paste-not-shown" ? " (not shown)" : "")) + (box ? " box=" + std::to_string(box->size()) + " bytes" : ""));
+            trace.mark(std::string("typed ok=") + (ok ? "true" : "false") + " how=" + how + (ok ? std::string() : std::string(" reason=") + reason) + (ok ? " (shown)" : (std::string(reason) == "paste-not-shown" ? " (not shown)" : "")) + (box ? " box=" + std::to_string(box->size()) + " bytes" : ""));
         if (daemon) {
             json message = {{"type", "typed"}, {"ok", ok}, {"how", how}, {"screen", ok && !withScreen ? json() : json(screenSnapshot(screen))}};
             if (!ok && *reason)
