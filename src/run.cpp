@@ -591,6 +591,8 @@ int runWrapper(const WrapperOptions &options)
     const std::string cwd = currentDir();
     const bool detached = options.detached;
     PtyTrace trace(id);
+    // Read once: Claude Code and its Bash tool children have no use for it.
+    ::unsetenv("PVAI_TRACE_PTY");
 
     const bool tty = !detached && ::isatty(STDIN_FILENO);
     winsize size{};

@@ -430,9 +430,12 @@ Then the program:
   The trace is written by each session's wrapper, so clearing the variable
   and restarting the daemon is not enough: every session started with the
   trace keeps writing to the file and keeps it open until that session is
-  restarted (on Windows the file cannot be deleted before then). To clean
-  up: clear the variable, restart the daemon, restart those sessions, then
-  delete the file.
+  stopped (on Windows the file cannot be deleted before then). To clean
+  up: clear the variable, restart the daemon, stop each traced session (the
+  wrapper exits; a restart from the app only restarts Claude Code inside the
+  same wrapper, which keeps tracing) and start it anew, then delete the
+  file. The wrapper removes the variable from the environment it passes to
+  Claude Code.
 - **Restart the daemon**: `pvai daemon restart` (refused while prompts are
   queued; `--force` drops them). A daemon that no longer answers:
   `pkill -f '^pvai daemon'; pvai token >/dev/null`.
