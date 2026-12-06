@@ -833,6 +833,11 @@ int runWrapper(const WrapperOptions &options)
     // A paste the check did not see go in may still stand in the box: it is
     // emptied before anything is typed again, else the retry adds to it.
     bool leftover = false;
+    // Windows (ConPTY): a paste into an idle Claude Code can stay unread until the
+    // next input byte. When the master stays silent for 800 ms after the paste, one
+    // Ctrl+E (end of line: a no-op in a box that holds only the paste) wakes it.
+    std::optional<Clock::time_point> wakeAt;
+    Clock::time_point pastedAt{};
     // Empties the prompt box wherever the cursor is, also a long or
     // multi-line one, and leaves shell mode: Ctrl+K and Ctrl+U each take
     // one line, Backspace into an empty box ends shell mode. Esc does neither.
@@ -1066,6 +1071,10 @@ int runWrapper(const WrapperOptions &options)
         // then the box still shows what it held (on Windows the dimmed suggestion, on
         // Linux an empty prompt), which looked like a paste that was lost.
         typing = Typing{box, Clock::now() + std::chrono::milliseconds(5000), text, promptLinesShown(screen, text), false, noReturn};
+#ifdef _WIN32
+        pastedAt = Clock::now();
+        wakeAt = pastedAt + std::chrono::milliseconds(800);
+#endif
     };
     for (;;) {
         std::vector<pollfd> fds;
@@ -1094,6 +1103,8 @@ int runWrapper(const WrapperOptions &options)
             soonest(std::max<long long>(250, msUntil(startedAt + std::chrono::seconds(5)))); // start watchdog
         if (typing)
             soonest(std::min(msUntil(typing->until), 50LL));
+        if (wakeAt)
+            soonest(msUntil(*wakeAt));
         if (held)
             soonest(50);
         if (submitCheck)
@@ -1452,6 +1463,16 @@ int runWrapper(const WrapperOptions &options)
             // after the owner's key); ends with the first box.
             if (!promptEver && daemon && !screenShown.empty() && !screenCheckAt)
                 screenCheckAt = Clock::now() + std::chrono::seconds(2);
+        }
+        if (wakeAt && Clock::now() >= *wakeAt) {
+            // Once per paste; never over an open dialog, and not when the child
+            // has drawn anything since the paste (it reads its input).
+            const bool silent = lastOutputAt < pastedAt;
+            wakeAt.reset();
+            if (typing && silent && !dialogStands()) {
+                trace.mark("wake key sent");
+                toMaster += "\x05";
+            }
         }
         if (pacedAt && pacedClear && dialogStands()) {
             // The clearBox keys would answer the dialog that opened since.
