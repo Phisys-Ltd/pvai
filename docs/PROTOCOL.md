@@ -407,7 +407,7 @@ daemon knows every live one on its host.
   `typed` then also carries `box` and `expected`, what the box held and what
   was pasted, each cut to 200 bytes, which the daemon logs cut to 80 bytes
   with bytes outside printable ASCII as `\xNN`, for an encoding, emoji-width
-  or timing mismatch such as a spoken prompt's `🎙 ` mark on Windows); the
+  or timing mismatch such as a spoken prompt's `🎙 ` mark on Windows). On Windows `typed` also carries `wakes`, the number of Ctrl+E wake keys (1 to 3) the wrapper sent for this paste while the box did not show it yet; absent when none was sent, and the daemon logs it as ` after N wake keys`; the
   others are evaluated in that order, one code). The daemon logs it
   (`typed check failed (no-box)`, `typed check failed 3 times (no-box), waits
   for the owner`); an older wrapper sends none and the log stays without it.

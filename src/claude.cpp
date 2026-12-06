@@ -1447,7 +1447,7 @@ static std::string escapeBytes(const std::string &text, std::size_t limit)
 static std::string boxAndFooter(const std::string &screen);
 
 // The wrapper's answer to a prompt typed with `verify`.
-void ClaudeSession::onTyped(bool ok, const std::string &screen, const std::string &how, const std::string &reason, const std::string &box, const std::string &expected)
+void ClaudeSession::onTyped(bool ok, const std::string &screen, const std::string &how, const std::string &reason, const std::string &box, const std::string &expected, int wakes)
 {
     if (!inFlight_ || !typedDeadline_)
         return;
@@ -1468,7 +1468,7 @@ void ClaudeSession::onTyped(bool ok, const std::string &screen, const std::strin
     }
     const bool unchecked = uncheckedInFlight_;
     uncheckedInFlight_ = false;
-    const std::string why = reason.empty() ? "" : " (" + reason + ")"; // old wrappers send none
+    const std::string why = (reason.empty() ? "" : " (" + reason + ")") + (wakes > 0 ? " after " + std::to_string(wakes) + " wake keys" : ""); // old wrappers send no reason
     // What the box held against what was pasted, escaped: an encoding,
     // emoji-width or timing mismatch shows here (spoken prompts start with a
     // microphone mark).
@@ -1489,7 +1489,7 @@ void ClaudeSession::onTyped(bool ok, const std::string &screen, const std::strin
         return;
     }
     if (ok && !how.empty())
-        host_.log(id_ + ": typed (" + how + ")");
+        host_.log(id_ + ": typed (" + how + ")" + (wakes > 0 ? " after " + std::to_string(wakes) + " wake keys" : ""));
     if (!ok) {
         // Retried by itself a few times (a screen read between two frames);
         // then it waits for the owner. Unbounded, a box that never shows the

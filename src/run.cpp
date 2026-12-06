@@ -836,10 +836,12 @@ int runWrapper(const WrapperOptions &options)
     // emptied before anything is typed again, else the retry adds to it.
     bool leftover = false;
     // Windows (ConPTY): a paste into an idle Claude Code can stay unread until the
-    // next input byte. When the master stays silent for 800 ms after the paste, one
-    // Ctrl+E (end of line: a no-op in a box that holds only the paste) wakes it.
+    // next input byte. While the typing check still runs and the box does not show
+    // the paste, one Ctrl+E (end of line: a no-op in a box that holds only the paste)
+    // wakes it: up to 3 times, 800, 1800 and 3000 ms after the paste.
     std::optional<Clock::time_point> wakeAt;
     Clock::time_point pastedAt{};
+    int wakeCount = 0; // wake keys sent for the current paste
     // Empties the prompt box wherever the cursor is, also a long or
     // multi-line one, and leaves shell mode: Ctrl+K and Ctrl+U each take
     // one line, Backspace into an empty box ends shell mode. Esc does neither.
@@ -883,6 +885,8 @@ int runWrapper(const WrapperOptions &options)
             json message = {{"type", "typed"}, {"ok", ok}, {"how", how}, {"screen", ok && !withScreen ? json() : json(screenSnapshot(screen))}};
             if (!ok && *reason)
                 message["reason"] = reason;
+            if (wakeCount > 0)
+                message["wakes"] = wakeCount;
             // Bytes cut at 200, on a character boundary; the log shortens further.
             auto shortText = [](std::string text) {
                 if (text.size() > 200)
@@ -895,6 +899,8 @@ int runWrapper(const WrapperOptions &options)
                 message["expected"] = shortText(*expected);
             daemon->send(message);
         }
+        wakeCount = 0;
+        wakeAt.reset();
         // The daemon retries once it hears the prompt is free: it needs the
         // screen as it is now, also when it did not change.
         if (daemon && !ok)
@@ -1075,6 +1081,7 @@ int runWrapper(const WrapperOptions &options)
         typing = Typing{box, Clock::now() + std::chrono::milliseconds(5000), text, promptLinesShown(screen, text), false, noReturn};
 #ifdef _WIN32
         pastedAt = Clock::now();
+        wakeCount = 0;
         wakeAt = pastedAt + std::chrono::milliseconds(800);
 #endif
     };
@@ -1466,14 +1473,22 @@ int runWrapper(const WrapperOptions &options)
             if (!promptEver && daemon && !screenShown.empty() && !screenCheckAt)
                 screenCheckAt = Clock::now() + std::chrono::seconds(2);
         }
-        if (wakeAt && Clock::now() >= *wakeAt) {
-            // Once per paste; never over an open dialog, and not when the child
-            // has drawn anything since the paste (it reads its input).
-            const bool silent = lastOutputAt < pastedAt;
+        if (wakeAt && !typing)
             wakeAt.reset();
-            if (typing && silent && !dialogStands()) {
+        if (wakeAt && Clock::now() >= *wakeAt) {
+            // Up to 3 per paste, while the check still runs and the box does not show
+            // the paste yet; never over an open dialog. Output of the child does not
+            // count: it may draw (mode re-set, title) without reading its input.
+            static const int offsetsMs[] = {800, 1800, 3000};
+            wakeAt.reset();
+            std::string box;
+            const bool shownNow = promptBox(screen, box) && (typing->already || box != typing->before);
+            if (!shownNow && !dialogStands()) {
                 trace.mark("wake key sent");
                 toMaster += "\x05";
+                ++wakeCount;
+                if (wakeCount < 3)
+                    wakeAt = pastedAt + std::chrono::milliseconds(offsetsMs[wakeCount]);
             }
         }
         if (pacedAt && pacedClear && dialogStands()) {
