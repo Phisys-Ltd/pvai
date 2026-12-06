@@ -57,6 +57,9 @@ bool waitFor(const std::function<bool()> &done, int ms)
 // stay until the test says stop (bin/claude.stop) or 30 s have passed.
 int fakeClaude(int argc, char **argv)
 {
+    // The pseudo console starts in the OEM code page: without this the UTF-8
+    // pointer arrow arrives as other characters and the question is not seen.
+    SetConsoleOutputCP(CP_UTF8);
     char self[MAX_PATH];
     GetModuleFileNameA(nullptr, self, MAX_PATH);
     const std::string d = fs::path(self).parent_path().generic_string();
