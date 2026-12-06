@@ -1,3 +1,17 @@
+pvai (0.10.1-1) trixie; urgency=medium
+
+  * Typed prompts: transient failures (drawing, typing, held) no longer count as strikes; they are retried for up to 120 s.
+  * PVAI_TRACE_PTY=<file> enables an opt-in raw PTY trace in the wrapper for delivery problems.
+  * Claude Code no longer inherits an ignored SIGHUP or SIGTERM from pvai run, so stop works under nohup and ssh.
+  * Add-dir and other start dialogs with unnumbered options (Claude Code 2.1.333+) are answered by label; options are reported to the app with cursor and unnumbered.
+  * The inbox folder is trusted once per host through Claude Code's own trust dialog; PVAI_INBOX_TRUST=0 turns this off.
+  * Windows: a wrapper whose image was renamed during an in-place update stays killable; the trust test runs on Windows.
+  * A selection list Claude Code draws above a still visible prompt box ("Teach auto mode about your environment?") is reported as a screen dialog; pvai types nothing and sends no keys of its own while such a list is open.
+  * Windows: a paste Claude Code leaves unread under ConPTY is woken with one Ctrl+E after 800 ms without output.
+  * The wrapper does not pass PVAI_TRACE_PTY on to Claude Code; INSTALL describes how to end a trace.
+
+ -- Marius Schumacher <marius.schumacher@phisys.com>  Sun, 06 Dec 2026 11:02:00 +0100
+
 pvai (0.10.0-1) trixie; urgency=medium
 
   * stop with force ends a hung session's process: Claude Code under pvai run (also in a terminal) or pvai start, and a Codex TUI under pvai codex; staged (the wrapper's terminate, then SIGTERM, then SIGKILL for the wrapper and its agent child), each step only after the process's start time and program are verified (rejected gone, not-verified, not-supported). Sessions carry pid, startedAt and killable. Never a shared process (the Codex app server, Kimi's kimi acp). Owner devices and local clients only.
