@@ -105,7 +105,7 @@ if(BUILD_TESTING)
     set(PVAI_WINDOWS_TESTS pvai-direct-test pvai-agent-test pvai-peers-test pvai-upload-test
                            pvai-appsocket-test pvai-fetch-test pvai-share-test pvai-screen-test
                            pvai-skill-test pvai-mdns-test pvai-service-test pvai-common-test
-                           pvai-transcript-test)
+                           pvai-transcript-test pvai-trust-test)
     # A test program and its ctest entry: pvai_test(TARGET SOURCE NAME [ARGS...]).
     function(pvai_test name source test)
         if(WIN32 AND NOT name IN_LIST PVAI_WINDOWS_TESTS)
@@ -121,6 +121,10 @@ if(BUILD_TESTING)
     pvai_test(pvai-peers-test tests/peers_test.cpp peers $<TARGET_FILE:pvai>)
     pvai_test(pvai-session-test tests/session_test.cpp sessions $<TARGET_FILE:pvai>)
     pvai_test(pvai-trust-test tests/trust_test.cpp inbox-trust $<TARGET_FILE:pvai>)
+    if(WIN32 AND TARGET pvai-trust-test)
+        # FOLDERID_* (claudeConfigFile in the fake claude.exe) live in uuid, oleaut32 is its dependency.
+        target_link_libraries(pvai-trust-test PRIVATE uuid oleaut32)
+    endif()
     pvai_test(pvai-upload-test tests/upload_test.cpp upload $<TARGET_FILE:pvai>)
     pvai_test(pvai-appsocket-test tests/appsocket_test.cpp app-socket $<TARGET_FILE:pvai>)
     pvai_test(pvai-fetch-test tests/fetch_test.cpp fetch $<TARGET_FILE:pvai>)

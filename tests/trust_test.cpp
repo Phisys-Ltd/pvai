@@ -49,10 +49,82 @@ bool waitFor(const std::function<bool()> &done, int ms)
     return done();
 }
 
+#ifdef _WIN32
+// The fake claude on Windows: CreateProcess cannot start the sh script, so the
+// test program copies itself to claude.exe and answers as that (the same trick
+// as tests/procctl_win_test.cpp). It does what the script does: --version,
+// auth, the trust dialog in the inbox root, otherwise record the arguments and
+// stay until the test says stop (bin/claude.stop) or 30 s have passed.
+int fakeClaude(int argc, char **argv)
+{
+    char self[MAX_PATH];
+    GetModuleFileNameA(nullptr, self, MAX_PATH);
+    const std::string d = fs::path(self).parent_path().generic_string();
+    const std::string first = argc > 1 ? argv[1] : "";
+    if (first == "--version") {
+        std::printf("2.1.333\n");
+        return 0;
+    }
+    if (first == "auth") {
+        std::printf("{\"loggedIn\": true, \"authMethod\": \"claude.ai\"}\n");
+        return 0;
+    }
+    auto stay = [&] {
+        for (int i = 0; i < 300 && !fs::exists(d + "/claude.stop"); ++i)
+            Sleep(100);
+        return 0;
+    };
+    char buf[PATH_MAX];
+    const std::string cwd = ::realpath(".", buf) ? buf : "";
+    const std::string suffix = "/.cache/pvai/inbox";
+    if (cwd.size() < suffix.size() || cwd.compare(cwd.size() - suffix.size(), suffix.size(), suffix) != 0) {
+        std::string line;
+        for (int i = 1; i < argc; ++i)
+            line += (i > 1 ? " " : "") + std::string(argv[i]);
+        std::ofstream(d + "/claude.args", std::ios::app) << line << "\n";
+        return stay();
+    }
+    std::string line;
+    for (int i = 1; i < argc; ++i)
+        line += (i > 1 ? " " : "") + std::string(argv[i]);
+    std::ofstream(d + "/trust.runs", std::ios::app) << line << "\n";
+    if (fs::exists(d + "/trust.fail"))
+        return 1;
+    const bool old = fs::exists(d + "/trust.old");
+    if (old)
+        std::printf("\033[2J\033[1;1HAccessing workspace:\r\n\r\n\033[4;1H\xe2\x9d\xaf 1. Yes, I trust this folder\r\n  2. No, exit\r\n");
+    else
+        std::printf("\033[2J\033[1;1HAccessing workspace: Quick safety check\r\n\r\n\033[4;1H\xe2\x9d\xaf No, exit\r\n  Yes, I trust this folder\r\n\r\n Enter to confirm \xc2\xb7 Esc to cancel\r\n");
+    std::fflush(stdout);
+    // Raw input, so the arrow keys arrive as escape sequences like on a tty.
+    const HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD mode = 0;
+    if (GetConsoleMode(in, &mode))
+        SetConsoleMode(in, ENABLE_VIRTUAL_TERMINAL_INPUT);
+    std::string typed;
+    while (typed.find('\r') == std::string::npos && typed.find('\n') == std::string::npos) {
+        char c[64];
+        DWORD n = 0;
+        if (!ReadFile(in, c, sizeof c, &n, nullptr) || n == 0)
+            return 1;
+        typed.append(c, n);
+    }
+    const bool down = typed.find("[B") != std::string::npos;
+    if (old ? down : !down)
+        return 1;
+    std::ofstream(claudeConfigFile()) << json({{"projects", {{cwd, {{"hasTrustDialogAccepted", true}}}}}}).dump();
+    return stay();
+}
+#endif
+
 } // namespace
 
 int main(int argc, char **argv)
 {
+#ifdef _WIN32
+    if (fs::path(argv[0]).filename() == "claude.exe" || fs::path(argv[0]).filename() == "claude")
+        return fakeClaude(argc, argv);
+#endif
     if (argc != 2) {
         std::fprintf(stderr, "usage: %s /path/to/pvai\n", argv[0]);
         return 2;
@@ -149,6 +221,15 @@ int main(int argc, char **argv)
 
     // ---- The hidden run, against a fake claude and a real daemon.
     const std::string bin = realHome + "/bin";
+#ifdef _WIN32
+    const std::string claude = bin + "/claude.exe";
+    {
+        char self[MAX_PATH];
+        GetModuleFileNameA(nullptr, self, MAX_PATH);
+        fs::create_directories(bin);
+        fs::copy_file(fs::path(self), fs::path(claude), fs::copy_options::overwrite_existing);
+    }
+#else
     const std::string claude = bin + "/claude";
     writeFile(claude, R"SH(#!/bin/sh
 d=$(dirname "$0")
@@ -173,6 +254,7 @@ auth) echo '{"loggedIn": true, "authMethod": "claude.ai"}';;
 esac
 )SH",
               true);
+#endif
     ::setenv("PVAI_CLAUDE", claude.c_str(), 1);
     ::setenv("PVAI_INBOX_TRUST", "1", 1); // whichever daemon answers is the one under test
     ::setenv("PVAI_CODEX", "", 1);
@@ -197,7 +279,13 @@ esac
         // The sessions' wrappers end before the daemon does: a wrapper that
         // outlives its daemon starts a new one (with this process's environment), which
         // would then answer the next scenario in place of its own daemon.
+#ifdef _WIN32
+        writeFile(bin + "/claude.stop", ""); // the stand-ins leave on their own
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        fs::remove(bin + "/claude.stop");
+#else
         (void)std::system(("pkill -f -- '" + bin + "/claude' >/dev/null 2>&1").c_str());
+#endif
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
         daemon.stop();
     };
