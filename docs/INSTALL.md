@@ -427,6 +427,12 @@ Then the program:
   with `# ...` lines for the wrapper's decisions (paste start, deadline,
   box shows / does not show the paste, Return sent, clearBox). It is off
   when unset and records everything typed, so delete the file afterwards.
+  The trace is written by each session's wrapper, so clearing the variable
+  and restarting the daemon is not enough: every session started with the
+  trace keeps writing to the file and keeps it open until that session is
+  restarted (on Windows the file cannot be deleted before then). To clean
+  up: clear the variable, restart the daemon, restart those sessions, then
+  delete the file.
 - **Restart the daemon**: `pvai daemon restart` (refused while prompts are
   queued; `--force` drops them). A daemon that no longer answers:
   `pkill -f '^pvai daemon'; pvai token >/dev/null`.
