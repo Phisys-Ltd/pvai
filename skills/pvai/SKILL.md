@@ -73,3 +73,15 @@ once:
   follow it too. Write it only after they say yes.
 - If they decline, do not ask again in this session.
 - If the backend has no sub-agents, skip this section.
+
+## After the owner authorizes this work style
+
+For suitable long builds, tests, downloads or research, delegate to a cheaper
+capable background agent while this session plans, decides and reviews. Skip
+delegation for trivial work, and respect explicit serial-build, resource and
+location constraints. When only waiting remains, set up a real completion
+notification or resumption path and end this turn promptly with a brief status
+so owner and peer messages can arrive. Resume when results or new messages
+arrive, then finish the original task. If the backend cannot reliably resume,
+keep working in the current turn as appropriate; do not abandon the job or
+claim background capability.
