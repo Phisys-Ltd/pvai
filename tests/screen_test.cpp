@@ -320,6 +320,28 @@ int main()
         check(tt.find("Teach auto mode") != std::string::npos && tt.find("2. Not now") != std::string::npos,
               "a title in the border: [" + tt + "]");
 
+        // The offer ABOVE a box that stays (Claude Code 2.1.337, Windows draws
+        // the pointer as ">"): the list has the focus, no paste may go in.
+        pvai::Screen above(30, 100);
+        feed(above, "\x1b[2J\x1b[H\xE2\x8F\xBA Done.\r\n\r\n" + r2 + "\r\n Teach auto mode about your environment?\r\n"
+                        " Auto mode works better when it knows your environment. Takes about a minute.\r\n\r\n"
+                        " > 1. Yes\r\n   2. Not now\r\n   3. Don't show again\r\n\r\n Enter to confirm \xC2\xB7 Esc to cancel\r\n"
+                        + r2 + "\r\n>\xC2\xA0\r\n" + r2 + "\r\n  ? for shortcuts");
+        std::string aboveBox;
+        check(pvai::promptBox(above, aboveBox), "the box shows under the offer");
+        const std::string at = pvai::screenDialog(above);
+        check(at.rfind("Teach auto mode about your environment?\n", 0) == 0, "the offer above the box is a dialog: [" + at + "]");
+        const auto ao = pvai::screenOptions(at);
+        check(ao.size() == 3 && ao[0].cursor && !ao[1].cursor && ao[2].label == "Don't show again", "its three options, cursor on 1");
+        pvai::Screen aboveBang(30, 100);
+        feed(aboveBang, "\x1b[2J\x1b[H" + r2 + "\r\n Teach auto mode?\r\n \xE2\x9D\xAF 1. Yes\r\n   2. Not now\r\n\r\n Enter to confirm \xC2\xB7 Esc to cancel\r\n"
+                            + r2 + "\r\n\xE2\x9D\xAF \r\n" + r2);
+        check(!pvai::screenDialog(aboveBang).empty(), "the same with the \xE2\x9D\xAF pointer");
+        // Numbered rows without a pointer and a footer, then the box: conversation.
+        pvai::Screen listed(30, 100);
+        feed(listed, "\x1b[2J\x1b[H 1. one\r\n 2. two\r\n\r\n Enter to confirm\r\n" + r2 + "\r\n\xE2\x9D\xAF \r\n" + r2);
+        check(pvai::screenDialog(listed).empty(), "no pointer: no dialog");
+
         // The same words quoted in the conversation above the box: no dialog.
         pvai::Screen quoted(30, 80);
         feed(quoted, "\x1b[2J\x1b[H" + offer + "\r\n\r\nThat was the offer.\r\n\r\n" + r2 + "\r\n\xE2\x9D\xAF \r\n" + r2 + "\r\n  ? for shortcuts");

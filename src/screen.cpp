@@ -774,6 +774,36 @@ std::string askBelow(const Screen &screen, int top)
     return numbered >= 2 ? joinLines(lines) : std::string();
 }
 
+// A select list drawn ABOVE a prompt box that stays visible (Claude Code
+// 2.1.337 at the end of a turn: "Teach auto mode ..." with the empty box
+// still under it): the list has the input focus and takes every paste.
+// An open selection list is two or more numbered rows, one behind the
+// pointer ("\xE2\x9D\xAF" or ">" on Windows), and a footer row ("Enter to
+// confirm ...") as the nearest text above the box's top rule `top`.
+std::string askAbove(const Screen &screen, int top)
+{
+    int footer = -1;
+    for (int r = top - 1; r >= 0 && footer < 0; --r) {
+        const std::string row = screen.row(r);
+        if (trim(row, " \xC2\xA0").empty())
+            continue;
+        if (!footerRow(row))
+            return {};
+        footer = r;
+    }
+    if (footer < 0)
+        return {};
+    const auto [lines, numbered] = collectUp(screen, footer, -1, true);
+    if (numbered < 2)
+        return {};
+    bool pointer = false;
+    for (const auto &line : lines) {
+        const std::string t = trim(line, " ");
+        pointer = pointer || (pointerLen(t) > 0 && numberedRow(line));
+    }
+    return pointer ? joinLines(lines) : std::string();
+}
+
 } // namespace
 
 namespace {
@@ -990,6 +1020,8 @@ std::string screenDialog(const Screen &screen)
         // its asks, drawn under it.
         if (std::string survey = surveyAbove(screen, top); !survey.empty())
             return survey;
+        if (std::string ask = askAbove(screen, top); !ask.empty())
+            return ask;
         return askBelow(screen, top);
     }
     // The footer is one of the last two lines with text: further up it is

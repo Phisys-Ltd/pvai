@@ -836,8 +836,22 @@ int runWrapper(const WrapperOptions &options)
     // Empties the prompt box wherever the cursor is, also a long or
     // multi-line one, and leaves shell mode: Ctrl+K and Ctrl+U each take
     // one line, Backspace into an empty box ends shell mode. Esc does neither.
+    // An open dialog (a selection list over or under a box that stays) takes
+    // every key: pvai's own keys (clearBox, the Return, a retried Return) stay
+    // out while one stands. Only the daemon's explicit answers (keys, paced
+    // from an answer) go in. The box is cleared once the dialog is gone
+    // (`leftover`), the dialog is reported at once.
+    bool pacedClear = false; // the paced keys are clearBox's own
+    auto dialogStands = [&] { return !screenDialog(screen).empty(); };
     auto clearBox = [&] {
+        if (dialogStands()) {
+            trace.mark("clearBox skipped: a dialog stands");
+            leftover = true;
+            screenCheckAt = Clock::now();
+            return;
+        }
         trace.mark("clearBox");
+        pacedClear = true;
         pacedGap = std::chrono::milliseconds(20);
         paced.assign(40, "\x0b\x15");
         paced.insert(paced.end(), 3, "\x7f");
@@ -1182,6 +1196,7 @@ int runWrapper(const WrapperOptions &options)
                     // choice, then text into the field it opens, then Return).
                     const json keys = pvai::member(message, "keys");
                     if (keys.is_array() && paced.empty()) {
+                        pacedClear = false;
                         for (const auto &k : keys)
                             if (k.is_string())
                                 paced.push_back(k.get<std::string>());
@@ -1323,6 +1338,14 @@ int runWrapper(const WrapperOptions &options)
                 typed(shown, shown ? (noReturn ? "pasted" : "shown") : "", "paste-not-shown", &box, &pastedText, shown && noReturn);
             }
         }
+        if (submitCheck && Clock::now() >= submitCheck->at && !returnAt && dialogStands()) {
+            trace.mark("Return check dropped: a dialog stands");
+            submitCheck.reset();
+            leftover = true;
+            screenCheckAt = Clock::now();
+            if (daemon)
+                daemon->send({{"type", "submitted"}, {"ok", false}, {"screen", screenSnapshot(screen)}});
+        }
         if (submitCheck && Clock::now() >= submitCheck->at && !returnAt) {
             std::string box;
             const bool inBox = promptBox(screen, box);
@@ -1430,6 +1453,15 @@ int runWrapper(const WrapperOptions &options)
             if (!promptEver && daemon && !screenShown.empty() && !screenCheckAt)
                 screenCheckAt = Clock::now() + std::chrono::seconds(2);
         }
+        if (pacedAt && pacedClear && dialogStands()) {
+            // The clearBox keys would answer the dialog that opened since.
+            trace.mark("clearBox stopped: a dialog stands");
+            paced.clear();
+            pacedAt.reset();
+            pacedClear = false;
+            leftover = true;
+            screenCheckAt = Clock::now();
+        }
         if (pacedAt && Clock::now() >= *pacedAt) {
             toMaster += paced.front();
             paced.pop_front();
@@ -1465,6 +1497,16 @@ int runWrapper(const WrapperOptions &options)
                     addDirAt = Clock::now() + std::chrono::milliseconds(700);
                 }
             }
+        }
+        if (returnAt && Clock::now() >= *returnAt && dialogStands()) {
+            // A dialog opened since the paste showed: its select would take the Return.
+            trace.mark("Return skipped: a dialog stands");
+            returnAt.reset();
+            submitCheck.reset();
+            leftover = true;
+            screenCheckAt = Clock::now();
+            if (daemon)
+                daemon->send({{"type", "submitted"}, {"ok", false}, {"screen", screenSnapshot(screen)}});
         }
         if (returnAt && Clock::now() >= *returnAt) {
             trace.mark("Return sent");

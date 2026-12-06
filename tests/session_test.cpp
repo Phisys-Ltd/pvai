@@ -1450,6 +1450,27 @@ esac
     hook("wterm", {{"hook_event_name", "Stop"}, {"last_assistant_message", "Ok."}});
     check(!waitSession(a, "wterm", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "idle again");
 
+    // A selection list above a box that stays visible (Claude Code 2.1.337,
+    // Windows pointer ">"): the wrapper reports it as a screen dialog, a queued
+    // prompt is not typed, the app gets three options with the cursor on 1.
+    {
+        const std::string offer = "Teach auto mode about your environment?\nAuto mode works better when it knows your environment. Takes about a minute.\n\n"
+                                  "> 1. Yes\n  2. Not now\n  3. Don't show again\n\nEnter to confirm \xC2\xB7 Esc to cancel";
+        wrapper.send({{"type", "screen"}, {"dialog", offer}, {"prompt", true}});
+        json card = waitSession(a, "wterm", [](const json &s) { return s.value("dialog", json()) == "screen"; });
+        const json opts = sub(card, "dialogInfo").value("options", json());
+        check(opts.is_array() && opts.size() == 3 && opts[0].value("id", "") == "1" && opts[0].value("cursor", false)
+                  && !opts[1].value("cursor", false) && opts[2].value("label", "") == "Don't show again",
+              "above-box list: three options, cursor on 1: " + card.dump());
+        a.send({{"type", "prompt"}, {"ref", 90}, {"session", "wterm"}, {"text", "must wait"}});
+        check(wrapper.next("type", {}, 1500).empty(), "above-box list: the queued prompt is not typed");
+        wrapper.send({{"type", "screen"}, {"dialog", nullptr}, {"prompt", true}});
+        check(wrapper.next("type").value("text", "") == "must wait", "above-box list: typed once it is gone");
+        hook("wterm", {{"hook_event_name", "UserPromptSubmit"}, {"prompt", "must wait"}});
+        hook("wterm", {{"hook_event_name", "Stop"}, {"last_assistant_message", "Ok."}});
+        check(!waitSession(a, "wterm", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "above-box list: idle again");
+    }
+
     // A model switch waits for what Claude Code answers to /model.
     {
         const std::string running = transcripts + "/running-1.jsonl";
@@ -2447,6 +2468,9 @@ esac
                   "if mode == 'offer':\n"
                   "    text += (rule + '\\r\\n Teach auto mode about your environment?\\r\\n Auto mode works better when it knows your environment.\\r\\n\\r\\n"
                   " \\u276f 1. Yes\\r\\n   2. Not now\\r\\n   3. Don\\'t show again\\r\\n\\r\\n Enter to confirm \\u00b7 Esc to cancel')\n"
+                  "elif mode == 'above':\n"
+                  "    text = '\\x1b[2J\\x1b[3;1H' + rule + '\\r\\n Teach auto mode about your environment?\\r\\n Auto mode works better when it knows your environment.\\r\\n\\r\\n"
+                  " > 1. Yes\\r\\n   2. Not now\\r\\n   3. Don\\'t show again\\r\\n\\r\\n Enter to confirm \\u00b7 Esc to cancel\\r\\n' + rule + '\\r\\n>\\u00a0\\r\\n' + rule + '\\r\\n  ? for shortcuts'\n"
                   "else:\n"
                   "    text += '  ? for shortcuts'\n"
                   "os.write(1, b'\\x1b[?2004h' + text.encode())\n"
@@ -2454,7 +2478,8 @@ esac
                   "    data = os.read(0, 4096)\n"
                   "    if not data: break\n"
                   "    if b'\\x1b[200~' in data: note('P:' + data.decode(errors='replace'))\n"
-                  "    if b'\\r' in data: note('R')\n",
+                  "    if b'\\r' in data: note('R')\n"
+                  "    if b'\\x0b' in data or b'\\x15' in data or b'\\x7f' in data: note('K')\n",
                   false);
         auto launch = [&](const std::string &id, const std::string &logFile, const std::string &mode) {
             const std::string pidFile = home + "/" + id + ".pid";
@@ -2475,6 +2500,20 @@ esac
             a.send({{"type", "answer"}, {"ref", 121}, {"session", "woffer"}, {"choice", "send"}});
             std::this_thread::sleep_for(std::chrono::milliseconds(2500));
             check(readFile(log).empty(), "the offer stands: no paste, no Return: [" + readFile(log) + "]");
+            (void)std::system(("kill $(cat '" + pidFile + "') 2>/dev/null").c_str());
+        }
+        {
+            // The list stands above a box that stays visible (Windows pointer):
+            // no paste, no Return, no clearBox keys, even after "send anyway".
+            const std::string log = home + "/above.log";
+            const std::string pidFile = launch("wabove", log, "above");
+            const json shown = waitSession(a, "wabove", [](const json &s) { return s.value("dialog", json()) == "screen"; }, 5000);
+            check(!shown.empty() && shown["dialogInfo"].value("options", json::array()).size() == 3 && shown["dialogInfo"]["options"][0].value("cursor", false),
+                  "above the box: a screen dialog with its three keys, cursor on 1: " + shown.dump());
+            a.send({{"type", "prompt"}, {"ref", 124}, {"session", "wabove"}, {"text", "diktat"}});
+            a.send({{"type", "answer"}, {"ref", 125}, {"session", "wabove"}, {"choice", "send"}});
+            std::this_thread::sleep_for(std::chrono::milliseconds(3000));
+            check(readFile(log).empty(), "above the box: no paste, no Return, no clear keys: [" + readFile(log) + "]");
             (void)std::system(("kill $(cat '" + pidFile + "') 2>/dev/null").c_str());
         }
         {
