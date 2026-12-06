@@ -2384,9 +2384,11 @@ esac
         waitSession(a, "wadd1u", [](const json &s) { return s.value("state", "") == "starting"; });
         w.send({{"type", "screen"}, {"dialog", text}, {"prompt", false}});
         const json shown = waitSession(a, "wadd1u", [](const json &s) { return s.value("dialog", json()) == "screen"; });
-        const json opts = sub(shown, "dialogInfo").value("options", json());
-        check(opts == json::array({{{"id", "1"}, {"label", "No, start without it"}}, {{"id", "2"}, {"label", "Yes, add it"}}}),
-              "wadd1u: the unnumbered options reach the app: " + opts.dump());
+        const json info = sub(shown, "dialogInfo");
+        const json opts = info.value("options", json());
+        check(info.value("unnumbered", false)
+                  && opts == json::array({{{"id", "1"}, {"label", "No, start without it"}, {"cursor", true}}, {{"id", "2"}, {"label", "Yes, add it"}}}),
+              "wadd1u: the unnumbered options reach the app: " + info.dump());
         a.send({{"type", "answer"}, {"ref", 96}, {"session", "wadd1u"}, {"choice", "key:2"}});
         check(w.next("paced")["keys"] == json::array({"\x1b[B", "\r"}), "wadd1u: Yes: Down, Return");
         a.send({{"type", "answer"}, {"ref", 97}, {"session", "wadd1u"}, {"choice", "key:1"}});
