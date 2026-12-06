@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <filesystem>
 #include <map>
 #include <mutex>
@@ -216,6 +217,15 @@ bool wrapperOn(HANDLE h)
     const std::string name = stem(exe);
     if (name == "pvai" || name == "pvaiw")
         return true;
+    // An in-place update renames the running pvaiw.exe (say to pvaiw.exe.old)
+    // before it copies the new one, and a running image keeps the path it had
+    // when it started: so the base name may carry a further ".suffix". Only
+    // for the wrapper; agents are matched exactly. (procctl.cpp has the
+    // analogue for Linux, the " (deleted)" of /proc/<pid>/exe.)
+    const std::string base = lower(baseName(exe));
+    for (const char *prefix : {"pvai.exe.", "pvaiw.exe."})
+        if (base.compare(0, std::strlen(prefix), prefix) == 0)
+            return true;
     return !selfExe().empty() && lower(exe) == lower(selfExe());
 }
 
