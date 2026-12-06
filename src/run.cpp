@@ -98,7 +98,7 @@ private:
 #else
         localtime_r(&seconds, &parts);
 #endif
-        char stamp[32];
+        char stamp[96];
         std::snprintf(stamp, sizeof stamp, "%04d-%02d-%02d %02d:%02d:%02d.%03d", parts.tm_year + 1900, parts.tm_mon + 1, parts.tm_mday,
                       parts.tm_hour, parts.tm_min, parts.tm_sec, static_cast<int>(ms % 1000));
         out_ << stamp << ' ' << id_ << ' ' << body << '\n';
