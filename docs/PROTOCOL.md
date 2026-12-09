@@ -321,6 +321,16 @@ daemon knows every live one on its host.
     session is `busy`; `Stop` ends that turn as any other. A notification
     that only waits for the next prompt, or one that came and was answered
     within a turn that has ended since, changes nothing.
+    A turn that no hook announced and the transcript does not show either
+    (since next version) is seen on the screen: when the wrapper's `screen`
+    message says `working: true` (a status line above the box, or "esc to
+    interrupt" in the footer under it) with a free prompt box for 2 s while the
+    session is `idle`, it is `busy`. Prompts queue behind it; `Stop` or any
+    hook takes over, and without one it is `idle` again once the screen has
+    shown no work for 4 s. A prompt typed just before the work showed, whose
+    typed check fails for any transient reason while `working` is true, goes
+    back to the front of the queue and the session is `busy` the same way: no
+    strike counts and the 120 s bound does not apply while the work shows.
   - `waiting`: Claude waits on a dialog (`dialog` says which); prompts are
     queued and are **never** typed into the dialog. The app can `answer`
     it, the owner can answer it in the terminal.
@@ -1373,7 +1383,8 @@ sentence) and a `start` refuses what it knows is not logged in:
   `CLAUDE_CODE_OAUTH_TOKEN`, even a made-up one.
   The `screen` message also carries `working` (added field):
   `true` while a status line such as `✻ Compacting conversation… (3s)`
-  stands above a free prompt box. A wrapper that does not send it never
+  stands above a free prompt box, or (since next version) while the footer
+  under the box says "esc to interrupt". A wrapper that does not send it never
   lets the daemon give up a silent slash command.
 - Codex: as above, from `codexErrorInfo` of a failed turn or a refused
   turn/start.

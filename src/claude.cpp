@@ -949,6 +949,9 @@ void ClaudeSession::onHook(const json &event)
         host_.log(id_ + ": SessionStart hook arrived while in a screen dialog");
     if (name == "UserPromptSubmit" || name == "Stop" || name == "SessionStart") // only these end a dialog
         dialog_.clear();
+    screenBusy_ = false; // a hook speaks for the turn now
+    if (workingSince_)
+        workingSince_ = Clock::now(); // the status line may outlive the hook by a moment
     if (name == "UserPromptSubmit" || name == "Stop" || name == "SessionStart")
         held_ = false; // Claude Code works again: a queue held back after refused Returns may go on
     bool typingNow = false; // a Stop while our prompt is still being typed by the wrapper
@@ -1339,6 +1342,11 @@ void ClaudeSession::onScreen(const std::string &text, bool prompt, const std::st
     } else {
         idleScreenSince_.reset();
     }
+    screenWorking_ = prompt && text.empty() && working == true;
+    if (!screenWorking_)
+        workingSince_.reset();
+    else if (!workingSince_)
+        workingSince_ = Clock::now();
     if (!mode.empty())
         noteMode(mode);
     // The footer under the prompt box says there is no login (the wrapper
@@ -1500,6 +1508,24 @@ void ClaudeSession::onTyped(bool ok, const std::string &screen, const std::strin
         // times in 3 minutes.
         const bool transient = transientTypedReason(reason);
         const auto now = Clock::now();
+        // Claude Code visibly works (a turn no hook announced, so the session
+        // looked idle): no strikes and no bound, the prompt waits for the end
+        // of the turn like behind any busy session.
+        if (screenWorking_ && !blocked_) {
+            host_.log(id_ + ": typed check failed" + why + ", the screen shows Claude Code working: the prompt waits for the turn" + boxAndFooter(screen));
+            queue_.push_front(*inFlight_);
+            queue_.front().typedFailures = 0;
+            queue_.front().typedSince.reset();
+            inFlight_.reset();
+            returnWent_ = false;
+            queuedInClaude_ = false;
+            queuedUntil_.reset();
+            submitDeadline_.reset();
+            screenBusy_ = true;
+            state_ = "busy";
+            changed();
+            return;
+        }
         if (!inFlight_->typedSince)
             inFlight_->typedSince = now;
         // A transient reason does not count as a strike: it is retried until
@@ -1934,6 +1960,23 @@ bool ClaudeSession::notDeliveredForTest(const std::string &screen, const std::st
 void ClaudeSession::tick(Clock::time_point now)
 {
     runEscapeChecks(now);
+    // A turn no hook announced: busy by what the screen shows (see screenBusy_).
+    if (screenBusy_ && state_ != "busy")
+        screenBusy_ = false;
+    if (workingSince_ && state_ == "idle" && !blocked_ && dialog_.empty() && !inFlight_ && !slashPending_ && now - *workingSince_ >= kScreenBusy) {
+        host_.log(id_ + ": the screen shows Claude Code working and no hook said so: busy");
+        screenBusy_ = true;
+        state_ = "busy";
+        wakeVoice();
+        changed();
+    } else if (screenBusy_ && !inFlight_ && !slashPending_ && !limited_.is_object() && idleScreenSince_ && now - *idleScreenSince_ >= kScreenIdle && !turnRunningNow()) {
+        host_.log(id_ + ": the screen shows no work and no hook ended the turn: idle");
+        screenBusy_ = false;
+        state_ = "idle";
+        turnOver();
+        deliver();
+        changed();
+    }
     if (stopCheck_ && now >= *stopCheck_) {
         // The turn ended in the transcript and no Stop came: Claude Code
         // writes no Stop for some ends. Still busy only when it went on.
@@ -2065,6 +2108,10 @@ std::optional<Clock::time_point> ClaudeSession::deadline() const
         next = std::min(next, *retryAt_);
     if (quietRetry_)
         next = std::min(next, quietUntil_);
+    if (workingSince_ && state_ == "idle")
+        next = std::min(next, *workingSince_ + kScreenBusy);
+    if (screenBusy_ && idleScreenSince_)
+        next = std::min(next, *idleScreenSince_ + kScreenIdle);
     if (idleScreenSince_) {
         if (slashPending_ && !slashModel_ && !slashEffort_)
             next = std::min(next, quietFrom() + screenQuiet(slashShell_ ? kShellQuiet : kSlashQuiet));

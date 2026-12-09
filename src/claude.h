@@ -243,6 +243,15 @@ private:
     // work at all (the wrapper says so): what ends a slash or shell command
     // that wrote no output and fired no hook, and a limit with no reset time.
     std::optional<Clock::time_point> idleScreenSince_;
+    // A turn no hook announced (a background agent or task started it): the
+    // wrapper's screen says Claude Code works (`working`) for kScreenBusy,
+    // while the daemon thought it idle; the session counts as busy until a
+    // hook ends it or the screen has shown no work for kScreenIdle.
+    bool screenWorking_ = false;
+    std::optional<Clock::time_point> workingSince_; // `working` has been true since then, with a free prompt box and no dialog
+    bool screenBusy_ = false;                       // busy by the screen alone
+    static constexpr std::chrono::seconds kScreenBusy{2};
+    static constexpr std::chrono::seconds kScreenIdle{4};
     std::optional<Clock::time_point> slashSince_; // the pending slash command went in (or was submitted) then
     Clock::time_point quietFrom() const;          // needs idleScreenSince_
     static constexpr std::chrono::seconds kSlashQuiet{10};

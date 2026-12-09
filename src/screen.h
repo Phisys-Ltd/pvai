@@ -138,7 +138,8 @@ bool workingShown(const Screen &screen);
 // A turn is still being drawn: workingShown() narrowed to what a gate can
 // trust, the status line within the six rows above the prompt box and
 // starting with a spinner glyph. A line of the conversation higher up that
-// happens to hold "… (" does not count.
+// happens to hold "… (" does not count. Also true when the footer under
+// the box says "esc to interrupt" (a turn without a spinner line above the box).
 bool turnWorkingShown(const Screen &screen);
 
 // The lower part of the screen as text (the last 20 lines with text, up to

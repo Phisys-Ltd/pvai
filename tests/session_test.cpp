@@ -4220,6 +4220,48 @@ esac
               "a free prompt with no work gives the limit up");
     }
 
+    // A turn no hook announced (a background agent or task started it): the
+    // screen says Claude Code works, so the session is busy, a prompt waits
+    // for the end and no strikes or bound count while the work shows.
+    {
+        LineClient hw;
+        hw.send({{"type", "register"}, {"version", kVersion}, {"id", "whookless"}, {"cwd", project}, {"label", "hookless"}, {"restart", true}, {"verify", true}});
+        hook("whookless", {{"hook_event_name", "SessionStart"}, {"session_id", "hookless-1"}, {"source", "startup"}});
+        check(!waitSession(a, "whookless", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "hook-less turn: a session");
+        auto screen = [&](bool working) { hw.send({{"type", "screen"}, {"dialog", nullptr}, {"prompt", true}, {"working", working}}); };
+        // (a) work on the screen with no hook: busy after a moment, the prompt waits
+        screen(true);
+        check(!waitSession(a, "whookless", [](const json &s) { return s.value("state", "") == "busy"; }, 5000).empty(), "hook-less turn: busy once the screen shows work");
+        a.send({{"type", "prompt"}, {"ref", 300}, {"session", "whookless"}, {"text", "waehrenddessen"}});
+        check(hw.next("type", {}, 2500).empty(), "hook-less turn: the prompt is not typed into it");
+        screen(false);
+        check(hw.next("type", {}, 8000).value("text", "") == "waehrenddessen", "hook-less turn: typed once the screen shows no work");
+        hw.send({{"type", "typed"}, {"ok", true}});
+        hook("whookless", {{"hook_event_name", "UserPromptSubmit"}, {"session_id", "hookless-1"}, {"prompt", "waehrenddessen"}});
+        hook("whookless", {{"hook_event_name", "Stop"}, {"session_id", "hookless-1"}, {"last_assistant_message", "ok"}});
+        check(!waitSession(a, "whookless", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "hook-less turn: idle after the hooks");
+        // (b) a Stop hook ends a screen-busy session at once
+        screen(true);
+        check(!waitSession(a, "whookless", [](const json &s) { return s.value("state", "") == "busy"; }, 5000).empty(), "hook-less turn: busy again");
+        hook("whookless", {{"hook_event_name", "Stop"}, {"session_id", "hookless-1"}, {"last_assistant_message", "fertig"}});
+        check(!waitSession(a, "whookless", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "hook-less turn: a Stop ends it");
+        screen(false);
+        // (c) typed while the work just appeared: the failed check does not strike or give up, the prompt waits
+        a.send({{"type", "prompt"}, {"ref", 301}, {"session", "whookless"}, {"text", "kurz davor"}});
+        check(hw.next("type").value("text", "") == "kurz davor", "hook-less turn: typed on an idle screen");
+        screen(true);
+        hw.send({{"type", "typed"}, {"ok", false}, {"reason", "drawing"}, {"screen", "spinner"}});
+        check(!waitSession(a, "whookless", [](const json &s) { return s.value("state", "") == "busy" && s.value("dialog", json()).is_null(); }).empty(),
+              "hook-less turn: busy, no dialog");
+        check(hw.next("type", {}, 7000).empty(), "hook-less turn: not typed again past the transient bound while the work shows");
+        screen(false);
+        check(hw.next("type", {}, 8000).value("text", "") == "kurz davor", "hook-less turn: typed once the work is gone");
+        hw.send({{"type", "typed"}, {"ok", true}});
+        hook("whookless", {{"hook_event_name", "UserPromptSubmit"}, {"session_id", "hookless-1"}, {"prompt", "kurz davor"}});
+        hook("whookless", {{"hook_event_name", "Stop"}, {"session_id", "hookless-1"}, {"last_assistant_message", "ok"}});
+        check(!waitSession(a, "whookless", [](const json &s) { return s.value("state", "") == "idle" && s.value("queued", -1) == 0; }).empty(), "hook-less turn: done");
+    }
+
     // A failed typed check that pvai retries by itself on a free screen shows
     // the app no dialog and raises no attention; after three failures, or
     // with a real dialog on the screen, it does.

@@ -173,6 +173,13 @@ int main()
     feed(closing, "\x1b[2J\x1b[H\xE2\x8F\xBA Fertig.\r\n\r\n\xC2\xB7 Running stop hooks\xE2\x80\xA6 (3s)\r\n\r\n" + rules2
                       + "\r\n\xE2\x9D\xAF\xC2\xA0\r\n" + rules2);
     check(pvai::turnWorkingShown(closing), "stop hooks still running right above the box");
+    pvai::Screen background(14, 70);
+    feed(background, "\x1b[2J\x1b[H\xE2\x8F\xBA Fertig.\r\n\r\n" + rules2 + "\r\n\xE2\x9D\xAF\xC2\xA0\r\n" + rules2
+                         + "\r\n  \xE2\xA7\x89 3 \xC2\xB7 esc to interrupt \xC2\xB7 \xE2\x86\x93 to manage");
+    check(pvai::turnWorkingShown(background), "the footer's esc to interrupt is a turn working, with no spinner line");
+    pvai::Screen footerIdle(14, 70);
+    feed(footerIdle, "\x1b[2J\x1b[H\xE2\x8F\xBA Fertig.\r\n\r\n" + rules2 + "\r\n\xE2\x9D\xAF\xC2\xA0\r\n" + rules2 + "\r\n  \xE2\xA7\x89 3 \xC2\xB7 ? for shortcuts");
+    check(!pvai::turnWorkingShown(footerIdle), "a footer without it is no turn");
     pvai::Screen farAway(20, 70);
     feed(farAway, "\x1b[2J\x1b[H\xC2\xB7 Thinking\xE2\x80\xA6 (4s)\r\n\r\n\r\na\r\nb\r\nc\r\nd\r\ne\r\nf\r\ng\r\n" + rules2 + "\r\n\xE2\x9D\xAF\xC2\xA0\r\n" + rules2);
     check(!pvai::turnWorkingShown(farAway), "a status line far above the box is not looked at");

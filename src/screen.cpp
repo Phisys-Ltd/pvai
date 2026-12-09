@@ -1217,9 +1217,18 @@ bool workingShown(const Screen &screen)
 bool turnWorkingShown(const Screen &screen)
 {
     std::string box;
-    int top = -1;
-    if (!promptBox(screen, box, nullptr, &top))
+    int top = -1, bottom = -1;
+    if (!promptBox(screen, box, nullptr, &top, &bottom))
         return false;
+    // The footer under the box says so while any turn runs, also one with no
+    // spinner line above it (a background agent's turn: only a ticking row).
+    for (int r = bottom + 1; r < screen.rows(); ++r) {
+        std::string row = screen.row(r);
+        for (char &c : row)
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (row.find("esc to interrupt") != std::string::npos)
+            return true;
+    }
     int seen = 0;
     for (int r = top - 1; r >= 0 && seen < 6; --r) {
         const std::string row = trim(screen.row(r), " ");
