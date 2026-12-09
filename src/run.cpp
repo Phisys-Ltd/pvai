@@ -823,14 +823,19 @@ int runWrapper(const WrapperOptions &options)
     auto drawing = [&] { return !screenSettled() || turnWorkingShown(screen); };
     // After the Return of a verified paste: the box must change (emptied by
     // the submit, or anything else); else Claude Code ignored the Return and
-    // it is pressed again, twice at most, 1.5 s apart.
+    // it is pressed again, up to four times (1.5 s after the first Return, then 3 s
+    // apart), and given up on only kSubmitGiveUp after the Return: a big session
+    // may take many seconds to read its input while it is busy.
     struct SubmitCheck {
         std::string box; // the box as it was after the paste
         std::string text;
         int seen = 0;
         int presses = 0;
         Clock::time_point at;
+        Clock::time_point giveUpAt;
     };
+    constexpr std::chrono::milliseconds kSubmitGiveUp{14000};
+    constexpr int kSubmitPresses = 4;
     std::optional<SubmitCheck> submitCheck;
     // A paste the check did not see go in may still stand in the box: it is
     // emptied before anything is typed again, else the retry adds to it.
@@ -1349,7 +1354,7 @@ int runWrapper(const WrapperOptions &options)
                 const bool noReturn = typing->noReturn;
                 if (shown && !noReturn) {
                     returnAt = Clock::now() + std::chrono::milliseconds(250);
-                    submitCheck = SubmitCheck{box, typing->text, typing->seen, 0, *returnAt + std::chrono::milliseconds(1500)};
+                    submitCheck = SubmitCheck{box, typing->text, typing->seen, 0, *returnAt + std::chrono::milliseconds(1500), *returnAt + kSubmitGiveUp};
                 }
                 const std::string pastedText = typing->text;
                 typing.reset();
@@ -1381,10 +1386,13 @@ int runWrapper(const WrapperOptions &options)
                 submitCheck.reset();
                 if (daemon)
                     daemon->send({{"type", "submitted"}, {"ok", true}, {"why", why}});
-            } else if (submitCheck->presses < 2) {
-                ++submitCheck->presses;
-                submitCheck->at = Clock::now() + std::chrono::milliseconds(1500);
-                toMaster += "\r";
+            } else if (Clock::now() < submitCheck->giveUpAt) {
+                // Not yet: press again at a slow pace, then only look until the end.
+                if (submitCheck->presses < kSubmitPresses) {
+                    ++submitCheck->presses;
+                    toMaster += "\r";
+                }
+                submitCheck->at = std::min(submitCheck->giveUpAt, Clock::now() + std::chrono::milliseconds(submitCheck->presses < kSubmitPresses ? 3000 : 1000));
             } else {
                 // Claude Code never took the Return: empty the box, the
                 // daemon decides about the prompt. The box is emptied now

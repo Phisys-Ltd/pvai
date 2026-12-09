@@ -1631,7 +1631,7 @@ esac
         a.send({{"type", "prompt"}, {"ref", 31}, {"session", "wver"}, {"text", "zwei"}});
         check(ver.next("type").value("text", "") == "zwei", "the next prompt is typed");
         ver.send({{"type", "typed"}, {"ok", true}});
-        check(!ver.next("snapshot", {}, 17000).empty(), "no UserPromptSubmit in time: the daemon asks for the screen");
+        check(!ver.next("snapshot", {}, 27000).empty(), "no UserPromptSubmit in time: the daemon asks for the screen");
         ver.send({{"type", "snapshot"}, {"screen", "zwei\nNot logged in"}});
         blocked = waitSession(a, "wver", [](const json &s) { return s.value("dialog", json()) == "screen"; });
         check(sub(blocked, "dialogInfo").value("text", "") == "zwei\nNot logged in" && blocked.value("queued", 0) == 1,
@@ -2131,8 +2131,8 @@ esac
             const json stuck = a.next("attention", [](const json &m) { return m.value("kind", "") == "undelivered"; }, 40000);
             check(stuck.value("text", "") == "drei", "ignored Returns: the owner is told: " + stuck.dump());
             const auto got = lines(log);
-            const std::vector<std::string> want = {"P:drei", "I:drei", "I:drei", "I:drei"};
-            check(got == want, "ignored Returns: 3 presses, not typed again: [" + readFile(log) + "]");
+            const std::vector<std::string> want = {"P:drei", "I:drei", "I:drei", "I:drei", "I:drei", "I:drei"};
+            check(got == want, "ignored Returns: 5 presses, not typed again: [" + readFile(log) + "]");
             (void)std::system(("kill $(cat '" + pidFile + "') 2>/dev/null").c_str());
         }
     }
@@ -2696,7 +2696,7 @@ esac
         a.send({{"type", "prompt"}, {"ref", 86}, {"session", "wstuck"}, {"text", vierText}});
         check(sw.next("type").value("text", "") == vierText, "a prompt is typed after an old running line");
         sw.send({{"type", "typed"}, {"ok", true}});
-        check(!sw.next("snapshot", {}, 17000).empty(), "an old running line is not this prompt: the daemon asks for the screen");
+        check(!sw.next("snapshot", {}, 27000).empty(), "an old running line is not this prompt: the daemon asks for the screen");
         check(a.next("delivered", [](const json &m) { return m.value("ref", 0) == 86; }, 300).empty(), "and it is not taken as delivered");
         sw.send({{"type", "snapshot"}, {"screen", "vier"}});
         check(!sw.next("clear", {}, 2000).empty(), "the box is emptied: typed again, the prompt is not added to its copy");

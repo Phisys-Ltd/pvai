@@ -57,7 +57,8 @@ bool transientTypedReason(const std::string &reason)
 // What Claude Code writes into the transcript when the owner interrupts a
 // turn with Esc; no hook fires for that.
 const char *kInterruptMark = "[Request interrupted by user";
-constexpr auto kSubmitTimeout = std::chrono::seconds(15);
+// Past the wrapper's own Return check (it gives up 14 s after the Return).
+constexpr auto kSubmitTimeout = std::chrono::seconds(25);
 // The wrapper may hold a prompt for up to 3 s while Claude Code draws (kHoldMax in
 // run.cpp), then pastes and waits up to 5 s for the box to show it: 8 s at the
 // worst. Wait well past that (a late `typed` after the daemon gave up would type

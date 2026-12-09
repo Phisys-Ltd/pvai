@@ -303,7 +303,7 @@ daemon knows every live one on its host.
   - `busy`: Claude is working on a turn; prompts are queued. A turn ends
     with Claude Code's `Stop` hook, or when the owner interrupts it with Esc
     (seen in the transcript within about half a second). A typed prompt
-    that Claude Code does not confirm with `UserPromptSubmit` within 15 s
+    that Claude Code does not confirm with `UserPromptSubmit` within 25 s
     (it answers "Not logged in" without a hook, for one) ends the turn
     too. A slash command
     sent as a prompt (`/compact`, `/context`) fires no hook: it ends when
@@ -355,7 +355,7 @@ daemon knows every live one on its host.
   `queued`, and the session is `waiting` with `dialog` `screen` and the
   lower part of the screen as `dialogInfo.text`; it goes on by itself
   once the prompt box is free. A prompt that went in with Return but got
-  no `UserPromptSubmit` within 15 s (no login, an unknown dialog took
+  no `UserPromptSubmit` within 25 s (no login, an unknown dialog took
   it) goes back to the front as well and shows the screen the same way;
   that one goes on only after an `answer` from the app (any key) once the
   box is free, so a session without a login does not type it again and
