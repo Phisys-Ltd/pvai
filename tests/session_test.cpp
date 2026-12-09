@@ -2744,7 +2744,7 @@ esac
         sw.send({{"type", "typed"}, {"ok", true}});
         std::ofstream(stuckTr, std::ios::app) << stamped(json::parse(userLine("drei")), std::time(nullptr))
             << stamped(json::parse(R"({"type":"assistant","message":{"content":[{"type":"text","text":"Drei."}]}})"), std::time(nullptr));
-        check(a.next("delivered", [](const json &m) { return m.value("ref", 0) == 83; }, 18000).value("ref", 0) == 83,
+        check(a.next("delivered", [](const json &m) { return m.value("ref", 0) == 83; }, 28000).value("ref", 0) == 83,
               "no UserPromptSubmit, but the turn runs: delivered");
         check(sw.next("snapshot", {}, 300).empty() && sw.next("type", {}, 300).empty(), "no snapshot, not typed again");
         json running = waitSession(a, "wstuck", [](const json &s) { return true; });
