@@ -77,6 +77,7 @@ pvai upload <session> <file>         # put a file into the session's inbox, as t
 pvai forget <dir> <id>               # delete an ended Claude Code conversation for good
 pvai sessions                        # what runs on this host
 pvai watch                           # what an app would see, for checks
+pvai log [-f]                        # the daemon log (runtime dir, daemon.log); -f: last lines, then follow
 pvai send --voice <session> "text"   # a prompt without the app
 pvai propose <host>/<session> "text" # a message to another session, released by the owner in the app
 pvai propose <host>/<session> --file /abs/or/relative/path [--file ...] ["text"]  # the same with files (since 0.6.0)

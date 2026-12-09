@@ -75,6 +75,9 @@ so this path must hold up like ssh.
   (`pvai listen` exits 1 and shows it as
   `pvai: the daemon cannot listen on ADDR:7471: <that message> (see .../daemon.log)`;
   the daemon's `listening` answer carries it as `error`, for the local CLI only).
+  `pvai log` (since next version) prints that `daemon.log`, in the runtime
+  directory where the daemon and every `pvai run` append to it; `pvai log -f`
+  prints its last 50 lines and follows what is added.
 - Announcing (since 0.9.3): the host announces itself on the local network
   (see "Local discovery") while direct access listens, unless the owner
   turned that off: `pvai listen ADDR[:PORT] --no-announce` (or `--announce`),

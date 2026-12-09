@@ -89,6 +89,7 @@ const char *kUsage =
     "       pvai install claude|codex|kimi             install an assistant for this user (as the app can)\n"
     "       pvai login claude|codex|kimi               log it in: shows a link and a code\n"
     "       pvai watch                                 print what the daemon tells apps\n"
+    "       pvai log [-f]                              print the daemon log (with -f: the last lines, then follow)\n"
     "       pvai --version | version                   print the version\n";
 
 const char *kHookEvents[] = {"SessionStart", "UserPromptSubmit", "Stop", "Notification", "PermissionRequest"};
@@ -578,6 +579,52 @@ int runPropose(const std::string &to, std::string text, bool fromStdin, const st
 // pvai daemon stop|restart [--force]: refused while prompts are queued (they
 // live in the daemon's memory), unless forced; then the dropped ones are
 // listed. restart starts a new daemon once the old one has let go.
+// `pvai log [-f]`: the daemon's log, where the daemon and the wrappers write it.
+// Without -f the whole file; with -f its last 50 lines, then what is added
+// (also across the rotation to daemon.log.old).
+int runLog(bool follow)
+{
+    const std::string path = runtimeDir() + "/daemon.log";
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        std::fprintf(stderr, "pvai: no daemon log at %s\n", path.c_str());
+        return 1;
+    }
+    std::string text((std::istreambuf_iterator<char>(in)), {});
+    std::size_t from = 0;
+    if (follow) {
+        int lines = 0;
+        from = text.size();
+        while (from > 0 && lines <= 50)
+            if (text[--from] == '\n')
+                ++lines;
+        if (lines > 50)
+            ++from;
+    }
+    std::fwrite(text.data() + from, 1, text.size() - from, stdout);
+    std::fflush(stdout);
+    if (!follow)
+        return 0;
+    std::uintmax_t at = text.size();
+    for (;;) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        std::error_code ec;
+        const auto size = std::filesystem::file_size(path, ec);
+        if (ec)
+            continue;
+        if (size < at)
+            at = 0; // rotated: the new file is read from its start
+        if (size == at)
+            continue;
+        std::ifstream more(path, std::ios::binary);
+        more.seekg(static_cast<std::streamoff>(at));
+        std::string added((std::istreambuf_iterator<char>(more)), {});
+        std::fwrite(added.data(), 1, added.size(), stdout);
+        std::fflush(stdout);
+        at += added.size();
+    }
+}
+
 int runDaemonControl(bool restart, bool force)
 {
     bool refused = false;
@@ -1560,6 +1607,8 @@ int main(int argc, char **argv)
         }
         if (verb == "sessions")
             return localClient(nullptr, false);
+        if (verb == "log" && (args.size() == 1 || (args.size() == 2 && args[1] == "-f")))
+            return runLog(args.size() == 2);
         if (verb == "answer" && args.size() == 3)
             return localClient({{"type", "answer"}, {"ref", "cli"}, {"session", args[1]}, {"choice", args[2]}}, false);
         if (verb == "forget" && args.size() == 3)
