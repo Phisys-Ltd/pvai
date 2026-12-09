@@ -2179,6 +2179,9 @@ void ClaudeSession::runEscapeChecks(Clock::time_point now)
     const bool fromApp = forceIdle_;
     host_.log(id_ + ": Esc ended the turn" + (seen ? " (the transcript says so)" : fromApp ? " (forced idle, no mark in the transcript)" : ""));
     state_ = "idle";
+    screenBusy_ = false;
+    if (workingSince_)
+        workingSince_ = Clock::now(); // the status line outlives the Esc by a moment: not a new turn
     limited_ = nullptr;
     turnOver();
     submitDeadline_.reset();
