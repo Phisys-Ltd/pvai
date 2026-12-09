@@ -115,6 +115,7 @@ private:
     bool notDeliveredByReturn(const std::string &screen, const std::string &reason);
     bool notDeliveredForTest(const std::string &screen, const std::string &code);
     static std::string undeliveredMessage(const std::string &reason, bool stands);
+    std::string staleNote() const;
     void dropUndelivered();
     void dropStuck(const std::string &why, bool fromQueue = true);
     void revealRetry();

@@ -430,7 +430,10 @@ daemon knows every live one on its host.
   `return-ignored` for a Return Claude Code did not take, or
   `update-installed` (see above); `null` from an old wrapper; `message` one
   plain English sentence for it (`The prompt stands in the box, not sent.`
-  when the prompt stands unsent in the box); `screen` the lower part of the
+  when the prompt stands unsent in the box; since next version, when the
+  session's `pvai run` is not the daemon's version, it ends with ` This
+  session's pvai run is X, the daemon Y: stop the session and start it
+  again.`, the same fact `Session.stale` carries); `screen` the lower part of the
   screen, as `dialogInfo.text` of a `screen` dialog is, for a "show screen"
   view. `inBox` is `true` exactly when the prompt stands unsent in
   Claude Code's box (then `message` is the sentence above; `reason` stays the

@@ -1829,6 +1829,21 @@ esac
               "and the stuck attention as before");
     }
 
+    // A wrapper of another version says so in the undelivered dialog's message.
+    {
+        LineClient ow;
+        ow.send({{"type", "register"}, {"version", "0.9.5"}, {"id", "wold"}, {"cwd", project}, {"label", "old"}, {"restart", true}, {"verify", true}, {"clear", true}});
+        hook("wold", {{"hook_event_name", "SessionStart"}, {"session_id", "old-1"}, {"source", "startup"}});
+        check(!waitSession(a, "wold", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "old wrapper: idle");
+        a.send({{"type", "testUndelivered"}, {"ref", 1690}, {"session", "wold"}, {"reason", "no-box"}, {"inBox", false}});
+        check(!a.next("testArmed", [](const json &m) { return m.value("ref", 0) == 1690; }).empty(), "old wrapper: armed");
+        a.send({{"type", "prompt"}, {"ref", 1691}, {"session", "wold"}, {"text", "alt"}});
+        const json card = waitSession(a, "wold", [](const json &s) { return s.value("dialog", json()) == "undelivered"; });
+        const std::string message = sub(card, "dialogInfo").value("message", "");
+        check(message.find("The prompt box was not visible.") == 0 && message.find("pvai run is 0.9.5, the daemon " + std::string(kVersion)) != std::string::npos,
+              "old wrapper: the dialog names both versions: " + message);
+    }
+
     // The hidden test hook (pvai test-undelivered): the next prompt ends undelivered.
     {
         LineClient tw;

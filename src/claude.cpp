@@ -1471,7 +1471,7 @@ void ClaudeSession::onTyped(bool ok, const std::string &screen, const std::strin
             // The box shows the prompt by the wrapper's word, whatever the screen read says.
             if (dialog_ == "undelivered" && dialogInfo_.is_object() && !dialogInfo_.value("inBox", false)) {
                 dialogInfo_["inBox"] = true;
-                dialogInfo_["message"] = undeliveredMessage(reason, true);
+                dialogInfo_["message"] = undeliveredMessage(reason, true) + staleNote();
             }
             return;
         }
@@ -1669,7 +1669,7 @@ bool ClaudeSession::notDelivered(const std::string &screen, bool retry, bool qui
         dialog_ = "undelivered";
         dialogInfo_ = {{"text", cut(text, 300)},
                        {"reason", giveUp->empty() ? json() : json(*giveUp)},
-                       {"message", undeliveredMessage(*giveUp, !stands.empty())},
+                       {"message", undeliveredMessage(*giveUp, !stands.empty()) + staleNote()},
                        {"inBox", !stands.empty()},
                        {"screen", lower}};
         attention("undelivered", cut(text, 40));
@@ -1688,6 +1688,13 @@ bool ClaudeSession::notDelivered(const std::string &screen, bool retry, bool qui
     }
     changed();
     return false;
+}
+
+// A session whose `pvai run` is not the daemon's version says so where the
+// owner reads why a prompt did not go in (`Session.stale` says it in the list).
+std::string ClaudeSession::staleNote() const
+{
+    return wrapperVersion_ == kVersion ? std::string() : std::string(" This session's pvai run is ") + (wrapperVersion_.empty() ? std::string("older than 0.5.52") : wrapperVersion_) + ", the daemon " + kVersion + ": stop the session and start it again.";
 }
 
 // One plain sentence for the owner, for each reason the prompt did not go in.
