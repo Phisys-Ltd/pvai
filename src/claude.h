@@ -224,6 +224,7 @@ private:
     void questionAnswered(bool advance);
     std::optional<Prompt> inFlight_;
     std::optional<Clock::time_point> typedDeadline_;
+    std::optional<Prompt> slashPrompt_; // the pending slash or shell command as typed, for one retype
     bool snapshotPending_ = false;
     bool blocked_ = false;
     bool blockedByReturn_ = false; // blocked because Claude Code did not take a Return (the prompt was tried once)

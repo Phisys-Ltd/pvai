@@ -2586,14 +2586,25 @@ esac
         sw.send({{"type", "typed"}, {"ok", true}});
         check(!waitSession(a, "wstuck", [](const json &s) { return s.value("state", "") == "busy"; }).empty(), "busy while the command is pending");
         sw.send({{"type", "submitted"}, {"ok", false}, {"screen", "SECRET talk above\n\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\n\xE2\x9D\xAF /context\n\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\n  ? for shortcuts"}});
-        const json stuck = a.next("attention", [](const json &m) { return m.value("kind", "") == "stuck"; }, 2000);
-        check(stuck.value("text", "") == "/context", "the app is told: " + stuck.dump());
+        // The first failure types it once more; the second waits for the owner.
+        check(sw.next("type").value("text", "") == "/context", "the slash command is typed once more");
         {
             const std::string log = readFile(daemonLog);
             check(log.find("[screen: \xE2\x9D\xAF /context | ? for shortcuts]") != std::string::npos && log.find("SECRET talk") == std::string::npos,
                   "the log shows the box and footer of the stuck command, not the conversation above");
         }
-        check(!waitSession(a, "wstuck", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "idle after the stuck command");
+        sw.send({{"type", "typed"}, {"ok", true}});
+        sw.send({{"type", "submitted"}, {"ok", false}});
+        const json stuck = a.next("attention", [](const json &m) { return m.value("kind", "") == "undelivered"; }, 2000);
+        check(stuck.value("text", "") == "/context", "the second failure tells the app: " + stuck.dump());
+        json waits = waitSession(a, "wstuck", [](const json &s) { return s.value("dialog", json()) == "undelivered"; });
+        check(!waits.empty() && sub(waits, "dialogInfo").value("text", "") == "/context" && waits.value("queued", 0) == 1,
+              "the command waits as an undelivered prompt: " + waits.dump());
+        check(sw.next("type", {}, 1500).empty(), "it is not typed a third time by itself");
+        a.send({{"type", "interrupt"}, {"ref", 79}, {"session", "wstuck"}});
+        check(!a.next("dropped", [](const json &m) { return m["prompts"][0].value("ref", 0) == 80; }, 3000).empty(), "the owner can give it up");
+        check(!waitSession(a, "wstuck", [](const json &s) { return s.value("state", "") == "idle" && s.value("dialog", json()).is_null(); }).empty(), "idle after the stuck command");
+        hook("wstuck", {{"hook_event_name", "Stop"}, {"session_id", "stuck-1"}, {"last_assistant_message", "x"}}); // the hold after a refused Return ends
         // (b) a prompt whose Return did not take: never typed again by
         // itself (Claude Code may have taken it after all); the owner sees it
         a.send({{"type", "prompt"}, {"ref", 81}, {"session", "wstuck"}, {"text", "eins"}});

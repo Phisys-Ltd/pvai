@@ -383,6 +383,7 @@ void ClaudeSession::markSlash(const Prompt &prompt)
     slashMark_ = localDone();
     slashSince_ = Clock::now();
     slashText_ = prompt.text;
+    slashPrompt_ = prompt;
     slashCompact_ = prompt.text == "/compact" || prompt.text.rfind("/compact ", 0) == 0;
     compactMark_ = tail_.compactions();
     // A /model or /effort that goes in has 30 s to show its output (see the tick).
@@ -1843,10 +1844,31 @@ void ClaudeSession::onSubmitted(bool ok, const std::string &why, const std::stri
     if (slashPending_) {
         host_.log(id_ + ": " + cut(slashText_, 40) + " stayed in the prompt box, cleared" + boxAndFooter(screen));
         slashPending_ = false;
+        const bool retype = slashPrompt_ && !slashModel_ && !slashEffort_ && !slashPrompt_->modelSwitch;
         if (slashModel_)
             modelDone("failed", "did not run");
         if (slashEffort_)
             effortDone("failed", "did not run");
+        // The Return did not take and the box is emptied: typed once more; the
+        // second failure waits for the owner like any prompt that did not go in
+        // (/model and /effort have their own outcome and are not retyped).
+        if (retype) {
+            Prompt prompt = *slashPrompt_;
+            slashPrompt_.reset();
+            if (state_ == "busy")
+                state_ = "idle";
+            turnOver();
+            queue_.push_front(prompt);
+            if (++queue_.front().returnFailures < 2) {
+                host_.log(id_ + ": " + cut(prompt.text, 40) + " is typed once more");
+                deliver();
+            } else if (!notDeliveredByReturn("Claude Code did not take the Return for:\n" + cut(prompt.text, 40), "")) {
+                attention("stuck", cut(prompt.text, 40));
+            }
+            changed();
+            return;
+        }
+        slashPrompt_.reset();
         if (state_ == "busy") {
             state_ = "idle";
             turnOver();
