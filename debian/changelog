@@ -1,3 +1,15 @@
+pvai (0.10.2-1) trixie; urgency=medium
+
+  * The wrapper's submit check waits up to 14 s for Return to take; the daemon waits up to 12 s for the wrapper's typed reply.
+  * A slash command whose Return did not take is typed once more, then offered in the undelivered dialog if submission still fails.
+  * Turns that no hook announced are detected from the screen; a status line left behind after Esc does not start a new turn.
+  * The undelivered dialog names both versions when a session uses an out-of-date wrapper.
+  * pvai log prints the daemon log; pvai log -f follows it.
+  * The StopFailure hook and transcript API-error lines end failed turns instead of leaving them busy.
+  * Login failures are logged, keep the prompt, and offer it again after login in an undelivered dialog with reason login.
+
+ -- Marius Schumacher <marius.schumacher@phisys.com>  Thu, 10 Dec 2026 11:36:00 +0100
+
 pvai (0.10.1-1) trixie; urgency=medium
 
   * Typed prompts: transient failures (drawing, typing, held) no longer count as strikes; they are retried for up to 120 s.
