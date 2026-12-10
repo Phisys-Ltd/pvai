@@ -92,7 +92,7 @@ const char *kUsage =
     "       pvai log [-f]                              print the daemon log (with -f: the last lines, then follow)\n"
     "       pvai --version | version                   print the version\n";
 
-const char *kHookEvents[] = {"SessionStart", "UserPromptSubmit", "Stop", "Notification", "PermissionRequest"};
+const char *kHookEvents[] = {"SessionStart", "UserPromptSubmit", "Stop", "StopFailure", "Notification", "PermissionRequest"};
 
 std::string shellQuote(const std::string &text)
 {

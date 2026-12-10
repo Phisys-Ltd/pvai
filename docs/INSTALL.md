@@ -124,7 +124,7 @@ same when something is missing. That adds an entry `'<path>/pvai' hook` (the pat
 e.g. `/opt/homebrew/bin/pvai`, when that links to this very file, so a Homebrew
 upgrade does not break it) to
 the hook events `SessionStart`, `UserPromptSubmit`, `Stop`,
-`Notification` and `PermissionRequest`, and sets `statusLine` to `'<path>/pvai' statusline`. A status
+`StopFailure`, `Notification` and `PermissionRequest`, and sets `statusLine` to `'<path>/pvai' statusline`. A status
 line you already had keeps printing: pvai calls it through
 `pvai statusline --chain '<your command>'`. Nothing else in the file
 changes. A symlinked `settings.json` is written at its target. The first original is kept as

@@ -475,8 +475,9 @@ void TranscriptTail::resetState()
     retryChanges_ = 0;
     limitedAt_.clear();
     limitHits_ = limitClears_ = turnEndCount_ = 0;
-    authFailures_ = replies_ = 0;
+    authFailures_ = replies_ = apiErrors_ = 0;
     authFailedAt_.clear();
+    apiErrorAt_.clear();
     turnRunning_ = turnEnds_ = windowed_ = false;
     noteAt_ = runAt_ = 0;
     queued_.clear();
@@ -704,9 +705,15 @@ void TranscriptTail::take(const json &line, std::vector<json> &out)
         return;
     }
     if (type == "assistant" && !flag(line, "isSidechain")) {
-        if (flag(line, "isApiErrorMessage")) {
+        // The error text Claude Code writes when the API (or its login) ended
+        // the turn; `error` alone (without the flag) is the same line.
+        if (flag(line, "isApiErrorMessage") || str(line, "error") == "authentication_failed") {
             const json status = member(line, "apiErrorStatus");
             const std::string error = str(line, "error"), apiError = str(line, "apiError");
+            if (apiError != "usage_limit_reached" && apiError != "model_requires_usage_credits") { // those wait for a reset
+                ++apiErrors_;
+                apiErrorAt_ = str(line, "timestamp");
+            }
             // A numeric status other than 401 (a Cloudflare 403 page is written
             // with error "authentication_failed" too) is no login problem.
             const bool otherStatus = status.is_number() && status != 401;

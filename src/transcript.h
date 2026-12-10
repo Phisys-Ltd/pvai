@@ -135,6 +135,11 @@ public:
     std::size_t authFailures() const { return authFailures_; }
     const std::string &authFailedAt() const { return authFailedAt_; }
     std::size_t replies() const { return replies_; }
+    // Any API error that ended a turn (an assistant line with
+    // `isApiErrorMessage`, a usage limit excepted: Claude Code waits for its
+    // reset), and when it was written.
+    std::size_t apiErrors() const { return apiErrors_; }
+    const std::string &apiErrorAt() const { return apiErrorAt_; }
     // The API retry Claude Code reports as it waits: a `system` line with
     // subtype api_error ({"attempt", "of", "at" (epoch seconds), "status",
     // "text"}, each left out when the line lacks it). Null again once an
@@ -187,7 +192,8 @@ private:
     std::size_t retryChanges_ = 0;
     std::string limitedAt_;
     std::size_t limitHits_ = 0, limitClears_ = 0, turnEndCount_ = 0;
-    std::size_t authFailures_ = 0, replies_ = 0;
+    std::size_t authFailures_ = 0, replies_ = 0, apiErrors_ = 0;
+    std::string apiErrorAt_;
     std::string authFailedAt_;
     bool turnRunning_ = false, turnEnds_ = false, windowed_ = false;
     long long runAt_ = 0;  // the last line that said running was written then

@@ -947,17 +947,18 @@ void ClaudeSession::onHook(const json &event)
     const bool screenDialog = dialog_ == "screen"; // a dialog before the start (add-dir) read off the screen
     if (name == "SessionStart" && screenDialog)
         host_.log(id_ + ": SessionStart hook arrived while in a screen dialog");
-    if (name == "UserPromptSubmit" || name == "Stop" || name == "SessionStart") // only these end a dialog
+    const bool stopLike = name == "Stop" || name == "StopFailure"; // StopFailure: an API error ended the turn, instead of a Stop
+    if (name == "UserPromptSubmit" || stopLike || name == "SessionStart") // only these end a dialog
         dialog_.clear();
     screenBusy_ = false; // a hook speaks for the turn now
     if (workingSince_)
         workingSince_ = Clock::now(); // the status line may outlive the hook by a moment
-    if (name == "UserPromptSubmit" || name == "Stop" || name == "SessionStart")
+    if (name == "UserPromptSubmit" || stopLike || name == "SessionStart")
         held_ = false; // Claude Code works again: a queue held back after refused Returns may go on
     bool typingNow = false; // a Stop while our prompt is still being typed by the wrapper
     std::optional<Prompt> confirmed; // the prompt this hook confirms, when the daemon typed it
     const bool refused = blocked_; // a check said no to a typed prompt, and the retry is pending
-    if (name == "UserPromptSubmit" || name == "Stop" || name == "SessionStart") {
+    if (name == "UserPromptSubmit" || stopLike || name == "SessionStart") {
         blocked_ = false; // the prompt is Claude's again
         blockedByReturn_ = false;
         blockReason_.clear();
@@ -965,7 +966,7 @@ void ClaudeSession::onHook(const json &event)
         retryAt_.reset();
         // A Stop of an earlier turn while the wrapper is still typing our
         // prompt says nothing about it: the wrapper's answer decides.
-        typingNow = name == "Stop" && inFlight_ && typedDeadline_;
+        typingNow = stopLike && inFlight_ && typedDeadline_;
         if (!typingNow)
             typedDeadline_.reset();
         if (name == "UserPromptSubmit") {
@@ -983,7 +984,7 @@ void ClaudeSession::onHook(const json &event)
             delivered();
         } else if (typingNow) {
             // kept in flight: pushed back and typed again it would run twice
-        } else if (inFlight_ && (queuedInClaude_ || returnWent_) && name == "Stop") {
+        } else if (inFlight_ && (queuedInClaude_ || returnWent_) && stopLike) {
             // The wrapper pressed Return (`submitted`) while a turn was still
             // running: this Stop is that turn's, not proof that ours failed.
             // Claude Code holds it in its own queue even when the transcript
@@ -1016,6 +1017,17 @@ void ClaudeSession::onHook(const json &event)
     } else if (name == "Stop" && limited_.is_object() && limitAhead(limited_)) {
         // The limit ended the turn in the file, but Claude Code goes on by
         // itself at the reset: stay busy until it does.
+    } else if (name == "StopFailure") {
+        // An API error ended the turn (rate limit, overload, a login that
+        // ran out): there is no Stop after it. The turn is over, nothing is said.
+        const std::string error = str(event, "error");
+        host_.log(id_ + ": StopFailure (" + (error.empty() ? "unknown" : error) + ")");
+        if (typingNow || (limited_.is_object() && limitAhead(limited_))) {
+            // the wrapper still holds our prompt (this is an earlier turn's), or
+            // the usage limit holds the turn until its reset: busy stays
+        } else {
+            apiErrorEnded(error);
+        }
     } else if (name == "Stop") {
         // A Stop while idle ends a turn no prompt started (a background task
         // or agent came back) that the transcript read had not shown yet:
@@ -2235,8 +2247,26 @@ void ClaudeSession::catchUp()
     endMark_ = tail_.turnEndCount();
 }
 
+// A turn ended in an API error: the StopFailure hook says so, and the error
+// line in the transcript before it (an older Claude Code has no such hook).
+// Busy becomes idle at once and the turn is over; nothing is spoken.
+void ClaudeSession::apiErrorEnded(const std::string &error)
+{
+    if (state_ == "busy" && !slashPending_) {
+        host_.log(id_ + ": the turn ended in an API error" + (error.empty() ? "" : " (" + error + ")"));
+        state_ = "idle";
+        screenBusy_ = false;
+        limited_ = nullptr;
+        forceIdle_ = false;
+        submitDeadline_.reset();
+        stopCheck_.reset();
+        turnOver();
+    }
+}
+
 void ClaudeSession::syncMarks()
 {
+    errorMark_ = tail_.apiErrors();
     hitMark_ = tail_.limitHits();
     clearMark_ = tail_.limitClears();
     endMark_ = tail_.turnEndCount();
@@ -2332,7 +2362,7 @@ void ClaudeSession::pollTranscript()
     // The usage limit: hit (busy until the reset), gone on, or a turn end
     // the Stop hook should have followed.
     if (tail_.limitHits() < hitMark_ || tail_.limitClears() < clearMark_ || tail_.turnEndCount() < endMark_
-        || tail_.authFailures() < authMark_ || tail_.replies() < replyMark_) { // another file
+        || tail_.authFailures() < authMark_ || tail_.replies() < replyMark_ || tail_.apiErrors() < errorMark_) { // another file
         syncMarks();
         limited_ = nullptr;
     }
@@ -2357,6 +2387,16 @@ void ClaudeSession::pollTranscript()
         authMark_ = tail_.authFailures();
         if (freshLine(tail_.authFailedAt()))
             loginAttention("Claude Code is not logged in, or its login has expired.");
+    }
+    // An API error line written just now ends a running turn, as StopFailure
+    // does (and before it: the line is written first).
+    if (tail_.apiErrors() != errorMark_) {
+        errorMark_ = tail_.apiErrors();
+        if (freshLine(tail_.apiErrorAt()) && state_ == "busy" && !slashPending_) {
+            apiErrorEnded("transcript");
+            deliver();
+            changed();
+        }
     }
     if (tail_.limitHits() != hitMark_) {
         hitMark_ = tail_.limitHits();
