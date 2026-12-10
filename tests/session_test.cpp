@@ -3127,6 +3127,67 @@ esac
     check(a.next("rejected", [](const json &m) { return m.value("ref", 0) == 37; }).value("reason", "") == "already-installed",
           "a second install: already-installed");
 
+    LineClient loginWrapper; // the session whose turn failed on its login, kept alive until the login below is done
+    // A turn that ends in an API error: the StopFailure hook (instead of a Stop), or the error line in the transcript
+    // (an older Claude Code), ends it without the owner's Esc.
+    {
+        auto isoNow = [] {
+            std::time_t t = std::time(nullptr);
+            char buffer[40];
+            std::strftime(buffer, sizeof buffer, "%Y-%m-%dT%H:%M:%S.000Z", std::gmtime(&t));
+            return std::string(buffer);
+        };
+        const std::string errFile = home + "/elsewhere/apierr.jsonl";
+        writeFile(errFile, R"({"type":"system","subtype":"turn_duration","isSidechain":false})" "\n");
+        LineClient ew;
+        ew.send({{"type", "register"}, {"version", kVersion}, {"id", "wapierr"}, {"cwd", project}, {"label", "apierr"}, {"restart", true}, {"verify", true}});
+        hook("wapierr", {{"hook_event_name", "SessionStart"}, {"session_id", "apierr-1"}, {"source", "startup"}, {"transcript_path", errFile}});
+        check(!waitSession(a, "wapierr", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "api error: session idle");
+        a.send({{"type", "prompt"}, {"ref", 1301}, {"session", "wapierr"}, {"text", "eins"}});
+        check(ew.next("type").value("text", "") == "eins", "api error: typed");
+        ew.send({{"type", "typed"}, {"ok", true}});
+        hook("wapierr", {{"hook_event_name", "UserPromptSubmit"}, {"session_id", "apierr-1"}, {"prompt", "eins"}});
+        check(!waitSession(a, "wapierr", [](const json &s) { return s.value("state", "") == "busy"; }).empty(), "api error: busy");
+        hook("wapierr", {{"hook_event_name", "StopFailure"}, {"session_id", "apierr-1"}, {"error", "server_error"}, {"last_assistant_message", "API Error: 500"}});
+        check(!waitSession(a, "wapierr", [](const json &s) { return s.value("state", "") == "idle"; }).empty(),
+              "StopFailure (server_error) ends the turn: idle without Esc");
+        check(readFile(daemonLog).find("apierr: StopFailure (server_error)") != std::string::npos, "StopFailure is logged");
+        // The transcript's error line alone (no hook).
+        a.send({{"type", "prompt"}, {"ref", 1302}, {"session", "wapierr"}, {"text", "zwei"}});
+        check(ew.next("type").value("text", "") == "zwei", "api error: typed again");
+        ew.send({{"type", "typed"}, {"ok", true}});
+        hook("wapierr", {{"hook_event_name", "UserPromptSubmit"}, {"session_id", "apierr-1"}, {"prompt", "zwei"}});
+        check(!waitSession(a, "wapierr", [](const json &s) { return s.value("state", "") == "busy"; }).empty(), "api error: busy again");
+        std::ofstream(errFile, std::ios::app) << R"({"type":"assistant","uuid":"e1","timestamp":")" << isoNow()
+                                              << R"(","isApiErrorMessage":true,"error":"unknown","apiErrorStatus":529,"message":{"content":[{"type":"text","text":"API Error: Overloaded"}]}})" "\n";
+        check(!waitSession(a, "wapierr", [](const json &s) { return s.value("state", "") == "idle"; }, 5000).empty(),
+              "the API error line in the transcript ends the turn: idle without Esc");
+
+        // An authentication failure: the login signal, the turn over, the prompt kept (no UserPromptSubmit came, as in the field).
+        const std::string loginFile = home + "/elsewhere/loginerr.jsonl";
+        writeFile(loginFile, R"({"type":"system","subtype":"turn_duration","isSidechain":false})" "\n");
+        loginWrapper.send({{"type", "register"}, {"version", kVersion}, {"id", "wlogin"}, {"cwd", project}, {"label", "login"}, {"restart", true}, {"verify", true}});
+        hook("wlogin", {{"hook_event_name", "SessionStart"}, {"session_id", "login-1"}, {"source", "startup"}, {"transcript_path", loginFile}});
+        check(!waitSession(a, "wlogin", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "login failure: session idle");
+        a.drain();
+        a.send({{"type", "prompt"}, {"ref", 1303}, {"session", "wlogin"}, {"text", "bitte"}});
+        check(loginWrapper.next("type").value("text", "") == "bitte", "login failure: typed");
+        loginWrapper.send({{"type", "typed"}, {"ok", true}});
+        loginWrapper.send({{"type", "submitted"}, {"ok", true}});
+        std::ofstream(loginFile, std::ios::app) << R"({"type":"assistant","uuid":"l1","timestamp":")" << isoNow()
+                                                << R"(","error":"authentication_failed","isApiErrorMessage":true,"message":{"content":[{"type":"text","text":"Login reached its time limit \u00b7 Please run /login"}]}})" "\n";
+        check(!a.next("attention", [](const json &m) { return m.value("session", "") == "wlogin" && m.value("kind", "") == "login"; }, 5000).empty(),
+              "an authentication error without a status gives the login attention");
+        check(!waitSession(a, "wlogin", [](const json &s) { return s.value("state", "") == "idle"; }, 5000).empty(),
+              "login failure: the turn is over without Esc");
+        hook("wlogin", {{"hook_event_name", "StopFailure"}, {"session_id", "login-1"}, {"error", "authentication_failed"}});
+        check(waitSession(a, "wlogin", [](const json &s) { return s.value("state", "") != "idle" || s.value("queued", 0) != 0; }, 1000).empty(),
+              "login failure: idle, nothing queued, not typed again");
+        check(loginWrapper.next("type", {}, 800).empty(), "login failure: the prompt is not sent by itself");
+        check(readFile(daemonLog).find("wlogin: login problem: Claude Code is not logged in, or its login has expired.") != std::string::npos,
+              "the login problem is logged");
+    }
+
     // Logins: Codex's device code; Claude Code's link and the code back.
     a.send({{"type", "login"}, {"ref", 38}, {"assistant", "codex"}});
     json login = a.next("login", [](const json &m) { return m.value("assistant", "") == "codex" && !m.value("code", json()).is_null(); });
@@ -3148,6 +3209,19 @@ esac
     a.send({{"type", "login-code"}, {"ref", 40}, {"assistant", "claude"}, {"code", "good#s1"}});
     login = a.next("login", [](const json &m) { return m.value("assistant", "") == "claude" && m.value("state", "") == "done"; }, 5000);
     check(!login.empty(), "the code goes in, the login is done");
+    {
+        // The prompt whose turn failed on the login is offered now, behind the undelivered dialog, reason login.
+        const json card = waitSession(a, "wlogin", [](const json &s) { return s.value("dialog", json()) == "undelivered"; }, 5000);
+        check(!card.empty() && sub(card, "dialogInfo").value("reason", "") == "login" && sub(card, "dialogInfo").value("text", "") == "bitte"
+                  && sub(card, "dialogInfo").value("message", "").rfind("Claude Code was not logged in; send it again?", 0) == 0,
+              "after the login: the undelivered dialog with reason login: " + card.dump());
+        check(loginWrapper.next("type", {}, 800).empty(), "still not sent by itself");
+        a.send({{"type", "answer"}, {"ref", 1304}, {"session", "wlogin"}, {"choice", "send"}});
+        const json again = loginWrapper.next("type");
+        check(again.value("text", "") == "bitte" && !again.value("verify", true), "answer send types it: " + again.dump());
+        hook("wlogin", {{"hook_event_name", "UserPromptSubmit"}, {"session_id", "login-1"}, {"prompt", "bitte"}});
+        hook("wlogin", {{"hook_event_name", "Stop"}, {"session_id", "login-1"}, {"last_assistant_message", "Ok."}});
+    }
     check(!a.next("assistants", [](const json &m) {
               const json list = m.value("assistants", json::array());
               return !list.empty() && list[0].value("loggedIn", json()) == true && list[0].value("account", json()) == "claude.user@example.com";
@@ -4401,7 +4475,7 @@ esac
     check(out.find("hooks and status line") != std::string::npos && out.find("(Claude Code)") != std::string::npos,
           "pvai run writes missing hooks, then runs claude: " + out);
     const json written = json::parse(readFile(settings), nullptr, false);
-    check(written.is_object() && written.value("model", "") == "opus" && sub(written, "hooks").size() == 5
+    check(written.is_object() && written.value("model", "") == "opus" && sub(written, "hooks").size() == 6 && sub(written, "hooks").contains("StopFailure")
               && sub(written, "statusLine").value("command", "") == "'" + g_pvai + "' statusline --chain 'my-line'",
           "the rest of the file stays, the own status line is chained: " + written.dump());
     out = shell(g_pvai + " run -- claude --version");

@@ -304,7 +304,11 @@ daemon knows every live one on its host.
   - `starting`: wrapper up, Claude Code has not reported `SessionStart` yet.
   - `idle`: the prompt is free; a prompt is typed in at once.
   - `busy`: Claude is working on a turn; prompts are queued. A turn ends
-    with Claude Code's `Stop` hook, or when the owner interrupts it with Esc
+    with Claude Code's `Stop` hook, with its `StopFailure` hook (the turn
+    ended in an API error: a rate limit, an overload, a login that ran out;
+    it comes instead of `Stop`, and the error line the transcript gets
+    before it ends the turn too, for a Claude Code without that hook; since
+    next version), or when the owner interrupts it with Esc
     (seen in the transcript within about half a second). A typed prompt
     that Claude Code does not confirm with `UserPromptSubmit` within 25 s
     (it answers "Not logged in" without a hook, for one) ends the turn
@@ -430,8 +434,10 @@ daemon knows every live one on its host.
    "message": "The prompt box was not visible.", "screen": "Next steps:\n1. ..."}
   ```
   `text` is the prompt cut to 300 bytes (with `…` appended when cut); `reason` the wrapper's code,
-  `return-ignored` for a Return Claude Code did not take, or
-  `update-installed` (see above); `null` from an old wrapper; `message` one
+  `return-ignored` for a Return Claude Code did not take,
+  `update-installed` (see above), or (since next version) `login`: the
+  prompt's turn failed because Claude Code was not logged in (see "Login
+  problems"), `message` is `Claude Code was not logged in; send it again?`; `null` from an old wrapper; `message` one
   plain English sentence for it (`The prompt stands in the box, not sent.`
   when the prompt stands unsent in the box; since next version, when the
   session's `pvai run` is not the daemon's version, it ends with ` This
@@ -1374,7 +1380,8 @@ sentence) and a `start` refuses what it knows is not logged in:
   a turn that ended without error), the footer stopped saying so, or a login
   (also a `set-token`) went through on this host.
 - Claude Code: from the transcript, an assistant line with
-  `isApiErrorMessage: true` and `error: "authentication_failed"` (or
+  `isApiErrorMessage: true` and `error: "authentication_failed"` (since next version
+  `error` alone is enough; or
   `apiError` `authentication_failed`/`authentication_error`, or
   `apiErrorStatus: 401`) written in the last ten minutes; since 0.5.80 a
   numeric `apiErrorStatus` other than 401 (a Cloudflare 403 block page) is
@@ -1392,6 +1399,15 @@ sentence) and a `start` refuses what it knows is not logged in:
   stands above a free prompt box, or (since next version) while the footer
   under the box says "esc to interrupt". A wrapper that does not send it never
   lets the daemon give up a silent slash command.
+  The `StopFailure` hook with `error: "authentication_failed"` counts the
+  same (the daemon logs `login problem: ...` for every report, also one it
+  does not send again). The turn that failed on it ends at once (`idle`) and
+  its prompt is kept in memory, never typed again by itself: when a login
+  (or a `set-token`) goes through on this host and the session is `idle`, the
+  prompt comes back as the `undelivered` dialog with `dialogInfo.reason`
+  `login` (see "Delivery"), at the front of `queued`; `answer` `send` types it
+  without the check, `deny` gives it up. A session that is busy by then
+  reports the prompt as `dropped` instead. Slash commands are not kept.
 - Codex: as above, from `codexErrorInfo` of a failed turn or a refused
   turn/start.
 - Kimi: Kimi's authentication-required error to a prompt, as before.
