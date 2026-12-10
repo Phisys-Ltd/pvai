@@ -177,6 +177,8 @@ public:
     bool ended() const { return ended_; }
     // A login went through (or a turn worked): the next login problem is news again.
     void rearmLogin() { loginReported_ = false; }
+    // A login (or a stored token) went through on this host: a session may offer what the missing login cost it.
+    virtual void loginDone() {}
 
 protected:
     // Types the oldest queued prompt when the session's prompt is free.

@@ -320,6 +320,7 @@ void Session::attention(const std::string &kind, const std::string &text)
 
 void Session::loginAttention(const std::string &text)
 {
+    host_.log(id_ + ": login problem: " + text + (loginReported_ ? " (already reported)" : ""));
     if (loginReported_)
         return;
     loginReported_ = true;

@@ -966,6 +966,8 @@ void ClaudeSession::onHook(const json &event)
         retryAt_.reset();
         // A Stop of an earlier turn while the wrapper is still typing our
         // prompt says nothing about it: the wrapper's answer decides.
+        if (name == "StopFailure" && str(event, "error") == "authentication_failed")
+            keepForLogin(); // the login ran out: the prompt of this turn is kept for after the login
         typingNow = stopLike && inFlight_ && typedDeadline_;
         if (!typingNow)
             typedDeadline_.reset();
@@ -981,6 +983,8 @@ void ClaudeSession::onHook(const json &event)
             confirmed = inFlight_;
             if (!confirmed)
                 typedText_.clear(); // a prompt the owner typed started this turn
+            loginPrompt_.reset(); // a new turn: what an earlier login failure kept is stale
+            turnPrompt_ = confirmed ? confirmed : [&] { Prompt p; p.text = str(event, "prompt"); return std::optional<Prompt>(p); }();
             delivered();
         } else if (typingNow) {
             // kept in flight: pushed back and typed again it would run twice
@@ -1022,6 +1026,8 @@ void ClaudeSession::onHook(const json &event)
         // ran out): there is no Stop after it. The turn is over, nothing is said.
         const std::string error = str(event, "error");
         host_.log(id_ + ": StopFailure (" + (error.empty() ? "unknown" : error) + ")");
+        if (error == "authentication_failed")
+            loginAttention("Claude Code is not logged in, or its login has expired.");
         if (typingNow || (limited_.is_object() && limitAhead(limited_))) {
             // the wrapper still holds our prompt (this is an earlier turn's), or
             // the usage limit holds the turn until its reset: busy stays
@@ -1037,6 +1043,7 @@ void ClaudeSession::onHook(const json &event)
         limited_ = nullptr;
         state_ = "idle";
         forceIdle_ = false;
+        turnPrompt_.reset();
         endSlash();
         say(str(event, "last_assistant_message"));
         if (typingNow)
@@ -1733,6 +1740,8 @@ std::string ClaudeSession::undeliveredMessage(const std::string &reason, bool st
         return "Claude Code did not take the Return.";
     if (reason == "update-installed")
         return "Claude Code installed an update and needs a restart.";
+    if (reason == "login")
+        return "Claude Code was not logged in; send it again?";
     return "The prompt could not be typed.";
 }
 
@@ -2264,6 +2273,39 @@ void ClaudeSession::apiErrorEnded(const std::string &error)
     }
 }
 
+// A turn failed because the login ran out: its prompt is kept (in memory,
+// never typed again by itself) and offered once a login went through.
+void ClaudeSession::keepForLogin()
+{
+    std::optional<Prompt> prompt = inFlight_ ? inFlight_ : turnPrompt_;
+    turnPrompt_.reset();
+    if (inFlight_)
+        delivered(); // it did go in; the app stops showing it as waiting
+    typedDeadline_.reset();
+    submitDeadline_.reset();
+    if (prompt && !isSlash(prompt->text) && !prompt->modelSwitch) {
+        host_.log(id_ + ": the prompt of the failed turn is kept until the login is done");
+        loginPrompt_ = std::move(prompt);
+    }
+}
+
+// A login went through (or a token was stored): the prompt a login failure
+// kept is offered to the owner, behind the `undelivered` dialog, never sent by itself.
+void ClaudeSession::loginDone()
+{
+    if (!loginPrompt_)
+        return;
+    Prompt prompt = std::move(*loginPrompt_);
+    loginPrompt_.reset();
+    if (state_ != "idle" || !dialog_.empty() || ended()) {
+        lost(prompt, "Claude Code was not logged in"); // busy with something else: the app may offer to resend
+        return;
+    }
+    host_.log(id_ + ": login done, the prompt of the failed turn is offered again");
+    queue_.push_front(std::move(prompt));
+    notDelivered("", false, false, "", std::string("login"));
+}
+
 void ClaudeSession::syncMarks()
 {
     errorMark_ = tail_.apiErrors();
@@ -2385,8 +2427,11 @@ void ClaudeSession::pollTranscript()
     }
     if (tail_.authFailures() != authMark_) {
         authMark_ = tail_.authFailures();
-        if (freshLine(tail_.authFailedAt()))
+        if (freshLine(tail_.authFailedAt())) {
             loginAttention("Claude Code is not logged in, or its login has expired.");
+            if (state_ == "busy" && !slashPending_)
+                keepForLogin(); // the turn is over (below): its prompt waits for the login
+        }
     }
     // An API error line written just now ends a running turn, as StopFailure
     // does (and before it: the line is written first).

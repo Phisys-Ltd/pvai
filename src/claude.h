@@ -31,6 +31,7 @@ public:
     const std::string &claudeSession() const { return claudeSession_; }
 
     std::string answer(const std::string &choice) override;
+    void loginDone() override;
     void interrupt() override;
     // Once Claude Code's own session id is known (`--resume` needs it), and
     // only under a wrapper that can (pvai 0.5.0 and later).
@@ -190,6 +191,10 @@ private:
     long long limitedSince_ = 0; // when limited_ was taken (unix seconds)
     void setLimited(const json &limited, long long since);
     void apiErrorEnded(const std::string &error);
+    // The prompt of the running turn (from UserPromptSubmit), and the one a
+    // login failure kept for after the login: in memory only.
+    std::optional<Prompt> turnPrompt_, loginPrompt_;
+    void keepForLogin();
     std::size_t hitMark_ = 0, clearMark_ = 0, endMark_ = 0, authMark_ = 0, replyMark_ = 0, retryMark_ = 0, errorMark_ = 0;
     bool loginSeen_ = false; // the footer shows "Not logged in" now
     // A turn ended in the transcript while busy: when to look whether the

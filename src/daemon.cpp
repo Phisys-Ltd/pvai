@@ -1712,8 +1712,10 @@ private:
     void rearmLogin(const std::string &assistant)
     {
         for (Session *s : sessions())
-            if (s->assistant() == assistant)
+            if (s->assistant() == assistant) {
                 s->rearmLogin();
+                s->loginDone();
+            }
     }
 
     json assistantsMessage() const
