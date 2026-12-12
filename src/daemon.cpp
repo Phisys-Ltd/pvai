@@ -1734,7 +1734,7 @@ private:
         }
         return {{"type", "welcome"}, {"host", hostName()}, {"user", userName()}, {"version", kVersion},
                 {"assistants", assistants}, {"installed", installed}, {"conversations", true},
-                {"peers", true}, {"forget", true}, {"model", true}, {"effort", true}, {"logout", true}, {"rename", true}, {"tokenLogin", true},
+                {"peers", true}, {"forget", true}, {"model", true}, {"effort", true}, {"usageReset", true}, {"logout", true}, {"rename", true}, {"tokenLogin", true},
                 {"upload", {{"maxFile", kMaxUploadFile}, {"maxSession", kMaxUploadSession},
                             {"maxProposal", proposalLimits().proposal}, {"maxOutbox", proposalLimits().outbox}}},
                 {"proposalFiles", true}, {"fetch", {{"maxFile", kMaxUploadFile}}}, {"skill", skill_}};
@@ -1751,7 +1751,7 @@ private:
         }
         for (json &assistant : welcome["assistants"])
             assistant["account"] = nullptr;
-        for (const char *key : {"conversations", "peers", "forget", "model", "effort", "logout", "rename", "tokenLogin", "proposalFiles"})
+        for (const char *key : {"conversations", "peers", "forget", "model", "effort", "usageReset", "logout", "rename", "tokenLogin", "proposalFiles"})
             welcome[key] = false;
         welcome.erase("skill"); // the owner's home paths
         welcome.erase("user");      // the owner's login name
@@ -2243,6 +2243,7 @@ private:
                      return std::string("bad-effort");
                  return s.setEffort(effort, ref);
              }},
+            {"usageReset", nullptr, [](Session &s, const json &m, const json &ref) { return s.usageReset(str(m, "creditId"), ref); }},
             {"answer", "answered", [](Session &s, const json &m, const json &) { return s.answer(m.value("choice", "")); }},
             {"stop", "stopping", [](Session &s, const json &, const json &) { return s.stop(); }},
             {"interrupt", "interrupting",

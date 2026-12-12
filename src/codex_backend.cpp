@@ -261,6 +261,7 @@ CodexSession::CodexSession(Host &host, CodexBackend &backend, const json &thread
               {"context", nullptr},
               {"fiveHour", backend.limits()["fiveHour"]},
               {"sevenDay", backend.limits()["sevenDay"]},
+              {"resets", backend.limits()["resets"]},
               {"costUsd", nullptr},
               {"version", backend.serverVersion().empty() ? json() : json(backend.serverVersion())}};
     if (const json context = rolloutContext(str(thread, "path")); !context.is_null())
@@ -680,7 +681,25 @@ void CodexSession::setLimits(const json &limits)
 {
     usage_["fiveHour"] = limits["fiveHour"];
     usage_["sevenDay"] = limits["sevenDay"];
+    usage_["resets"] = limits["resets"];
     usageChanged();
+}
+
+// Redeems a rate-limit reset credit of the account (`creditId`: that one,
+// empty: the app server's pick); the outcome follows as a `usageReset` event.
+std::string CodexSession::usageReset(const std::string &creditId, const json &ref)
+{
+    if (!backend_.ready())
+        return "not-ready";
+    backend_.redeemReset(creditId, [this, ref](const std::string &outcome, const std::string &error) {
+        json event = {{"type", "usageReset"}, {"ref", ref}, {"session", id_}, {"state", error.empty() ? "done" : "failed"}};
+        if (error.empty())
+            event["outcome"] = outcome;
+        else
+            event["error"] = error;
+        host_.broadcast(event);
+    });
+    return {};
 }
 
 // An item as protocol entries.
@@ -1333,8 +1352,7 @@ void CodexBackend::initialized(const json &result)
     sendAuth(); // a login or logout that waited for the server
     for (CodexSession *session : sessionsOf<CodexSession>())
         session->setVersion(serverVersion_);
-    call("account/rateLimits/read", json::object(),
-         [this](const json &result, const json &) { setLimits(member(result, "rateLimits")); });
+    readLimits();
     call("model/list", json::object(), [this](const json &result, const json &) {
         json models = json::array();
         if (result.contains("data") && result["data"].is_array())
@@ -1402,10 +1420,11 @@ void CodexBackend::service()
             } else {
                 const json &params = object("params");
                 if (method == "account/rateLimits/updated") {
-                    setLimits(member(params, "rateLimits"));
+                    setLimits(member(params, "rateLimits"), nullptr);
                 } else if (method == "account/login/completed") {
                     loginCompleted(params);
                 } else if (method == "account/updated") {
+                    readLimits();
                     refreshLogin([this](bool changed) {
                         if (changed)
                             host_.assistantsChanged();
@@ -1660,22 +1679,97 @@ CodexSession *CodexBackend::addSession(const json &thread, bool detached)
     return session;
 }
 
-void CodexBackend::setLimits(const json &limits)
+// account/rateLimits/read: the windows and the reset credits.
+void CodexBackend::readLimits(std::function<void()> done)
+{
+    call("account/rateLimits/read", json::object(), [this, done](const json &result, const json &) {
+        setLimits(member(result, "rateLimits"), member(result, "rateLimitResetCredits"));
+        if (done)
+            done();
+    });
+}
+
+// The reset credits as `usage.resets`: null when the account has none.
+// `credits` is the server's list, which may be shorter than `availableCount`.
+static json resetsOf(const json &credits)
+{
+    if (!credits.is_object())
+        return nullptr;
+    json list = json::array();
+    if (const json &all = member(credits, "credits"); all.is_array())
+        for (const auto &credit : all)
+            if (credit.is_object())
+                list.push_back({{"id", member(credit, "id")}, {"title", member(credit, "title")},
+                                {"expiresAt", member(credit, "expiresAt")}, {"status", member(credit, "status")}});
+    const long long available = integer(credits, "availableCount", 0);
+    if (available <= 0 && list.empty())
+        return nullptr;
+    return {{"available", available}, {"credits", list}};
+}
+
+// `limits` is the server's `rateLimits` (primary and secondary window);
+// `credits` its `rateLimitResetCredits`, or null (the update notification has
+// none: the last ones stay).
+void CodexBackend::setLimits(const json &limits, const json &credits)
 {
     if (!limits.is_object())
         return;
-    auto window = [&](const char *key) -> json {
+    // A window goes by its length: 300 minutes is the five-hour window, 10080
+    // the seven-day one. A window of another or no length takes the slot its
+    // position names (primary: five-hour, secondary: seven-day) if the length
+    // left it free.
+    json fiveHour, sevenDay;
+    std::vector<std::pair<json, bool>> rest; // window, is primary
+    for (const char *key : {"primary", "secondary"}) {
         const json w = member(limits, key);
         if (!w.is_object())
-            return nullptr;
-        return {{"percent", member(w, "usedPercent")}, {"resetsAt", member(w, "resetsAt")}};
-    };
-    const json fresh = {{"fiveHour", window("primary")}, {"sevenDay", window("secondary")}};
+            continue;
+        const json mapped = {{"percent", member(w, "usedPercent")}, {"resetsAt", member(w, "resetsAt")}};
+        const long long minutes = integer(w, "windowDurationMins", 0);
+        if (minutes == 300 && fiveHour.is_null())
+            fiveHour = mapped;
+        else if (minutes == 10080 && sevenDay.is_null())
+            sevenDay = mapped;
+        else
+            rest.emplace_back(mapped, std::string(key) == "primary");
+    }
+    for (auto &[w, primary] : rest) {
+        json &slot = primary ? fiveHour : sevenDay;
+        if (slot.is_null())
+            slot = w;
+    }
+    json fresh = {{"fiveHour", fiveHour}, {"sevenDay", sevenDay}, {"resets", credits.is_null() ? limits_["resets"] : resetsOf(credits)}};
     if (fresh == limits_)
         return;
     limits_ = fresh;
     for (CodexSession *session : sessionsOf<CodexSession>())
         session->setLimits(limits_);
+}
+
+// account/rateLimitResetCredit/consume. The key is new for each redeem and
+// stays the same on the one retry after an error, so a lost answer cannot
+// redeem twice. Afterwards the limits are read again.
+void CodexBackend::redeemReset(const std::string &creditId, std::function<void(const std::string &outcome, const std::string &error)> done)
+{
+    const std::string h = randomHex(16);
+    const std::string key = h.substr(0, 8) + "-" + h.substr(8, 4) + "-4" + h.substr(13, 3) + "-a" + h.substr(17, 3) + "-" + h.substr(20, 12);
+    json params = {{"idempotencyKey", key}};
+    if (!creditId.empty())
+        params["creditId"] = creditId;
+    auto attempt = std::make_shared<std::function<void(bool)>>();
+    *attempt = [this, params, done, attempt](bool retry) {
+        call("account/rateLimitResetCredit/consume", params, [this, done, attempt, retry](const json &result, const json &error) {
+            if (!error.is_null() && !error.empty()) {
+                if (retry && ready_)
+                    return (*attempt)(false);
+                const std::string text = str(error, "message");
+                return done({}, text.empty() ? "redeem failed" : text);
+            }
+            const std::string outcome = str(result, "outcome");
+            readLimits([done, outcome] { done(outcome, {}); });
+        });
+    };
+    (*attempt)(true);
 }
 
 void CodexBackend::listThreads(const std::string &cwd, bool archived, std::function<void(json)> done)

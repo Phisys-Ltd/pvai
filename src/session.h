@@ -145,6 +145,9 @@ public:
     // Switches the session's effort (one of `efforts`); the result follows
     // as an `effort` event.
     virtual std::string setEffort(const std::string &, const json &) { return "not-supported"; }
+    // Redeems a rate-limit reset credit of the account (`creditId`, empty: any);
+    // the outcome follows as a `usageReset` event.
+    virtual std::string usageReset(const std::string &, const json &) { return "not-supported"; }
     virtual std::string stop() = 0;
     virtual void interrupt() = 0;
     // Ends the session's process and starts it again, going on with the

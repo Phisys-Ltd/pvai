@@ -52,6 +52,8 @@ public:
     void onRequest(const json &requestId, const std::string &method, const json &params);
     void setOlderItems(const json &data);
     void setLimits(const json &limits);
+    // Redeems a rate-limit reset credit; see CodexBackend::redeemReset.
+    std::string usageReset(const std::string &creditId, const json &ref) override;
 
 protected:
     bool canSubmit() const override;
@@ -137,6 +139,10 @@ public:
     // while it stays loaded).
     void release(const std::string &thread);
     const json &limits() const { return limits_; }
+    // Redeems a rate-limit reset credit (`creditId` empty: the server's pick) and
+    // reads the limits again; `done` gets the outcome ("reset", "nothingToReset",
+    // "noCredit", "alreadyRedeemed") or an error text.
+    void redeemReset(const std::string &creditId, std::function<void(const std::string &outcome, const std::string &error)> done);
     const std::string &serverVersion() const { return serverVersion_; }
     // The subagent threads of `thread` that are working now, oldest first.
     json subagentsOf(const std::string &thread) const;
@@ -184,7 +190,8 @@ private:
     void rememberOwn(const std::string &thread);
     void forgetOwn(const std::string &thread);
     CodexSession *addSession(const json &thread, bool detached);
-    void setLimits(const json &limits);
+    void readLimits(std::function<void()> done = {});
+    void setLimits(const json &limits, const json &credits);
     void listThreads(const std::string &cwd, bool archived, std::function<void(json)> done);
     void noteSubagent(const json &thread);
     bool subagentEvent(const std::string &method, const json &params);
@@ -193,7 +200,7 @@ private:
     int openFailures_ = 0;
     Clock::time_point nextRescan_ = Clock::now();
     std::optional<Clock::time_point> lastStart_;
-    json limits_ = {{"fiveHour", nullptr}, {"sevenDay", nullptr}};
+    json limits_ = {{"fiveHour", nullptr}, {"sevenDay", nullptr}, {"resets", nullptr}};
     json models_ = json::array();
     std::string serverVersion_;
     Auth auth_;

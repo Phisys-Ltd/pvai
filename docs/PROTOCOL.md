@@ -836,6 +836,7 @@ App to daemon:
 | `forget` | `ref`, `assistant`, `cwd`, `id` | delete an ended conversation for good (see "Ended conversations") |
 | `update` | `ref` | update every assistant on this host to its latest version (see "Versions and updates") |
 | `model` | `ref`, `session`, `model` | (since 0.5.34) switch the session's model; a `model` event follows (see "Models") |
+| `usageReset` | `ref`, `session`, `creditId`? | (since next version, `welcome.usageReset`, Codex sessions only) redeem one of the account's rate-limit reset credits; a `usageReset` event follows (see "Reset credits") |
 | `effort` | `ref`, `session`, `effort` | (since 0.5.82, `welcome.effort`) switch the session's effort level to one of its assistant's `efforts`; an `effort` event follows (see "Effort") |
 | `mode` | `ref`, `session`, `mode` | (since 0.5.25) switch the session's permission mode to one of its assistant's `modes`; a `mode` event follows (see "Permission modes") |
 | `install` | `ref`, `assistant` | (since 0.5.24) install an assistant for the daemon's user, only on the owner's click (see "Install and login") |
@@ -870,12 +871,12 @@ Daemon to app:
 
 | type | fields | meaning |
 |---|---|---|
-| `welcome` | `host`, `user`, `version`, `assistants`, `installed`, `conversations` | answer to a good `hello`; `host` is the short hostname; `user` (since 0.5.35) the login name the daemon runs as, which every session runs as too; `assistants` what `start` can start on this host, see "Assistants"; `installed` the version of each, see "Versions and updates"; `conversations: true`: the daemon answers `conversations` and `start.resume`; `peers: true`: it takes `peers`; `forget: true`: it takes `forget`; `logout: true` (since 0.5.39): it takes `logout`; `rename: true` (since 0.5.74): it takes `rename`, an older daemon ignores the request without an answer; `tokenLogin: true`: it takes `login` with `method: "token"` and `set-token`; `effort: true` (since 0.5.82): it takes `effort`, an older daemon ignores the request without an answer; `upload: {maxFile, maxSession}` (since 0.5.83): it takes `upload` (see "Files"), `maxFile` and `maxSession` are the limits in bytes (52428800 and 104857600); `upload.maxProposal` and `upload.maxOutbox` (since 0.6.0, 104857600 and 209715200): the limits for the files of one proposal and of all open proposals together; `proposalFiles: true` (since 0.6.0): `propose` takes `files`, proposals carry `files` and the daemon takes `download` (see "Agent messages" and "Files"); `fetch: {maxFile}` (since 0.6.2): it takes `fetch` (see "Files"), `maxFile` the largest file in bytes (52428800); `share: true` (since 0.7.0, owner devices, loopback, the app socket and the CLI only): it takes the `share` requests (see "Sharing a session"); `guest` (since 0.7.0, a guest's welcome only): `{session, assistant, rights, dialogs, expires, state}`, what the share allows |
+| `welcome` | `host`, `user`, `version`, `assistants`, `installed`, `conversations` | answer to a good `hello`; `host` is the short hostname; `user` (since 0.5.35) the login name the daemon runs as, which every session runs as too; `assistants` what `start` can start on this host, see "Assistants"; `installed` the version of each, see "Versions and updates"; `conversations: true`: the daemon answers `conversations` and `start.resume`; `peers: true`: it takes `peers`; `forget: true`: it takes `forget`; `logout: true` (since 0.5.39): it takes `logout`; `rename: true` (since 0.5.74): it takes `rename`, an older daemon ignores the request without an answer; `tokenLogin: true`: it takes `login` with `method: "token"` and `set-token`; `effort: true` (since 0.5.82): it takes `effort`, an older daemon ignores the request without an answer; `usageReset: true` (since next version): it takes `usageReset` (see "Reset credits"); `upload: {maxFile, maxSession}` (since 0.5.83): it takes `upload` (see "Files"), `maxFile` and `maxSession` are the limits in bytes (52428800 and 104857600); `upload.maxProposal` and `upload.maxOutbox` (since 0.6.0, 104857600 and 209715200): the limits for the files of one proposal and of all open proposals together; `proposalFiles: true` (since 0.6.0): `propose` takes `files`, proposals carry `files` and the daemon takes `download` (see "Agent messages" and "Files"); `fetch: {maxFile}` (since 0.6.2): it takes `fetch` (see "Files"), `maxFile` the largest file in bytes (52428800); `share: true` (since 0.7.0, owner devices, loopback, the app socket and the CLI only): it takes the `share` requests (see "Sharing a session"); `guest` (since 0.7.0, a guest's welcome only): `{session, assistant, rights, dialogs, expires, state}`, what the share allows |
 | `sessions` | `sessions: [Session]` | the full list, sent after `welcome` and after every change of any session (state, queue, label, start, end) |
 | `accepted` | `ref`, `session`, `delivery` | `delivery` is `typed` (went in now) or `queued`; under a `pvai run` of 0.5.15 or later always `queued`, and `delivered` follows once Claude Code has the prompt |
 | `uploaded` | `ref`, `session`, `path`, `name`, `size` | (since 0.5.83) a file is in the session's inbox: `path` absolute, `name` the stored file name; sent on the upload connection and to every app on its main connection (see "Files") |
 | `delivered` | `session`, `ref` | (since 0.5.15) a prompt is Claude Code's: `UserPromptSubmit` confirmed it, or for a slash command the wrapper saw it in the prompt box; `ref` the one of its `prompt`; to every app |
-| `rejected` | `ref`, `session`, `reason` | to `prompt`: `unknown-session`, `empty`, `too-long` (over 32 KiB); to `start`: `bad-cwd`, `unknown-assistant`, `no-assistant` (Codex's app server or `kimi acp` is not reachable, yet), `bad-start` (the assistant refused), `not-logged-in` (no login on the host, see "Login problems"), `not-installed` (the assistant's program is not on this host, see "Assistants"), `unknown-conversation` (no such `resume` id); to `answer`: `unknown-session`, `no-dialog`, `bad-choice`; to `stop`: `unknown-session`, `not-detached` (not `stoppable`: a Claude Code session in a terminal, a Codex thread a `pvai codex` TUI holds; the app can offer `force` there when `killable`; `not-detached` stays what it was), and for `force` (since next version) `not-supported` (the session is not `killable`, or its process is one that is shared: Codex's app server, Kimi's `kimi acp`, the daemon itself), `gone` (the process no longer exists: no signal, and the session is dropped from `sessions`), `not-verified` (the pid exists but is not the recorded process any more, another start time or another program: no signal is sent and the session stays); to `interrupt`: `unknown-session`; to `restart`: `unknown-session`, `not-restartable`, `busy` (only from `idle` without a `draft`); to `effort`: `unknown-session`, `bad-effort` (not in the assistant's `efforts`), `not-supported` (the assistant has no `efforts`), `busy` (another effort switch is pending); to `answer`, `clearInput`, `mode`, `model`, `effort` and `restart` (also): `stale-wrapper` (since 0.5.52, the session's `pvai run` reports a version older than 0.5.44, see `Session.stale`); to `rename`: `unknown-session`, `bad-label`, `taken` (see "Renaming a session"); to `clearInput`: `unknown-session`, `not-supported` (not Claude Code, or a `pvai run` older than 0.5.30), `busy` (not `inputClearable` now); to `propose`: `empty` (no text and no files), `too-long`, `bad-target`, `no-session` (a host alone), `ambiguous-target`, `bad-reply`, `too-many`, and since 0.6.0 `bad-file` (`files` is no array of at most 32 strings, or a path is not absolute, missing, no regular file after following links, unreadable, or its copy failed), `too-large` (a file over 50 MiB, or the files together over `welcome.upload.maxProposal`), `quota` (the open proposals together would hold more than `welcome.upload.maxOutbox`); to `download` (since 0.6.0, on its own connection, with `ref`, `proposal` and `file` as sent): `busy` (since 0.9.3: the device already has 4 downloads or fetches open), `unknown-proposal`, `unknown-file`, `bad-request` (`proposal` or `file` is missing or no string), `read-failed` (the copy cannot be opened); to `fetch` (since 0.6.2, on its own connection, with `ref` and `session` as sent, `session` `null` when it was no string), checked in this order: `busy` (since 0.9.3, as for `download`), `unknown-session` (no running session with that id), `bad-request` (a field is missing or no string, or `path` is not absolute), `not-found` (the path cannot be resolved), `not-a-file` (not a regular file after resolving links), `not-allowed` (a protected file, or outside the session's reach, see "Files"), `too-large` (over `welcome.fetch.maxFile`), `read-failed`; to `prompt` also `self-message` (its `from` is the target session itself) and, since 0.5.83, `bad-file` (a `files` entry is not a regular file in this session's inbox, or `files` is no array of at most 32 paths); to `upload` (since 0.5.83, on its own connection, with `ref` and `session` as sent): `unknown-session`, `bad-request` (a field is missing or of the wrong type, `sha256` is no 64 hex digits), `too-large` (`size` over `welcome.upload.maxFile`), `quota` (the session's inbox would hold more than `welcome.upload.maxSession`), `checksum`, `bad-name` (nothing is left of `name` after sanitising), `short` (the connection ended, or sent nothing for 60 s, before `size` bytes came), `write-failed` (the disk refused); to a guest's request (since 0.7.0, see "Sharing a session"), checked in this order: `expired` (the share's time is over), `ended`, `scope-moved` (the share's state), then `guest-denied` (a request or a session a guest may not use, or an answer while `dialogs` is off); to `share`: `unknown-session`, `not-listening` (direct access is off, with `text`), `bad-ttl`, `bad-request`, `not-ready` (the session has not reported its conversation yet), `too-many` (16 open invitations); to `share-revoke`, `share-confirm` and `share-move`: `unknown-share`, `bad-request`, `save-failed`, and for `share-confirm` `not-scope-moved`, `unknown-session`, `not-ready`, for `share-move` `unknown-session`, `conversation-mismatch` |
+| `rejected` | `ref`, `session`, `reason` | to `prompt`: `unknown-session`, `empty`, `too-long` (over 32 KiB); to `start`: `bad-cwd`, `unknown-assistant`, `no-assistant` (Codex's app server or `kimi acp` is not reachable, yet), `bad-start` (the assistant refused), `not-logged-in` (no login on the host, see "Login problems"), `not-installed` (the assistant's program is not on this host, see "Assistants"), `unknown-conversation` (no such `resume` id); to `answer`: `unknown-session`, `no-dialog`, `bad-choice`; to `stop`: `unknown-session`, `not-detached` (not `stoppable`: a Claude Code session in a terminal, a Codex thread a `pvai codex` TUI holds; the app can offer `force` there when `killable`; `not-detached` stays what it was), and for `force` (since next version) `not-supported` (the session is not `killable`, or its process is one that is shared: Codex's app server, Kimi's `kimi acp`, the daemon itself), `gone` (the process no longer exists: no signal, and the session is dropped from `sessions`), `not-verified` (the pid exists but is not the recorded process any more, another start time or another program: no signal is sent and the session stays); to `interrupt`: `unknown-session`; to `restart`: `unknown-session`, `not-restartable`, `busy` (only from `idle` without a `draft`); to `effort`: `unknown-session`, `bad-effort` (not in the assistant's `efforts`), `not-supported` (the assistant has no `efforts`), `busy` (another effort switch is pending); to `usageReset`: `unknown-session`, `not-supported` (not a Codex session), `not-ready` (Codex's app server is not connected); to `answer`, `clearInput`, `mode`, `model`, `effort` and `restart` (also): `stale-wrapper` (since 0.5.52, the session's `pvai run` reports a version older than 0.5.44, see `Session.stale`); to `rename`: `unknown-session`, `bad-label`, `taken` (see "Renaming a session"); to `clearInput`: `unknown-session`, `not-supported` (not Claude Code, or a `pvai run` older than 0.5.30), `busy` (not `inputClearable` now); to `propose`: `empty` (no text and no files), `too-long`, `bad-target`, `no-session` (a host alone), `ambiguous-target`, `bad-reply`, `too-many`, and since 0.6.0 `bad-file` (`files` is no array of at most 32 strings, or a path is not absolute, missing, no regular file after following links, unreadable, or its copy failed), `too-large` (a file over 50 MiB, or the files together over `welcome.upload.maxProposal`), `quota` (the open proposals together would hold more than `welcome.upload.maxOutbox`); to `download` (since 0.6.0, on its own connection, with `ref`, `proposal` and `file` as sent): `busy` (since 0.9.3: the device already has 4 downloads or fetches open), `unknown-proposal`, `unknown-file`, `bad-request` (`proposal` or `file` is missing or no string), `read-failed` (the copy cannot be opened); to `fetch` (since 0.6.2, on its own connection, with `ref` and `session` as sent, `session` `null` when it was no string), checked in this order: `busy` (since 0.9.3, as for `download`), `unknown-session` (no running session with that id), `bad-request` (a field is missing or no string, or `path` is not absolute), `not-found` (the path cannot be resolved), `not-a-file` (not a regular file after resolving links), `not-allowed` (a protected file, or outside the session's reach, see "Files"), `too-large` (over `welcome.fetch.maxFile`), `read-failed`; to `prompt` also `self-message` (its `from` is the target session itself) and, since 0.5.83, `bad-file` (a `files` entry is not a regular file in this session's inbox, or `files` is no array of at most 32 paths); to `upload` (since 0.5.83, on its own connection, with `ref` and `session` as sent): `unknown-session`, `bad-request` (a field is missing or of the wrong type, `sha256` is no 64 hex digits), `too-large` (`size` over `welcome.upload.maxFile`), `quota` (the session's inbox would hold more than `welcome.upload.maxSession`), `checksum`, `bad-name` (nothing is left of `name` after sanitising), `short` (the connection ended, or sent nothing for 60 s, before `size` bytes came), `write-failed` (the disk refused); to a guest's request (since 0.7.0, see "Sharing a session"), checked in this order: `expired` (the share's time is over), `ended`, `scope-moved` (the share's state), then `guest-denied` (a request or a session a guest may not use, or an answer while `dialogs` is off); to `share`: `unknown-session`, `not-listening` (direct access is off, with `text`), `bad-ttl`, `bad-request`, `not-ready` (the session has not reported its conversation yet), `too-many` (16 open invitations); to `share-revoke`, `share-confirm` and `share-move`: `unknown-share`, `bad-request`, `save-failed`, and for `share-confirm` `not-scope-moved`, `unknown-session`, `not-ready`, for `share-move` `unknown-session`, `conversation-mismatch` |
 | `started` | `ref`, `session` | the new session's id; it shows up in `sessions` when its wrapper is up (`starting`) |
 | `answered` | `ref`, `session` | the keys went in |
 | `renamed` | `ref`, `session`, `label` | the session carries `label` (trimmed) now; the `sessions` list follows |
@@ -897,6 +898,7 @@ Daemon to app:
 | `token-set` | `ref`, `assistant` | answer to `set-token`: the token is stored (it is never sent back); `rejected` otherwise |
 | `logout` | `ref`, `assistant`, `state`, `text`, `error` | a logout's progress, to every app: `state` `running`, then `done` or `failed` (`error` why, also `timed out`); `text` the last line of output |
 | `model` | `ref`, `session`, `model`, `state`, `error` | a model change ended, to every app: `done` or `failed` (see "Models"); `rejected` before (`unknown-session`, `bad-model`, `not-supported`) |
+| `usageReset` | `ref`, `session`, `state`, `outcome`, `error` | (since next version) a redeem ended, to every app: `done` with `outcome`, or `failed` with `error` (see "Reset credits"); `rejected` before (`unknown-session`, `not-supported`, `not-ready`) |
 | `effort` | `ref`, `session`, `effort`, `state`, `error` | (since 0.5.82) an effort change ended, to every app: `done` or `failed` (see "Effort"); `rejected` before (`unknown-session`, `bad-effort`, `not-supported`, `busy`, `stale-wrapper`) |
 | `mode` | `ref`, `session`, `state`, `mode`, `error` | a mode change ended, to every app: `state` `done` (`mode` the new one) or `failed` (`error`: `unavailable`, the mode is not in this session's cycle; `no change on the screen`; Kimi's own words); `rejected` before (`unknown-session`, `unknown-mode`, `not-supported`, `busy`) |
 | `assistants` | `assistants`, `installed` | (since 0.5.24) `welcome.assistants` and `welcome.installed` again, to every app, when an install, a login or a logout changed them |
@@ -1231,7 +1233,11 @@ for Claude Code; the differences:
   (`tokens` its total, `size` the model's context window; for a thread that
   ran before the daemon saw it, the last count in its rollout file; `0` and
   `null` before the first turn), `fiveHour`/`sevenDay` from the account's rate
-  limits, `costUsd` always `null`, no `cache`, `version` the app server's (from its
+  limits (the app server's windows go by `windowDurationMins`: 300 is
+  `fiveHour`, 10080 `sevenDay`; a window of another or no length takes the
+  slot of its position, `primary` the five-hour one, `secondary` the
+  seven-day one, when the length left it free), `resets` the account's
+  rate-limit reset credits (see "Reset credits"), `costUsd` always `null`, no `cache`, `version` the app server's (from its
   user agent). The app server updates itself, apart from the `codex` CLI
   that `update` updates, so its version can differ from
   `installed.codex` either way: compare versions, not strings, before
@@ -1584,6 +1590,52 @@ a `sessions` update when it changes.
   `supportedReasoningEfforts`); a model that does not take one fails the
   turn as any rejected `turn/start`.
 
+## Reset credits
+
+Since next version (`welcome.usageReset`) a Codex session's `usage.resets`
+shows the reset credits the account holds (Codex grants them now and then;
+each resets the five-hour and the weekly window once and expires):
+
+```json
+"resets": {"available": 2,
+           "credits": [{"id": "RateLimitResetCredit_faca...", "title": "Full reset (Weekly + 5 hr)",
+                        "expiresAt": 1797112552, "status": "available"}]}
+```
+
+`resets` is `null` when the account has no credit (and always for Claude
+Code and Kimi sessions). `available` is the number the server counts;
+`credits` is its list, which can be shorter. `expiresAt` is Unix time or
+`null`; `status` is `available`, `redeeming`, `redeemed` or `unknown`. Like
+`fiveHour` and `sevenDay` it is the account's, the same in every Codex
+session, and it is read again at the start, after every change of the login
+and after every redeem; a `usage` event follows a change.
+
+`usageReset` redeems one:
+
+```json
+{"type": "usageReset", "ref": 7, "session": "01a20ea9-...", "creditId": "RateLimitResetCredit_faca..."}
+```
+
+`creditId` is optional (without it the app server picks one). The daemon
+sends the redeem with a new idempotency key (the same one if it has to
+retry after an error), then reads the limits again, and answers every app
+when that is done:
+
+```json
+{"type": "usageReset", "ref": 7, "session": "01a20ea9-...", "state": "done", "outcome": "reset"}
+{"type": "usageReset", "ref": 7, "session": "01a20ea9-...", "state": "failed", "error": "..."}
+```
+
+`outcome` is `reset` (both windows are back at 0; the `usage` event with
+the new `resetsAt` follows), `nothingToReset` (the limits were not used up
+enough), `noCredit` or `alreadyRedeemed`; the app tells the owner in words.
+A Claude Code or Kimi session is `rejected` with `not-supported`.
+
+A redeem cannot be undone and uses up a credit that would expire anyway at
+best: the app asks the owner to confirm before it sends `usageReset`, and
+offers it only when `welcome.usageReset` is true and `usage.resets` has
+`available` above 0.
+
 ## Files
 
 Since 0.5.83 (`welcome.upload`) the app can put files into a session, for
@@ -1909,7 +1961,7 @@ that is not there yet is waited for, see `ended`).
 
 **What a guest may do.** After its TLS login a guest sends `hello` as any app
 and gets a `welcome` without the owner's accounts and without the features it
-cannot use (`conversations`, `peers`, `forget`, `model`, `effort`, `logout`,
+cannot use (`conversations`, `peers`, `forget`, `model`, `effort`, `usageReset`, `logout`,
 `rename`, `tokenLogin`, `proposalFiles` are false), but with:
 
 ```json
@@ -1928,7 +1980,7 @@ never gets the `[Message ...]` header), `interrupt`, `upload` into that
 session's inbox (the limits of "Files"), `fetch` (the rules of "Files" for that
 session, nothing more), and `answer` only when the share has `dialogs` on.
 Everything else, and any other session, is refused with `guest-denied`: `start`,
-`stop`, `restart`, `forget`, `rename`, `mode`, `model`, `effort`, `clearInput`,
+`stop`, `restart`, `forget`, `rename`, `mode`, `model`, `effort`, `usageReset`, `clearInput`,
 `install`, `login`, `logout`, `set-token`, `login-code`, `login-cancel`,
 `peers`, `propose`, `download`, `update`, `projects`, `browse`,
 `conversations`, `dismiss`, `pair`, `listen`, `revoke`, `share`,

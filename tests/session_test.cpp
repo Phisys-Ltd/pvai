@@ -219,6 +219,8 @@ public:
     std::atomic<bool> hasAccount{false};  // account/read answers a ChatGPT account
     std::atomic<bool> loginFail{false};   // account/login/completed says success false
     std::atomic<bool> loginHold{false};   // account/login/completed does not come (the owner has not entered the code)
+    std::atomic<bool> limitsReset{false};  // account/rateLimits/read after a redeem: windows at 0, one credit less, windows in swapped order
+    std::string consumeOutcome = "reset";  // what account/rateLimitResetCredit/consume answers
     std::string loginMarker;              // file `codex login status` looks at: made by a login, removed by a logout
     std::atomic<bool> kidActive{false}; // the subagent thread t-kid of t-new (found by the first rescan: idle until a test says so)
     json kid() const
@@ -320,8 +322,21 @@ protected:
             if (!loginMarker.empty())
                 std::remove(loginMarker.c_str());
             reply(id, json::object());
-        } else if (method == "account/rateLimits/read")
-            reply(id, {{"rateLimits", json::object()}});
+        } else if (method == "account/rateLimits/read") {
+            const json five = {{"usedPercent", limitsReset ? 0 : 100}, {"windowDurationMins", 300}, {"resetsAt", 1797113492}};
+            const json seven = {{"usedPercent", limitsReset ? 0 : 47}, {"windowDurationMins", 10080}, {"resetsAt", 1797663949}};
+            const json credit1 = {{"id", "RateLimitResetCredit_a"}, {"resetType", "codexRateLimits"}, {"status", "available"}, {"grantedAt", 1794520552},
+                                  {"expiresAt", 1797112552}, {"title", "Full reset (Weekly + 5 hr)"}, {"description", "x"}};
+            const json credit2 = {{"id", "RateLimitResetCredit_b"}, {"resetType", "codexRateLimits"}, {"status", "available"}, {"grantedAt", 1795670297},
+                                  {"expiresAt", nullptr}, {"title", "Full reset (Weekly + 5 hr)"}, {"description", "y"}};
+            reply(id, {{"ordinaryUsageAllowed", true},
+                       {"rateLimits", {{"limitId", "codex"}, {"primary", limitsReset ? seven : five}, {"secondary", limitsReset ? five : seven}}},
+                       {"rateLimitResetCredits", {{"availableCount", limitsReset ? 1 : 2}, {"credits", limitsReset ? json::array({credit2}) : json::array({credit1, credit2})}}}});
+        } else if (method == "account/rateLimitResetCredit/consume") {
+            if (consumeOutcome == "reset")
+                limitsReset = true;
+            reply(id, {{"outcome", consumeOutcome}});
+        }
         else if (method == "model/list")
             reply(id, {{"data", {{{"model", "gpt-test"}, {"hidden", false}}, {{"model", "gpt-hidden"}, {"hidden", true}}}}});
         else if (method == "thread/loaded/list")
@@ -749,6 +764,16 @@ esac
     json tui = waitSession(a, "t-tui", [](const json &) { return true; });
     check(tui.value("assistant", "") == "codex" && !tui.value("detached", true), "a loaded thread becomes a session: " + tui.dump());
     check(sub(tui, "usage").value("version", json()) == "7.7.7", "usage.version is the app server's");
+    {
+        const json limits = sub(tui, "usage");
+        check(limits.value("fiveHour", json()) == json({{"percent", 100}, {"resetsAt", 1797113492}})
+                  && limits.value("sevenDay", json()) == json({{"percent", 47}, {"resetsAt", 1797663949}}),
+              "usage.fiveHour/sevenDay from primary/secondary: " + limits.dump());
+        check(limits.value("resets", json()) == json({{"available", 2},
+                                                      {"credits", {{{"id", "RateLimitResetCredit_a"}, {"title", "Full reset (Weekly + 5 hr)"}, {"expiresAt", 1797112552}, {"status", "available"}},
+                                                                   {{"id", "RateLimitResetCredit_b"}, {"title", "Full reset (Weekly + 5 hr)"}, {"expiresAt", nullptr}, {"status", "available"}}}}}),
+              "usage.resets lists the credits: " + limits.dump());
+    }
     a.send({{"type", "subscribe"}, {"session", "t-tui"}});
     json history = a.next("history");
     const json entries = history.value("entries", json::array());
@@ -822,6 +847,28 @@ esac
     check(!waitSession(a, "t-new", [](const json &s) { return s.value("effort", json()) == "high"; }).empty(), "and Session.effort follows");
     a.send({{"type", "effort"}, {"ref", 64}, {"session", "t-new"}, {"effort", "max"}});
     check(a.next("rejected", [](const json &m) { return m.value("ref", 0) == 64; }).value("reason", "") == "bad-effort", "an effort Codex does not list");
+    // Redeem a reset credit: consume with a key, the outcome, then the limits are read again.
+    check(welcome.value("usageReset", false), "welcome.usageReset");
+    a.send({{"type", "usageReset"}, {"ref", 65}, {"session", "t-new"}, {"creditId", "RateLimitResetCredit_a"}});
+    const json after = a.next("usage", [](const json &m) {
+        const json resets = sub(sub(m, "usage"), "resets");
+        return m.value("session", "") == "t-new" && resets.value("available", 0) == 1;
+    });
+    check(sub(sub(after, "usage"), "fiveHour").value("percent", -1) == 0 && sub(sub(after, "usage"), "sevenDay").value("percent", -1) == 0
+              && sub(sub(after, "usage"), "resets").value("credits", json::array()).size() == 1,
+          "the limits are read again, a usage update follows; windows go by length: " + after.dump());
+    const json redeemed = a.next("usageReset", [](const json &m) { return m.value("ref", 0) == 65; });
+    check(redeemed.value("state", "") == "done" && redeemed.value("outcome", "") == "reset", "a redeem reports reset: " + redeemed.dump());
+    check(!codex.call("account/rateLimitResetCredit/consume", [](const json &p) {
+              return p.value("creditId", "") == "RateLimitResetCredit_a" && p.value("idempotencyKey", "").size() == 36;
+          }).is_null(),
+          "as consume with the credit and a uuid key");
+    codex.consumeOutcome = "noCredit";
+    a.send({{"type", "usageReset"}, {"ref", 66}, {"session", "t-new"}});
+    const json none = a.next("usageReset", [](const json &m) { return m.value("ref", 0) == 66; });
+    check(none.value("state", "") == "done" && none.value("outcome", "") == "noCredit", "noCredit is passed through: " + none.dump());
+    a.send({{"type", "usageReset"}, {"ref", 67}, {"session", "no-such"}});
+    check(a.next("rejected", [](const json &m) { return m.value("ref", 0) == 67; }).value("reason", "") == "unknown-session", "an unknown session");
     a.send({{"type", "prompt"}, {"ref", 3}, {"session", "t-new"}, {"text", "hello"}});
     check(a.next("accepted").value("delivery", "") == "typed", "the prompt goes in");
     check(!codex.call("turn/start", [](const json &p) {
