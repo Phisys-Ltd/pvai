@@ -262,10 +262,13 @@ private:
     std::optional<Clock::time_point> slashSince_; // the pending slash command went in (or was submitted) then
     Clock::time_point quietFrom() const;          // needs idleScreenSince_
     static constexpr std::chrono::seconds kSlashQuiet{10};
-    static constexpr std::chrono::seconds kShellQuiet{20};
+    static constexpr std::chrono::seconds kShellQuiet{20};     // free screen after work seen: interrupted
+    static constexpr std::chrono::seconds kShellNeverRan{600}; // free screen, work never seen
     static constexpr std::chrono::seconds kLimitQuiet{120};
     bool limitExpired() const;
     bool slashAbandoned(Clock::time_point now) const;
+    std::chrono::seconds slashQuiet() const;
+    bool slashWorked_ = false; // the screen showed the pending shell command working
     bool sendUnchecked_ = false; // answer `send`: the next prompt without the check
     std::optional<Clock::time_point> retryAt_;
     // A mode change under way: Shift+Tab until the footer shows the mode,

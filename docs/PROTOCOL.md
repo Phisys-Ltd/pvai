@@ -318,9 +318,18 @@ daemon knows every live one on its host.
     (`/model`, `/usage`) stays `busy` until the picker is closed in the
     terminal. One that writes no output at all and fires no hook ends
     when the wrapper has reported a free prompt box with no work on the
-    screen (`working: false` in its `screen` message) for 10 s (20 s for a
-    shell command typed with `!`); a running compaction or command shows
-    its status line and never counts.
+    screen (`working: false` in its `screen` message) for 10 s; a running
+    compaction or command shows its status line and never counts.
+    A shell command typed with `!` writes nothing until it ends (Claude
+    Code writes its `<bash-input>` and `<bash-stdout>` lines together at
+    the end, and nothing at all when it is interrupted), so it stays `busy`
+    until its output line, however long it runs. Only when the screen showed
+    it working and then shows a free prompt with no work for 20 s (it was
+    interrupted), or never showed it working and shows a free prompt for
+    10 minutes (it never ran), it is given up. The `command` entry (`! <text>`)
+    reaches the history and the subscribers when the command is typed, not
+    when it ends; the transcript's `<bash-input>` line for it is not
+    repeated (the entry's `id` is then `shell-<n>`, not a transcript uuid).
     A background task or subagent that finishes while the session is
     `idle` hands Claude Code a task notification, and Claude Code may start
     a turn of its own without `UserPromptSubmit`: once Claude answers the

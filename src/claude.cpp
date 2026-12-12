@@ -380,6 +380,12 @@ void ClaudeSession::markSlash(const Prompt &prompt)
     if (model && !prompt.modelSwitch)
         host_.log(id_ + ": typed /model recognised: " + prompt.text.substr(0, 60));
     slashShell_ = prompt.text[0] == '!';
+    slashWorked_ = false;
+    // Claude Code writes a shell command's `<bash-input>` only when the
+    // command ends: the app sees it now (the later line is not repeated).
+    if (slashShell_ && !prompt.modelSwitch)
+        if (auto entry = tail_.announceShell(prompt.text); !entry.is_null())
+            sendEntries({std::move(entry)});
     slashMark_ = localDone();
     slashSince_ = Clock::now();
     slashText_ = prompt.text;
@@ -1362,6 +1368,8 @@ void ClaudeSession::onScreen(const std::string &text, bool prompt, const std::st
         idleScreenSince_.reset();
     }
     screenWorking_ = prompt && text.empty() && working == true;
+    if (screenWorking_ && slashPending_ && slashShell_)
+        slashWorked_ = true;
     if (!screenWorking_)
         workingSince_.reset();
     else if (!workingSince_)
@@ -2060,6 +2068,7 @@ void ClaudeSession::tick(Clock::time_point now)
     if (slashAbandoned(now)) {
         host_.log(id_ + ": " + cut(slashText_, 40) + " wrote no output and the screen shows no work: taken as done");
         slashPending_ = false;
+        tail_.forgetShell();
         state_ = "idle";
         turnOver();
         deliver();
@@ -2142,7 +2151,7 @@ std::optional<Clock::time_point> ClaudeSession::deadline() const
         next = std::min(next, *idleScreenSince_ + kScreenIdle);
     if (idleScreenSince_) {
         if (slashPending_ && !slashModel_ && !slashEffort_)
-            next = std::min(next, quietFrom() + screenQuiet(slashShell_ ? kShellQuiet : kSlashQuiet));
+            next = std::min(next, quietFrom() + screenQuiet(slashQuiet()));
         if (limited_.is_object() && !member(limited_, "resetsAt").is_number())
             next = std::min(next, *idleScreenSince_ + screenQuiet(kLimitQuiet));
     }
@@ -2360,7 +2369,18 @@ Clock::time_point ClaudeSession::quietFrom() const
 bool ClaudeSession::slashAbandoned(Clock::time_point now) const
 {
     return slashPending_ && !slashModel_ && !slashEffort_ && state_ == "busy" && !inFlight_ && idleScreenSince_
-        && now - quietFrom() >= screenQuiet(slashShell_ ? kShellQuiet : kSlashQuiet);
+        && now - quietFrom() >= screenQuiet(slashQuiet());
+}
+
+// A shell command has no output until it ends, however long it runs: while
+// the screen never showed it working only a generous cap gives it up (it
+// may never have run); once it showed work and the work is gone without
+// output, it was interrupted (Esc writes nothing to the transcript).
+std::chrono::seconds ClaudeSession::slashQuiet() const
+{
+    if (!slashShell_)
+        return kSlashQuiet;
+    return slashWorked_ ? kShellQuiet : kShellNeverRan;
 }
 
 bool ClaudeSession::limitAhead(const json &limited)
