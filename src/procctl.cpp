@@ -127,6 +127,12 @@ std::vector<std::string> cmdline(pid_t pid)
     return words;
 }
 
+pid_t parentOf(pid_t pid)
+{
+    std::vector<std::string> f;
+    return pid > 0 && statFields(pid, f) ? static_cast<pid_t>(std::atol(f[1].c_str())) : 0;
+}
+
 std::vector<pid_t> childrenOf(pid_t parent)
 {
     std::vector<pid_t> out;
@@ -168,6 +174,14 @@ std::string exePath(pid_t pid)
 // Not read on macOS: a node-run agent is then not recognised (see PROTOCOL.md).
 std::vector<std::string> cmdline(pid_t) { return {}; }
 
+pid_t parentOf(pid_t pid)
+{
+    proc_bsdinfo info{};
+    if (pid <= 0 || proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) != static_cast<int>(sizeof info))
+        return 0;
+    return static_cast<pid_t>(info.pbi_ppid);
+}
+
 std::vector<pid_t> childrenOf(pid_t parent)
 {
     std::vector<pid_t> out(256);
@@ -191,8 +205,11 @@ std::optional<Start> startOf(pid_t) { return std::nullopt; }
 std::string exePath(pid_t) { return {}; }
 std::vector<std::string> cmdline(pid_t) { return {}; }
 std::vector<pid_t> childrenOf(pid_t) { return {}; }
+pid_t parentOf(pid_t) { return 0; }
 
 #endif
+
+pid_t selfPid() { return ::getpid(); }
 
 bool isPvaiWrapper(pid_t pid)
 {

@@ -1833,9 +1833,9 @@ private:
                 const char *key = type == "hook" ? "event" : "status";
                 if (auto *session = claudeSession(message.value("id", "")); session && message.contains(key) && message[key].is_object()) {
                     if (type == "hook")
-                        session->onHook(message[key]);
+                        session->onHook(message[key], message.value("claudePid", 0LL));
                     else
-                        session->onStatus(message[key]);
+                        session->onStatus(message[key], message.value("claudePid", 0LL));
                 }
                 peer->conn->closeAfterFlush();
                 return;
@@ -1885,6 +1885,8 @@ private:
                 session->onDraft(message.value("dirty", false));
             else if (type == "dialog")
                 session->onDialog(message.value("kind", ""));
+            else if (type == "claude-pid")
+                session->onClaudePid(message.value("pid", 0LL));
             else if (type == "exited")
                 session->onExited(message.value("status", 0), str(message, "screen"));
             else if (type == "screen")

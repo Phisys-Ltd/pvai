@@ -106,7 +106,7 @@ int main(int argc, char **argv)
 
     // An app sees it after welcome, with the sender's label once it is known.
     LineClient wrapper;
-    wrapper.send({{"type", "register"}, {"id", "wsender"}, {"label", "sender-label"}, {"cwd", "/x"}, {"running", true}});
+    wrapper.send({{"type", "register"}, {"claudePid", 4242}, {"id", "wsender"}, {"label", "sender-label"}, {"cwd", "/x"}, {"running", true}});
     LineClient app;
     app.send({{"type", "hello"}, {"client", "test-app"}, {"version", "0"}});
     check(!app.next("welcome").empty(), "the app is welcome");
@@ -166,8 +166,8 @@ int main(int argc, char **argv)
     r = run("propose --reply nonsense " + self + "/w1 text");
     check(r.status == 1 && r.out.find("bad-reply") != std::string::npos, "a bad reply id: " + r.out);
     LineClient second, third;
-    second.send({{"type", "register"}, {"id", "wtwo"}, {"label", "sender-label"}, {"cwd", "/x"}, {"running", true}});
-    third.send({{"type", "register"}, {"id", "wthree"}, {"label", "only-one"}, {"cwd", "/x"}, {"running", true}});
+    second.send({{"type", "register"}, {"claudePid", 4242}, {"id", "wtwo"}, {"label", "sender-label"}, {"cwd", "/x"}, {"running", true}});
+    third.send({{"type", "register"}, {"claudePid", 4242}, {"id", "wthree"}, {"label", "only-one"}, {"cwd", "/x"}, {"running", true}});
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     r = run("propose " + self + "/sender-label text");
     check(r.status == 1 && r.out.find("ambiguous-target") != std::string::npos, "two sessions with that label: " + r.out);
@@ -238,7 +238,7 @@ int main(int argc, char **argv)
     // A sender without a session part (a bare host) cannot be answered: no "Answer with" line, and the
     // session is not offered as a target.
     LineClient headerWrapper;
-    headerWrapper.send({{"type", "register"}, {"id", "wheader"}, {"label", "header"}, {"cwd", "/x"}, {"running", true}});
+    headerWrapper.send({{"type", "register"}, {"claudePid", 4242}, {"id", "wheader"}, {"label", "header"}, {"cwd", "/x"}, {"running", true}});
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     app.send({{"type", "prompt"}, {"ref", 90}, {"session", "wheader"}, {"text", "no session"}, {"from", "M4"}, {"proposal", "p1234abce"}});
     typed = headerWrapper.next("type");
@@ -252,7 +252,7 @@ int main(int argc, char **argv)
 
     // A plain prompt has no such line.
     LineClient hook;
-    hook.send({{"type", "hook"}, {"id", "wsender"}, {"event", {{"hook_event_name", "Stop"}}}});
+    hook.send({{"type", "hook"}, {"claudePid", 4242}, {"id", "wsender"}, {"event", {{"hook_event_name", "Stop"}}}});
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     app.send({{"type", "prompt"}, {"ref", 10}, {"session", "wsender"}, {"text", "plain"}});
     typed = wrapper.next("type");
@@ -261,7 +261,7 @@ int main(int argc, char **argv)
     // With the proposal's id and what it answers: both in the line, and the
     // way to answer names it.
     LineClient hook2;
-    hook2.send({{"type", "hook"}, {"id", "wsender"}, {"event", {{"hook_event_name", "Stop"}, {"session_id", "x"}}}});
+    hook2.send({{"type", "hook"}, {"claudePid", 4242}, {"id", "wsender"}, {"event", {{"hook_event_name", "Stop"}, {"session_id", "x"}}}});
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     app.send({{"type", "prompt"}, {"ref", 11}, {"session", "wsender"}, {"text", "done"}, {"from", "M4/w8bb65867"},
               {"proposal", "p1234abcd"}, {"replyTo", "p0a1b2c3d"}});
@@ -307,7 +307,7 @@ int main(int argc, char **argv)
     writeFile(src + "/report.pdf", big);
     writeFile(src + "/my file.txt", small);
     LineClient target;
-    target.send({{"type", "register"}, {"id", "wtarget"}, {"label", "target"}, {"cwd", "/x"}, {"running", true}});
+    target.send({{"type", "register"}, {"claudePid", 4242}, {"id", "wtarget"}, {"label", "target"}, {"cwd", "/x"}, {"running", true}});
     LineClient asker;
     asker.send(hello());
     const json welcome = asker.next("welcome");
@@ -477,7 +477,7 @@ int main(int argc, char **argv)
 
     // A prompt with `from` and files only: the [Message ...] line, then the paths, never a path first.
     LineClient hook3;
-    hook3.send({{"type", "hook"}, {"id", "wtarget"}, {"event", {{"hook_event_name", "SessionStart"}, {"session_id", "c-1"}, {"source", "startup"}}}});
+    hook3.send({{"type", "hook"}, {"claudePid", 4242}, {"id", "wtarget"}, {"event", {{"hook_event_name", "SessionStart"}, {"session_id", "c-1"}, {"source", "startup"}}}});
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     writeFile(src + "/plain.txt", small);
     r = run("upload wtarget '" + src + "/plain.txt'");

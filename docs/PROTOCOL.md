@@ -698,8 +698,21 @@ daemon knows every live one on its host.
   Prompts still go through (typing works with any wrapper). Versions are
   compared by their dotted numbers, part by part. The wrapper's first line
   to the daemon is `{"type": "register", "version", "id", "label", "cwd",
-  "pid", "running", "detached", "restart", "verify", "modes", "clear",
-  "paced", "submitCheck"}`; `version` is new in 0.5.52. `submitCheck` (0.5.63)
+  "pid", "claudePid", "running", "detached", "restart", "verify", "modes",
+  "clear", "paced", "submitCheck"}`; `version` is new in 0.5.52.
+  `claudePid` (since next version) is the pid of the Claude Code the
+  wrapper started; after a restart the wrapper sends `{"type":
+  "claude-pid", "pid"}` for the new process. A hook (`{"type": "hook", "id",
+  "claudePid", "event"}`) and a status line (`{"type": "status", "id",
+  "claudePid", "status"}`) carry the pid of the Claude Code that ran them:
+  the first ancestor of the `pvai hook` process that is not a shell
+  (Claude Code runs the command through `sh -c`; Linux reads /proc, macOS
+  libproc, Windows the process snapshot). The daemon drops one whose
+  `claudePid` is not the session's (a second Claude Code started inside the
+  session inherits `PVAI_ID` and `PVAI_SOCK`), with one log line per pid and
+  minute; one without a `claudePid` is dropped too. A wrapper that
+  registers without `claudePid` (before this version) is taken to run the
+  one Claude Code child it has, if the daemon can tell. `submitCheck` (0.5.63)
   says the wrapper checks that the Return of a verified paste took: when
   the prompt box still shows the pasted text 1.5 s after the Return, it
   presses Return again (twice at most, 1.5 s apart); if the box still holds

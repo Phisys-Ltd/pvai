@@ -387,6 +387,31 @@ std::vector<std::string> cmdline(pid_t pid)
     return h ? cmdlineOn(h.get()) : std::vector<std::string>();
 }
 
+pid_t selfPid() { return static_cast<pid_t>(GetCurrentProcessId()); }
+
+// The parent named by the process snapshot, unless it started after the
+// child (its id was reused: the real parent is gone).
+pid_t parentOf(pid_t pid)
+{
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE)
+        return 0;
+    pid_t parent = 0;
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof entry;
+    for (BOOL more = Process32FirstW(snapshot, &entry); more; more = Process32NextW(snapshot, &entry))
+        if (entry.th32ProcessID == static_cast<DWORD>(pid)) {
+            parent = static_cast<pid_t>(entry.th32ParentProcessID);
+            break;
+        }
+    CloseHandle(snapshot);
+    if (parent <= 0)
+        return 0;
+    const auto own = startOf(pid);
+    const auto up = startOf(parent);
+    return own && up && up->token <= own->token ? parent : 0;
+}
+
 std::vector<pid_t> childrenOf(pid_t pid)
 {
     const auto start = startOf(pid);

@@ -100,10 +100,41 @@ json app()
     return {{"type", "hello"}, {"client", "test-app"}, {"version", "0"}};
 }
 
+// The pid the daemon expects hooks of session `id` from: the child of a real
+// `pvai run --id <id>` (the program it started), else the 4242 that the fake
+// wrappers of these tests register with.
+std::map<std::string, long long> g_claudePids; // sessions that registered with another pid
+
+long long claudePidOf(const std::string &id)
+{
+    if (const auto known = g_claudePids.find(id); known != g_claudePids.end())
+        return known->second;
+    std::string out;
+    if (FILE *p = ::popen(("pgrep -f -- 'run .*--id " + id + " ' 2>/dev/null | head -1").c_str(), "r")) {
+        char buf[64];
+        while (std::fgets(buf, sizeof buf, p))
+            out += buf;
+        ::pclose(p);
+    }
+    const long long wrapper = std::atoll(out.c_str());
+    if (wrapper <= 0)
+        return 4242;
+    if (FILE *p = ::popen(("pgrep -P " + std::to_string(wrapper) + " 2>/dev/null | head -1").c_str(), "r")) {
+        std::string kid;
+        char buf[64];
+        while (std::fgets(buf, sizeof buf, p))
+            kid += buf;
+        ::pclose(p);
+        if (std::atoll(kid.c_str()) > 0)
+            return std::atoll(kid.c_str());
+    }
+    return 4242;
+}
+
 void hook(const std::string &id, json event)
 {
     LineClient c;
-    c.send({{"type", "hook"}, {"id", id}, {"event", std::move(event)}});
+    c.send({{"type", "hook"}, {"claudePid", claudePidOf(id)}, {"id", id}, {"event", std::move(event)}});
     c.next(300);
 }
 
@@ -1252,7 +1283,7 @@ esac
 
     // ---- Claude in a terminal: a fake wrapper and hooks.
     LineClient wrapper;
-    wrapper.send({{"type", "register"}, {"version", kVersion}, {"id", "wterm"}, {"cwd", project}, {"label", "term"}});
+    wrapper.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wterm"}, {"cwd", project}, {"label", "term"}});
     // (An old wrapper: no `restart` in its registration.)
     check(!waitSession(a, "wterm", [](const json &s) { return s.value("state", "") == "starting"; }).empty(), "a wrapper registers, starting");
     hook("wterm", {{"hook_event_name", "SessionStart"}, {"session_id", "running-1"}, {"source", "startup"}});
@@ -1308,7 +1339,7 @@ esac
             return pid;
         };
         auto registerWrapper = [&](LineClient &w, const std::string &id, pid_t pid) {
-            w.send({{"type", "register"}, {"version", kVersion}, {"id", id}, {"cwd", project}, {"label", id}, {"pid", static_cast<long long>(pid)}});
+            w.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", id}, {"cwd", project}, {"label", id}, {"pid", static_cast<long long>(pid)}});
             return waitSession(a, id, [](const json &) { return true; });
         };
 
@@ -1413,7 +1444,7 @@ esac
 #endif
     {
         LineClient status;
-        status.send({{"type", "status"}, {"id", "wterm"}, {"status", {{"version", "1.0.0"}, {"model", {{"display_name", "Opus"}}}}}});
+        status.send({{"type", "status"}, {"claudePid", 4242}, {"id", "wterm"}, {"status", {{"version", "1.0.0"}, {"model", {{"display_name", "Opus"}}}}}});
         json usage = a.next("usage", [](const json &m) { return m.value("session", "") == "wterm"; });
         check(sub(usage, "usage").value("version", "") == "1.0.0", "usage.version from the status line");
     }
@@ -1514,7 +1545,7 @@ esac
     {
         {
             LineClient status;
-            status.send({{"type", "status"}, {"id", "wterm"}, {"status", {{"version", "1.0.0"}, {"model", {{"display_name", "Opus"}}}, {"effort", {{"level", "medium"}}}}}});
+            status.send({{"type", "status"}, {"claudePid", 4242}, {"id", "wterm"}, {"status", {{"version", "1.0.0"}, {"model", {{"display_name", "Opus"}}}, {"effort", {{"level", "medium"}}}}}});
         }
         check(!waitSession(a, "wterm", [](const json &s) { return s.value("effort", json()) == "medium"; }).empty(), "Session.effort from the status line");
         a.send({{"type", "effort"}, {"ref", 90}, {"session", "wterm"}, {"effort", "bogus"}});
@@ -1542,7 +1573,7 @@ esac
         // The owner's own /effort moves it through the status line.
         {
             LineClient status;
-            status.send({{"type", "status"}, {"id", "wterm"}, {"status", {{"version", "1.0.0"}, {"model", {{"display_name", "Opus"}}}, {"effort", {{"level", "xhigh"}}}}}});
+            status.send({{"type", "status"}, {"claudePid", 4242}, {"id", "wterm"}, {"status", {{"version", "1.0.0"}, {"model", {{"display_name", "Opus"}}}, {"effort", {{"level", "xhigh"}}}}}});
         }
         check(!waitSession(a, "wterm", [](const json &s) { return s.value("effort", json()) == "xhigh"; }).empty(), "the status line moves Session.effort");
         a.send({{"type", "effort"}, {"ref", 94}, {"session", "wterm"}, {"effort", "low"}});
@@ -1575,7 +1606,7 @@ esac
     // A wrapper that reports no version (before 0.5.52) takes no model switch: it is stale.
     {
         LineClient old;
-        old.send({{"type", "register"}, {"id", "wold"}, {"cwd", project}, {"label", "old"}});
+        old.send({{"type", "register"}, {"claudePid", 4242}, {"id", "wold"}, {"cwd", project}, {"label", "old"}});
         check(!waitSession(a, "wold", [](const json &) { return true; }).empty(), "an unversioned wrapper is a session");
         a.send({{"type", "model"}, {"ref", 76}, {"session", "wold"}, {"model", "opus"}});
         check(a.next("rejected", [](const json &m) { return m.value("ref", 0) == 76; }).value("reason", "") == "stale-wrapper",
@@ -1591,18 +1622,46 @@ esac
     hook("wterm", {{"hook_event_name", "UserPromptSubmit"}, {"session_id", "nested-9"}, {"prompt", "x"}});
     {
         LineClient status;
-        status.send({{"type", "status"}, {"id", "wterm"}, {"status", {{"session_id", "nested-9"}, {"version", "9.9.9"}}}});
+        status.send({{"type", "status"}, {"claudePid", 4242}, {"id", "wterm"}, {"status", {{"session_id", "nested-9"}, {"version", "9.9.9"}}}});
     }
     check(waitSession(a, "wterm", [](const json &s) {
               return s.value("state", "") != "idle" || s.value("claudeSession", "") != "running-1"
                   || sub(s, "usage").value("version", "") == "9.9.9";
           }, 800).empty(), "a nested Claude Code's hooks and status line change nothing");
 
+    // A second Claude Code (another process) inside the session: even a
+    // SessionStart compact with its own conversation is dropped, hook and
+    // status line alike; the session's own Claude Code still counts.
+    {
+        auto foreign = [&](json message) {
+            LineClient c;
+            message["claudePid"] = 9999;
+            message["id"] = "wterm";
+            c.send(message);
+            c.next(300);
+        };
+        foreign({{"type", "hook"}, {"event", {{"hook_event_name", "SessionStart"}, {"session_id", "child-1"}, {"source", "compact"}}}});
+        foreign({{"type", "status"}, {"status", {{"session_id", "running-1"}, {"version", "8.8.8"}}}});
+        check(waitSession(a, "wterm", [](const json &s) {
+                  return s.value("claudeSession", "") != "running-1" || sub(s, "usage").value("version", "") == "8.8.8";
+              }, 800).empty(), "a hook and a status line from another Claude Code process are dropped");
+        LineClient own;
+        own.send({{"type", "hook"}, {"claudePid", 4242}, {"id", "wterm"}, {"event", {{"hook_event_name", "SessionStart"}, {"session_id", "running-2"}, {"source", "compact"}}}});
+        own.next(300);
+        check(!waitSession(a, "wterm", [](const json &s) { return s.value("claudeSession", "") == "running-2"; }, 3000).empty(),
+              "the session's own Claude Code can still compact into a new conversation");
+        LineClient back;
+        back.send({{"type", "hook"}, {"claudePid", 4242}, {"id", "wterm"}, {"event", {{"hook_event_name", "SessionStart"}, {"session_id", "running-1"}, {"source", "resume"}}}});
+        back.next(300);
+        check(!waitSession(a, "wterm", [](const json &s) { return s.value("claudeSession", "") == "running-1"; }, 3000).empty(),
+              "and back (the later tests go on with running-1)");
+    }
+
     // A wrapper that verifies (0.5.15): a prompt counts once Claude Code
     // confirms it; one that did not go in waits in front of the queue.
     {
         LineClient ver;
-        ver.send({{"type", "register"}, {"version", kVersion}, {"id", "wver"}, {"cwd", project}, {"label", "ver"}, {"restart", true}, {"verify", true}});
+        ver.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wver"}, {"cwd", project}, {"label", "ver"}, {"restart", true}, {"verify", true}});
         hook("wver", {{"hook_event_name", "SessionStart"}, {"session_id", "v-1"}, {"source", "startup"}});
         check(!waitSession(a, "wver", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "a verifying wrapper's session");
         a.send({{"type", "prompt"}, {"ref", 30}, {"session", "wver"}, {"text", "eins"}});
@@ -1663,7 +1722,7 @@ esac
     // dialog really stands on the screen.
     {
         LineClient uw;
-        uw.send({{"type", "register"}, {"version", kVersion}, {"id", "wundel"}, {"cwd", project}, {"label", "undel"}, {"restart", true}, {"verify", true}, {"clear", true}});
+        uw.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wundel"}, {"cwd", project}, {"label", "undel"}, {"restart", true}, {"verify", true}, {"clear", true}});
         hook("wundel", {{"hook_event_name", "SessionStart"}, {"session_id", "undel-1"}, {"source", "startup"}});
         check(!waitSession(a, "wundel", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "undelivered: idle");
         const std::string longText = "Bitte " + std::string(400, 'x');
@@ -1833,7 +1892,7 @@ esac
     // A wrapper of another version says so in the undelivered dialog's message.
     {
         LineClient ow;
-        ow.send({{"type", "register"}, {"version", "0.9.5"}, {"id", "wold"}, {"cwd", project}, {"label", "old"}, {"restart", true}, {"verify", true}, {"clear", true}});
+        ow.send({{"type", "register"}, {"claudePid", 4242}, {"version", "0.9.5"}, {"id", "wold"}, {"cwd", project}, {"label", "old"}, {"restart", true}, {"verify", true}, {"clear", true}});
         hook("wold", {{"hook_event_name", "SessionStart"}, {"session_id", "old-1"}, {"source", "startup"}});
         check(!waitSession(a, "wold", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "old wrapper: idle");
         a.send({{"type", "testUndelivered"}, {"ref", 1690}, {"session", "wold"}, {"reason", "no-box"}, {"inBox", false}});
@@ -1848,7 +1907,7 @@ esac
     // The hidden test hook (pvai test-undelivered): the next prompt ends undelivered.
     {
         LineClient tw;
-        tw.send({{"type", "register"}, {"version", kVersion}, {"id", "wtest"}, {"cwd", project}, {"label", "tst"}, {"restart", true}, {"verify", true}, {"clear", true}});
+        tw.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wtest"}, {"cwd", project}, {"label", "tst"}, {"restart", true}, {"verify", true}, {"clear", true}});
         hook("wtest", {{"hook_event_name", "SessionStart"}, {"session_id", "tst-1"}, {"source", "startup"}});
         check(!waitSession(a, "wtest", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "test hook: idle");
         const auto isCard = [](const json &s) { return s.value("dialog", json()) == "undelivered"; };
@@ -1949,7 +2008,7 @@ esac
         hook("wtest", {{"hook_event_name", "Stop"}, {"session_id", "tst-1"}, {"last_assistant_message", "Ok."}});
         // --in-box needs a wrapper of the daemon's version
         LineClient oldw;
-        oldw.send({{"type", "register"}, {"version", "0.9.0"}, {"id", "wtestold"}, {"cwd", project}, {"label", "tsto"}, {"restart", true}, {"verify", true}, {"clear", true}});
+        oldw.send({{"type", "register"}, {"claudePid", 4242}, {"version", "0.9.0"}, {"id", "wtestold"}, {"cwd", project}, {"label", "tsto"}, {"restart", true}, {"verify", true}, {"clear", true}});
         check(!waitSession(a, "wtestold", [](const json &) { return true; }).empty(), "test hook: old wrapper registered");
         a.send({{"type", "testUndelivered"}, {"ref", 1741}, {"session", "wtestold"}, {"reason", "no-box"}, {"inBox", true}});
         check(a.next("rejected", [](const json &m) { return m.value("ref", 0) == 1741; }).value("reason", "") == "not-supported", "test hook: --in-box with an older wrapper is not-supported");
@@ -1957,7 +2016,7 @@ esac
         check(a.next("testArmed", [](const json &m) { return m.value("ref", 0) == 1742; }).value("session", "") == "wtestold", "test hook: without --in-box an older wrapper is fine");
         // an older wrapper without verify cannot do it
         LineClient plain;
-        plain.send({{"type", "register"}, {"version", kVersion}, {"id", "wtestplain"}, {"cwd", project}, {"label", "tstp"}, {"restart", true}});
+        plain.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wtestplain"}, {"cwd", project}, {"label", "tstp"}, {"restart", true}});
         waitSession(a, "wtestplain", [](const json &) { return true; });
         a.send({{"type", "testUndelivered"}, {"ref", 1740}, {"session", "wtestplain"}, {"reason", "no-box"}});
         check(a.next("rejected", [](const json &m) { return m.value("ref", 0) == 1740; }).value("reason", "") == "not-supported", "test hook: a wrapper without verify is not-supported");
@@ -1969,7 +2028,7 @@ esac
     // the retry then ran the line twice).
     {
         LineClient bw;
-        bw.send({{"type", "register"}, {"version", kVersion}, {"id", "wbang"}, {"cwd", project}, {"label", "bang"}, {"restart", true}, {"verify", true}});
+        bw.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wbang"}, {"cwd", project}, {"label", "bang"}, {"restart", true}, {"verify", true}});
         hook("wbang", {{"hook_event_name", "SessionStart"}, {"session_id", "b-1"}, {"source", "startup"}});
         check(!waitSession(a, "wbang", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "bang: the session is idle");
         a.send({{"type", "prompt"}, {"ref", 90}, {"session", "wbang"}, {"text", "! echo once"}});
@@ -2241,7 +2300,8 @@ esac
     // the terminal; dialog keys; big hook events.
     {
         LineClient rw;
-        rw.send({{"type", "register"}, {"version", kVersion}, {"id", "wretry"}, {"cwd", project}, {"label", "retry"}, {"restart", true}, {"verify", true}});
+        g_claudePids["wretry"] = ::getpid(); // the real hook below runs under this test
+        rw.send({{"type", "register"}, {"claudePid", static_cast<long long>(::getpid())}, {"version", kVersion}, {"id", "wretry"}, {"cwd", project}, {"label", "retry"}, {"restart", true}, {"verify", true}});
         hook("wretry", {{"hook_event_name", "SessionStart"}, {"session_id", "r-1"}, {"source", "startup"}});
         check(!waitSession(a, "wretry", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "a retry wrapper's session");
         rw.send({{"type", "screen"}, {"dialog", nullptr}, {"prompt", true}});
@@ -2347,7 +2407,7 @@ esac
               "big: a cut never splits a UTF-8 character");
 
         LineClient tw;
-        tw.send({{"type", "register"}, {"version", kVersion}, {"id", "wtrust"}, {"cwd", project}, {"label", "trust"}, {"restart", true}, {"verify", true}});
+        tw.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wtrust"}, {"cwd", project}, {"label", "trust"}, {"restart", true}, {"verify", true}});
         tw.send({{"type", "dialog"}, {"kind", "trust"}});
         check(!waitSession(a, "wtrust", [](const json &s) { return s.value("dialog", json()) == "trust"; }).empty(), "trust: the dialog is shown");
         hook("wtrust", {{"hook_event_name", "SessionStart"}, {"session_id", "t-1"}, {"source", "startup"}});
@@ -2367,7 +2427,7 @@ esac
         };
         for (const Case &c : cases) {
             LineClient w;
-            w.send({{"type", "register"}, {"version", kVersion}, {"id", c.id}, {"cwd", project}, {"label", "add"}, {"restart", true}, {"verify", true}});
+            w.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", c.id}, {"cwd", project}, {"label", "add"}, {"restart", true}, {"verify", true}});
             w.send({{"type", "dialog"}, {"kind", "trust"}});
             check(!waitSession(a, c.id, [](const json &s) { return s.value("dialog", json()) == "trust"; }).empty(), std::string(c.id) + ": trust shown");
             a.send({{"type", "answer"}, {"ref", 90}, {"session", c.id}, {"choice", "allow"}});
@@ -2392,7 +2452,7 @@ esac
         }
         // No, exit: Claude ends, the session ends and says why.
         LineClient w;
-        w.send({{"type", "register"}, {"version", kVersion}, {"id", "wadd3"}, {"cwd", project}, {"label", "add"}, {"detached", true}, {"restart", true}, {"verify", true}});
+        w.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wadd3"}, {"cwd", project}, {"label", "add"}, {"detached", true}, {"restart", true}, {"verify", true}});
         w.send({{"type", "dialog"}, {"kind", "trust"}});
         waitSession(a, "wadd3", [](const json &s) { return s.value("dialog", json()) == "trust"; });
         a.send({{"type", "answer"}, {"ref", 93}, {"session", "wadd3"}, {"choice", "allow"}});
@@ -2413,7 +2473,7 @@ esac
         const std::string text = "Adding a new directory:\n/root/.cache/pvai/inbox\n\nThis directory is part of the repository at /root. Trusting it trusts that whole repository.\n\n"
                                  "\xE2\x9D\xAF No, start without it\n  Yes, add it\n\nEnter to confirm \xC2\xB7 Esc to exit";
         LineClient w;
-        w.send({{"type", "register"}, {"version", kVersion}, {"id", "wadd1u"}, {"cwd", project}, {"label", "add"}, {"restart", true}, {"verify", true}, {"paced", true}});
+        w.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wadd1u"}, {"cwd", project}, {"label", "add"}, {"restart", true}, {"verify", true}, {"paced", true}});
         w.send({{"type", "dialog"}, {"kind", "trust"}});
         check(!waitSession(a, "wadd1u", [](const json &s) { return s.value("dialog", json()) == "trust"; }).empty(), "wadd1u: trust shown");
         a.send({{"type", "answer"}, {"ref", 95}, {"session", "wadd1u"}, {"choice", "allow"}});
@@ -2436,7 +2496,7 @@ esac
     // shell mode, and the queue goes on.
     {
         LineClient clr;
-        clr.send({{"type", "register"}, {"version", kVersion}, {"id", "wclr"}, {"cwd", project}, {"label", "clr"}, {"restart", true}, {"verify", true}, {"clear", true}});
+        clr.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wclr"}, {"cwd", project}, {"label", "clr"}, {"restart", true}, {"verify", true}, {"clear", true}});
         hook("wclr", {{"hook_event_name", "SessionStart"}, {"session_id", "c-1"}, {"source", "startup"}});
         json idle = waitSession(a, "wclr", [](const json &s) { return s.value("state", "") == "idle"; });
         check(idle.value("inputClearable", false), "an idle session under a new wrapper is clearable: " + idle.dump());
@@ -2553,7 +2613,7 @@ esac
     // told to the owner with the whole text, and never typed again.
     {
         LineClient lw;
-        lw.send({{"type", "register"}, {"version", kVersion}, {"id", "wlost"}, {"cwd", project}, {"label", "lost"}, {"restart", true}, {"verify", true},
+        lw.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wlost"}, {"cwd", project}, {"label", "lost"}, {"restart", true}, {"verify", true},
                  {"clear", true}, {"submitCheck", true}, {"typedUnchecked", true}});
         hook("wlost", {{"hook_event_name", "SessionStart"}, {"session_id", "lost-1"}, {"source", "startup"}});
         check(!waitSession(a, "wlost", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "a lost-prompt test session");
@@ -2591,7 +2651,7 @@ esac
     // and then shown to the owner. Any compaction ends a pending /compact.
     {
         LineClient sw;
-        sw.send({{"type", "register"}, {"version", kVersion}, {"id", "wstuck"}, {"cwd", project}, {"label", "stuck"}, {"restart", true}, {"verify", true}, {"clear", true}, {"submitCheck", true}});
+        sw.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wstuck"}, {"cwd", project}, {"label", "stuck"}, {"restart", true}, {"verify", true}, {"clear", true}, {"submitCheck", true}});
         const std::string stuckTr = home + "/stuck-tr/stuck-1.jsonl"; // outside the conversations list
         writeFile(stuckTr, userLine("start"));
         hook("wstuck", {{"hook_event_name", "SessionStart"}, {"session_id", "stuck-1"}, {"source", "startup"}, {"transcript_path", stuckTr}});
@@ -2762,7 +2822,7 @@ esac
     // queue it never takes up is reported.
     {
         LineClient qw;
-        qw.send({{"type", "register"}, {"version", kVersion}, {"id", "wqueue"}, {"cwd", project}, {"label", "queue"}, {"restart", true}, {"verify", true}, {"clear", true}, {"submitCheck", true}});
+        qw.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wqueue"}, {"cwd", project}, {"label", "queue"}, {"restart", true}, {"verify", true}, {"clear", true}, {"submitCheck", true}});
         const std::string queueTr = home + "/queue-tr/queue-1.jsonl";
         writeFile(queueTr, userLine("start"));
         hook("wqueue", {{"hook_event_name", "SessionStart"}, {"session_id", "queue-1"}, {"source", "startup"}, {"transcript_path", queueTr}});
@@ -2836,7 +2896,7 @@ esac
     // next and text answer them, the review comes last.
     {
         LineClient qw;
-        qw.send({{"type", "register"}, {"version", kVersion}, {"id", "wq"}, {"cwd", project}, {"label", "q"}, {"restart", true}, {"verify", true}, {"clear", true}, {"paced", true}});
+        qw.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wq"}, {"cwd", project}, {"label", "q"}, {"restart", true}, {"verify", true}, {"clear", true}, {"paced", true}});
         hook("wq", {{"hook_event_name", "SessionStart"}, {"session_id", "q-1"}, {"source", "startup"}});
         check(!waitSession(a, "wq", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "a question session");
         hook("wq", {{"hook_event_name", "UserPromptSubmit"}, {"session_id", "q-1"}, {"prompt", "frag"}});
@@ -2938,8 +2998,8 @@ esac
         writeFile(runtime + "/pvai/wmid.claude", json({{"claudeSession", "mid-1"}, {"transcript", runFile}}).dump() + "\n");
         writeFile(runtime + "/pvai/wdone.claude", json({{"claudeSession", "done-1"}, {"transcript", doneFile}}).dump() + "\n");
         LineClient mid, done;
-        mid.send({{"type", "register"}, {"version", kVersion}, {"id", "wmid"}, {"cwd", project}, {"label", "mid"}, {"running", true}, {"restart", true}});
-        done.send({{"type", "register"}, {"version", kVersion}, {"id", "wdone"}, {"cwd", project}, {"label", "done"}, {"running", true}, {"restart", true}});
+        mid.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wmid"}, {"cwd", project}, {"label", "mid"}, {"running", true}, {"restart", true}});
+        done.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wdone"}, {"cwd", project}, {"label", "done"}, {"running", true}, {"restart", true}});
         check(!waitSession(a, "wmid", [](const json &s) { return s.value("state", "") == "busy"; }).empty(),
               "mid-turn after a daemon restart: busy");
         check(!waitSession(a, "wdone", [](const json &s) { return s.value("state", "") == "idle"; }).empty(),
@@ -2962,7 +3022,7 @@ esac
         writeFile(freshFile, prompt + "\n" + answer + "\n" + end + "\n" + freshNotice.dump() + "\n");
         writeFile(runtime + "/pvai/wfresh.claude", json({{"claudeSession", "fresh-1"}, {"transcript", freshFile}}).dump() + "\n");
         LineClient fresh;
-        fresh.send({{"type", "register"}, {"version", kVersion}, {"id", "wfresh"}, {"cwd", project}, {"label", "fresh"}, {"running", true}, {"restart", true}});
+        fresh.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wfresh"}, {"cwd", project}, {"label", "fresh"}, {"running", true}, {"restart", true}});
         check(!waitSession(a, "wfresh", [](const json &s) { return s.value("state", "") == "busy"; }).empty(),
               "taken over with a fresh unanswered task notification: busy");
         {
@@ -2977,12 +3037,12 @@ esac
             writeFile(macFile, meta.dump() + "\n" + tool + "\n" + R"({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}})" "\n");
             writeFile(runtime + "/pvai/wmac.claude", json({{"claudeSession", "mac-1"}, {"transcript", macFile}}).dump() + "\n");
             LineClient macClient;
-            macClient.send({{"type", "register"}, {"version", kVersion}, {"id", "wmac"}, {"cwd", project}, {"label", "mac"}, {"running", true}, {"restart", true}});
+            macClient.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wmac"}, {"cwd", project}, {"label", "mac"}, {"running", true}, {"restart", true}});
             check(!waitSession(a, "wmac", [](const json &s) { return s.value("state", "") == "busy"; }).empty(),
                   "taken over in a turn a meta hand-back started, no turn end in the file: busy");
         }
         LineClient wake;
-        wake.send({{"type", "register"}, {"version", kVersion}, {"id", "wwake"}, {"cwd", project}, {"label", "wake"}, {"running", true}, {"restart", true}});
+        wake.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wwake"}, {"cwd", project}, {"label", "wake"}, {"running", true}, {"restart", true}});
         check(!waitSession(a, "wwake", [](const json &s) { return s.value("state", "") == "busy"; }).empty(),
               "taken over in a turn a task notification started: busy");
         // A spoken turn taken over while it runs is still spoken at its Stop.
@@ -2991,7 +3051,7 @@ esac
         writeFile(spokenFile, end + "\n" + spokenPrompt + "\n" + answer + "\n");
         writeFile(runtime + "/pvai/wspoken.claude", json({{"claudeSession", "spoken-1"}, {"transcript", spokenFile}}).dump() + "\n");
         LineClient spoken;
-        spoken.send({{"type", "register"}, {"version", kVersion}, {"id", "wspoken"}, {"cwd", project}, {"label", "spoken"}, {"running", true}, {"restart", true}});
+        spoken.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wspoken"}, {"cwd", project}, {"label", "spoken"}, {"running", true}, {"restart", true}});
         check(!waitSession(a, "wspoken", [](const json &s) { return s.value("state", "") == "busy"; }).empty(), "a spoken turn taken over: busy");
         hook("wspoken", {{"hook_event_name", "Stop"}, {"session_id", "spoken-1"}, {"last_assistant_message", "Kurz vor drei."}});
         const json spokenSay = a.next("say", [](const json &m) { return m.value("session", "") == "wspoken"; });
@@ -3007,7 +3067,7 @@ esac
         writeFile(authFile, endLine + "\n");
         writeFile(runtime + "/pvai/wauth.claude", json({{"claudeSession", "auth-1"}, {"transcript", authFile}}).dump() + "\n");
         LineClient wrapperAuth;
-        wrapperAuth.send({{"type", "register"}, {"version", kVersion}, {"id", "wauth"}, {"cwd", project}, {"label", "auth"}, {"running", true}, {"restart", true}});
+        wrapperAuth.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wauth"}, {"cwd", project}, {"label", "auth"}, {"running", true}, {"restart", true}});
         check(!waitSession(a, "wauth", [](const json &) { return true; }).empty(), "a session for the login checks");
         a.drain();
         auto loginAttention = [&](int ms = 4000) {
@@ -3067,7 +3127,7 @@ esac
     // Shift+Tab until the footer shows it, once round the cycle at most.
     {
         LineClient mw;
-        mw.send({{"type", "register"}, {"version", kVersion}, {"id", "wmode"}, {"cwd", project}, {"label", "mode"}, {"restart", true}, {"verify", true},
+        mw.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wmode"}, {"cwd", project}, {"label", "mode"}, {"restart", true}, {"verify", true},
                  {"modes", true}});
         hook("wmode", {{"hook_event_name", "SessionStart"}, {"session_id", "m-1"}, {"source", "startup"}, {"permission_mode", "default"}});
         check(!waitSession(a, "wmode", [](const json &s) { return s.value("mode", json()) == "default"; }).empty(),
@@ -3092,7 +3152,7 @@ esac
         check(a.next("rejected", [](const json &m) { return m.value("ref", 0) == 52; }).value("reason", "") == "unknown-mode",
               "an unknown mode is refused");
         LineClient old;
-        old.send({{"type", "register"}, {"version", kVersion}, {"id", "wold"}, {"cwd", project}, {"label", "old"}, {"restart", true}, {"verify", true}});
+        old.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wold"}, {"cwd", project}, {"label", "old"}, {"restart", true}, {"verify", true}});
         hook("wold", {{"hook_event_name", "SessionStart"}, {"session_id", "o-1"}, {"source", "startup"}});
         check(!waitSession(a, "wold", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "an older wrapper");
         a.send({{"type", "mode"}, {"ref", 53}, {"session", "wold"}, {"mode", "plan"}});
@@ -3141,7 +3201,7 @@ esac
         const std::string errFile = home + "/elsewhere/apierr.jsonl";
         writeFile(errFile, R"({"type":"system","subtype":"turn_duration","isSidechain":false})" "\n");
         LineClient ew;
-        ew.send({{"type", "register"}, {"version", kVersion}, {"id", "wapierr"}, {"cwd", project}, {"label", "apierr"}, {"restart", true}, {"verify", true}});
+        ew.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wapierr"}, {"cwd", project}, {"label", "apierr"}, {"restart", true}, {"verify", true}});
         hook("wapierr", {{"hook_event_name", "SessionStart"}, {"session_id", "apierr-1"}, {"source", "startup"}, {"transcript_path", errFile}});
         check(!waitSession(a, "wapierr", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "api error: session idle");
         a.send({{"type", "prompt"}, {"ref", 1301}, {"session", "wapierr"}, {"text", "eins"}});
@@ -3167,7 +3227,7 @@ esac
         // An authentication failure: the login signal, the turn over, the prompt kept (no UserPromptSubmit came, as in the field).
         const std::string loginFile = home + "/elsewhere/loginerr.jsonl";
         writeFile(loginFile, R"({"type":"system","subtype":"turn_duration","isSidechain":false})" "\n");
-        loginWrapper.send({{"type", "register"}, {"version", kVersion}, {"id", "wlogin"}, {"cwd", project}, {"label", "login"}, {"restart", true}, {"verify", true}});
+        loginWrapper.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wlogin"}, {"cwd", project}, {"label", "login"}, {"restart", true}, {"verify", true}});
         hook("wlogin", {{"hook_event_name", "SessionStart"}, {"session_id", "login-1"}, {"source", "startup"}, {"transcript_path", loginFile}});
         check(!waitSession(a, "wlogin", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "login failure: session idle");
         a.drain();
@@ -3592,7 +3652,7 @@ esac
     // A session the app started that ends at once: the app hears why.
     {
         LineClient early;
-        early.send({{"type", "register"}, {"version", kVersion}, {"id", "wearly"}, {"cwd", project}, {"label", "early"}, {"detached", true}, {"restart", true}});
+        early.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wearly"}, {"cwd", project}, {"label", "early"}, {"detached", true}, {"restart", true}});
         check(!waitSession(a, "wearly", [](const json &) { return true; }).empty(), "a detached session registers");
         early.send({{"type", "exited"}, {"status", 1}, {"screen", "line 1\nNot logged in \xC2\xB7 Please run /login"}});
         const json ended = a.next("attention", [](const json &m) { return m.value("session", "") == "wearly"; });
@@ -3601,7 +3661,7 @@ esac
     }
     {
         LineClient stopped;
-        stopped.send({{"type", "register"}, {"version", kVersion}, {"id", "wstop"}, {"cwd", project}, {"label", "stop"}, {"detached", true}, {"restart", true}});
+        stopped.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wstop"}, {"cwd", project}, {"label", "stop"}, {"detached", true}, {"restart", true}});
         check(!waitSession(a, "wstop", [](const json &) { return true; }).empty(), "another detached session");
         a.send({{"type", "stop"}, {"ref", 35}, {"session", "wstop"}});
         check(stopped.next("terminate").value("type", "") == "terminate", "stop terminates it");
@@ -3616,7 +3676,7 @@ esac
         const std::string longText = std::string(300, 'x') + " the end";
         {
             LineClient dying;
-            dying.send({{"type", "register"}, {"version", kVersion}, {"id", "wdrop"}, {"cwd", project}, {"label", "drop"}, {"restart", true}, {"verify", true}});
+            dying.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wdrop"}, {"cwd", project}, {"label", "drop"}, {"restart", true}, {"verify", true}});
             check(!waitSession(a, "wdrop", [](const json &) { return true; }).empty(), "dropped: a session registers");
             a.send({{"type", "prompt"}, {"ref", 700}, {"session", "wdrop"}, {"text", longText}});
             check(!waitSession(a, "wdrop", [](const json &s) { return s.value("queued", 0) == 1; }).empty(), "dropped: one prompt waits");
@@ -3641,7 +3701,7 @@ esac
         };
         {
             LineClient first;
-            first.send({{"type", "register"}, {"version", kVersion}, {"id", "wkeep1"}, {"cwd", project}, {"label", "keep1"}, {"restart", true}, {"verify", true}});
+            first.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wkeep1"}, {"cwd", project}, {"label", "keep1"}, {"restart", true}, {"verify", true}});
             hook("wkeep1", {{"hook_event_name", "SessionStart"}, {"session_id", "k-1"}, {"source", "startup"}});
             hook("wkeep1", {{"hook_event_name", "UserPromptSubmit"}, {"session_id", "k-1"}, {"prompt", "busy now"}});
             check(!waitSession(a, "wkeep1", [](const json &s) { return s.value("state", "") == "busy"; }).empty(), "kept: the session is busy");
@@ -3655,7 +3715,7 @@ esac
                   && list[1].value("ref", 0) == 711 && list[1].value("kept", false),
               "a session with a conversation id ends: dropped with kept: " + dropped.dump());
         LineClient second;
-        second.send({{"type", "register"}, {"version", kVersion}, {"id", "wkeep2"}, {"cwd", project}, {"label", "keep2"}, {"restart", true}, {"verify", true}});
+        second.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wkeep2"}, {"cwd", project}, {"label", "keep2"}, {"restart", true}, {"verify", true}});
         check(!waitSession(a, "wkeep2", [](const json &) { return true; }).empty(), "kept: a new wrapper registers");
         hook("wkeep2", {{"hook_event_name", "SessionStart"}, {"session_id", "k-1"}, {"source", "resume"}});
         check(!waitSession(a, "wkeep2", [](const json &s) { return s.value("queued", 0) == 2; }).empty(),
@@ -3677,7 +3737,7 @@ esac
         writeFile(transcripts + "/k-f.jsonl", userLine("x"));
         {
             LineClient third;
-            third.send({{"type", "register"}, {"version", kVersion}, {"id", "wkeep3"}, {"cwd", project}, {"label", "keep3"}, {"restart", true}, {"verify", true}});
+            third.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wkeep3"}, {"cwd", project}, {"label", "keep3"}, {"restart", true}, {"verify", true}});
             hook("wkeep3", {{"hook_event_name", "SessionStart"}, {"session_id", "k-f"}, {"source", "startup"}});
             hook("wkeep3", {{"hook_event_name", "UserPromptSubmit"}, {"session_id", "k-f"}, {"prompt", "busy"}});
             a.send({{"type", "prompt"}, {"ref", 720}, {"session", "wkeep3"}, {"text", "lost soon"}});
@@ -3695,7 +3755,7 @@ esac
     {
         {
             LineClient cap;
-            cap.send({{"type", "register"}, {"version", kVersion}, {"id", "wcap"}, {"cwd", project}, {"label", "cap"}, {"restart", true}, {"verify", true}});
+            cap.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wcap"}, {"cwd", project}, {"label", "cap"}, {"restart", true}, {"verify", true}});
             hook("wcap", {{"hook_event_name", "SessionStart"}, {"session_id", "k-cap"}, {"source", "startup"}});
             hook("wcap", {{"hook_event_name", "UserPromptSubmit"}, {"session_id", "k-cap"}, {"prompt", "busy"}});
             for (int i = 0; i < 17; ++i)
@@ -3713,9 +3773,9 @@ esac
     // 0.5.52: the wrapper's version, and what an old wrapper cannot do.
     {
         LineClient none, old, now, ancient;
-        none.send({{"type", "register"}, {"id", "wv-none"}, {"cwd", project}, {"label", "none"}, {"restart", true}, {"verify", true}});
-        old.send({{"type", "register"}, {"version", "0.5.44"}, {"id", "wv-old"}, {"cwd", project}, {"label", "old"}, {"restart", true}, {"verify", true}});
-        now.send({{"type", "register"}, {"version", kVersion}, {"id", "wv-now"}, {"cwd", project}, {"label", "now"}, {"restart", true}});
+        none.send({{"type", "register"}, {"claudePid", 4242}, {"id", "wv-none"}, {"cwd", project}, {"label", "none"}, {"restart", true}, {"verify", true}});
+        old.send({{"type", "register"}, {"claudePid", 4242}, {"version", "0.5.44"}, {"id", "wv-old"}, {"cwd", project}, {"label", "old"}, {"restart", true}, {"verify", true}});
+        now.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wv-now"}, {"cwd", project}, {"label", "now"}, {"restart", true}});
         const json all = a.next("sessions", [](const json &m) {
             return !sessionIn(m, "wv-none").empty() && !sessionIn(m, "wv-old").empty() && !sessionIn(m, "wv-now").empty();
         });
@@ -3735,7 +3795,7 @@ esac
         a.send({{"type", "answer"}, {"ref", 900}, {"session", "wv-none"}, {"choice", "allow"}});
         check(a.next("answered", [](const json &m) { return m.value("ref", 0) == 900; }).value("session", "") == "wv-none",
               "an answer to a wrapper without a version is served");
-        ancient.send({{"type", "register"}, {"version", "0.5.43"}, {"id", "wv-43"}, {"cwd", project}, {"label", "old43"}, {"restart", true}, {"verify", true}});
+        ancient.send({{"type", "register"}, {"claudePid", 4242}, {"version", "0.5.43"}, {"id", "wv-43"}, {"cwd", project}, {"label", "old43"}, {"restart", true}, {"verify", true}});
         check(!waitSession(a, "wv-43", [](const json &s) { return s.value("stale", false); }).empty(), "0.5.43 registers, stale");
         for (const char *type : {"answer", "mode", "model", "restart", "clearInput"}) {
             a.send({{"type", type}, {"ref", 901}, {"session", "wv-43"}, {"mode", "plan"}, {"model", "opus"}, {"choice", "allow"}});
@@ -4139,7 +4199,7 @@ esac
     fs::remove(bin + "/claude.args");
     {
         LineClient old;
-        old.send({{"type", "register"}, {"version", "0.5.56"}, {"id", "wold"}, {"cwd", project}, {"label", "old"},
+        old.send({{"type", "register"}, {"claudePid", 4242}, {"version", "0.5.56"}, {"id", "wold"}, {"cwd", project}, {"label", "old"},
                   {"detached", true}, {"restart", true}, {"verify", true}});
         hook("wold", {{"hook_event_name", "SessionStart"}, {"session_id", "c0ffee00-1111-2222-3333-444455556666"}, {"source", "startup"}});
         check(!waitSession(a, "wold", [](const json &s) {
@@ -4181,8 +4241,8 @@ esac
         auto w1 = std::make_unique<LineClient>();
         auto w2p = std::make_unique<LineClient>();
         LineClient &w2 = *w2p;
-        w1->send({{"type", "register"}, {"version", kVersion}, {"id", "wren"}, {"cwd", project}, {"label", "alpha"}});
-        w2.send({{"type", "register"}, {"version", kVersion}, {"id", "wren2"}, {"cwd", project}, {"label", "beta"}});
+        w1->send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wren"}, {"cwd", project}, {"label", "alpha"}});
+        w2.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wren2"}, {"cwd", project}, {"label", "beta"}});
         check(!waitSession(a, "wren2", [](const json &) { return true; }).empty(), "rename: two sessions");
         auto reason = [&](int ref, const std::string &session, const json &label) {
             a.send({{"type", "rename"}, {"ref", ref}, {"session", session}, {"label", label}});
@@ -4213,7 +4273,7 @@ esac
         w1.reset();
         check(!a.next("sessions", [&](const json &m) { return sessionIn(m, "wren").empty(); }, 10000).empty(), "rename: the closed wrapper leaves the list");
         w1 = std::make_unique<LineClient>();
-        w1->send({{"type", "register"}, {"version", kVersion}, {"id", "wren"}, {"cwd", project}, {"label", "gamma"}, {"running", true}});
+        w1->send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wren"}, {"cwd", project}, {"label", "gamma"}, {"running", true}});
         check(!waitSession(a, "wren", [](const json &s) { return s.value("label", "") == "gamma"; }).empty(), "rename: a re-registered wrapper keeps it");
         {
             LineClient b;
@@ -4236,7 +4296,7 @@ esac
                   R"({"type":null,"isSidechain":null,"isMeta":null,"message":null})" "\n"
                   R"({"type":"user","isSidechain":"no","timestamp":null,"message":{"content":[{"type":"text","text":null}]}})" "\n");
         LineClient nw;
-        nw.send({{"type", "register"}, {"version", kVersion}, {"id", "wnull"}, {"cwd", project}, {"label", "nulls"}});
+        nw.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wnull"}, {"cwd", project}, {"label", "nulls"}});
         check(!waitSession(a, "wnull", [](const json &s) { return s.value("state", "") == "starting"; }).empty(), "null fields: registered");
         hook("wnull", {{"hook_event_name", "SessionStart"}, {"session_id", "nul-1"}, {"source", "startup"}, {"transcript_path", nullRun}});
         check(!waitSession(a, "wnull", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "null fields: SessionStart");
@@ -4270,7 +4330,7 @@ esac
     // pending. A limit without a reset time ends the same way.
     {
         LineClient qw;
-        qw.send({{"type", "register"}, {"version", kVersion}, {"id", "wquiet"}, {"cwd", project}, {"label", "quiet"}, {"restart", true}, {"verify", true},
+        qw.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wquiet"}, {"cwd", project}, {"label", "quiet"}, {"restart", true}, {"verify", true},
                  {"clear", true}, {"submitCheck", true}});
         const std::string quietTr = home + "/quiet-tr/quiet-1.jsonl";
         writeFile(quietTr, userLine("start"));
@@ -4319,7 +4379,7 @@ esac
     // showed and went without output (Esc) ends it.
     {
         LineClient lw;
-        lw.send({{"type", "register"}, {"version", kVersion}, {"id", "wlong"}, {"cwd", project}, {"label", "long"}, {"restart", true}, {"verify", true},
+        lw.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wlong"}, {"cwd", project}, {"label", "long"}, {"restart", true}, {"verify", true},
                  {"clear", true}, {"submitCheck", true}});
         const std::string longTr = home + "/long-tr/long-1.jsonl";
         writeFile(longTr, userLine("start") + json({{"type", "system"}, {"subtype", "turn_duration"}}).dump() + "\n");
@@ -4368,7 +4428,7 @@ esac
     // transcript's last turn line (an answer before it) has no turn end.
     {
         LineClient cw;
-        cw.send({{"type", "register"}, {"version", kVersion}, {"id", "wcompact"}, {"cwd", project}, {"label", "compact"}, {"restart", true}, {"verify", true}});
+        cw.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wcompact"}, {"cwd", project}, {"label", "compact"}, {"restart", true}, {"verify", true}});
         const std::string cTr = home + "/compact-tr/compact-1.jsonl";
         auto lineAt = [](json line, std::time_t at) {
             char buf[32];
@@ -4406,7 +4466,7 @@ esac
     // for the end and no strikes or bound count while the work shows.
     {
         LineClient hw;
-        hw.send({{"type", "register"}, {"version", kVersion}, {"id", "whookless"}, {"cwd", project}, {"label", "hookless"}, {"restart", true}, {"verify", true}});
+        hw.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "whookless"}, {"cwd", project}, {"label", "hookless"}, {"restart", true}, {"verify", true}});
         hook("whookless", {{"hook_event_name", "SessionStart"}, {"session_id", "hookless-1"}, {"source", "startup"}});
         check(!waitSession(a, "whookless", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "hook-less turn: a session");
         auto screen = [&](bool working) { hw.send({{"type", "screen"}, {"dialog", nullptr}, {"prompt", true}, {"working", working}}); };
@@ -4448,7 +4508,7 @@ esac
     // with a real dialog on the screen, it does.
     {
         LineClient fw;
-        fw.send({{"type", "register"}, {"version", kVersion}, {"id", "wflash"}, {"cwd", project}, {"label", "flash"}, {"restart", true}, {"verify", true}});
+        fw.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wflash"}, {"cwd", project}, {"label", "flash"}, {"restart", true}, {"verify", true}});
         hook("wflash", {{"hook_event_name", "SessionStart"}, {"session_id", "flash-1"}, {"source", "startup"}});
         check(!waitSession(a, "wflash", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "flash: a session");
         fw.send({{"type", "screen"}, {"dialog", nullptr}, {"prompt", true}});
@@ -4504,7 +4564,7 @@ esac
     // the wrapper's draft report.
     {
         LineClient ew;
-        ew.send({{"type", "register"}, {"version", kVersion}, {"id", "wslashesc"}, {"cwd", project}, {"label", "slashesc"}, {"restart", true}, {"verify", true},
+        ew.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wslashesc"}, {"cwd", project}, {"label", "slashesc"}, {"restart", true}, {"verify", true},
                  {"clear", true}, {"submitCheck", true}, {"clearIf", true}});
         const std::string escTr = home + "/slashesc-tr/slashesc-1.jsonl";
         writeFile(escTr, userLine("start"));
@@ -4530,7 +4590,7 @@ esac
     // since it was typed.
     {
         LineClient qs;
-        qs.send({{"type", "register"}, {"version", kVersion}, {"id", "wquietslash"}, {"cwd", project}, {"label", "quietslash"}, {"restart", true}, {"verify", true},
+        qs.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wquietslash"}, {"cwd", project}, {"label", "quietslash"}, {"restart", true}, {"verify", true},
                  {"clear", true}, {"submitCheck", true}});
         const std::string qsTr = home + "/quietslash-tr/quietslash-1.jsonl";
         writeFile(qsTr, userLine("start"));

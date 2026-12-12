@@ -233,7 +233,7 @@ int main(int argc, char **argv)
         a.send({{"type", "hello"}, {"client", "test-app"}, {"version", "0"}});
         check(!a.next("welcome").empty(), "the test daemon answers");
         auto registerWrapper = [&](LineClient &w, const std::string &id, pid_t pid) {
-            w.send({{"type", "register"}, {"version", kVersion}, {"id", id}, {"cwd", home.path}, {"label", id}, {"pid", static_cast<long long>(pid)}});
+            w.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", id}, {"cwd", home.path}, {"label", id}, {"pid", static_cast<long long>(pid)}});
             return waitSession(a, id, [](const json &) { return true; });
         };
 

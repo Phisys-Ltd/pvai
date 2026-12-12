@@ -63,8 +63,12 @@ public:
     }
 
     // From the hook, the status line and the wrapper.
-    void onHook(const json &event);
-    void onStatus(const json &status);
+    // `claudePid`: the Claude Code process that ran the hook or status line
+    // (0: unknown). Only the one this wrapper started counts.
+    void onHook(const json &event, long long claudePid);
+    void onStatus(const json &status, long long claudePid);
+    // The wrapper started Claude Code again (a restart): a new process.
+    void onClaudePid(long long pid);
     void onInput(bool escape, const std::string &key = {});
     void onDraft(bool dirty);
     void onDialog(const std::string &kind);
@@ -88,6 +92,9 @@ protected:
     void terminate();
     bool stopping_ = false; // `stop` asked for the end
     std::optional<proc::Ref> proc_; // the wrapper, as it registered (in memory only)
+    long long claudePid_ = 0;       // the Claude Code the wrapper started; 0: not known, nothing counts
+    long long droppedPid_ = 0;      // the foreign pid last logged, and when
+    Clock::time_point droppedAt_{};
 
 private:
     void armEscapeCheck(bool forceIdle = false);
@@ -107,6 +114,7 @@ private:
     void remember() const;
     void claimKept();
     void openScreenDialog();
+    bool ownProcess(long long claudePid, const std::string &what);
     bool ours(const std::string &claudeSession, const std::string &source) const;
     void noteMode(const std::string &mode);
     void pressModeKey();

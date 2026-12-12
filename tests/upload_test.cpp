@@ -115,7 +115,7 @@ std::vector<std::string> listing(const std::string &dir)
 void hook(const std::string &id, json event)
 {
     LineClient c;
-    c.send({{"type", "hook"}, {"id", id}, {"event", std::move(event)}});
+    c.send({{"type", "hook"}, {"claudePid", 4242}, {"id", id}, {"event", std::move(event)}});
     c.next(300);
 }
 
@@ -215,7 +215,7 @@ int main(int argc, char **argv)
     check(welcome.value("upload", json()) == json({{"maxFile", 52428800}, {"maxSession", 104857600}, {"maxProposal", 104857600}, {"maxOutbox", 209715200}}), "welcome.upload: " + welcome.dump());
 
     auto wrapper = std::make_unique<LineClient>();
-    wrapper->send({{"type", "register"}, {"version", kVersion}, {"id", "wup"}, {"cwd", "/x"}, {"label", "up"}});
+    wrapper->send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wup"}, {"cwd", "/x"}, {"label", "up"}});
     hook("wup", {{"hook_event_name", "SessionStart"}, {"session_id", "c-1"}, {"source", "startup"}});
     app.next("sessions", [](const json &m) {
         for (const auto &s : m.value("sessions", json::array()))
@@ -343,7 +343,7 @@ int main(int argc, char **argv)
     // ---- Quota: 100 MiB per session.
     LineClient quotaWrapper; // stays until the end: its session keeps its directory
     {
-        quotaWrapper.send({{"type", "register"}, {"version", kVersion}, {"id", "wq"}, {"cwd", "/x"}, {"label", "q"}});
+        quotaWrapper.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wq"}, {"cwd", "/x"}, {"label", "q"}});
         quotaWrapper.next(200);
         const std::string big = content(49u * 1024 * 1024, 7);
         check(upload("wq", "a.bin", big).value("type", "") == "uploaded", "49 MiB fit");

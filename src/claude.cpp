@@ -252,6 +252,15 @@ ClaudeSession::ClaudeSession(Host &host, Conn &wrapper, const json &registration
         if (!proc_)
             host_.log(id_ + ": registered pid " + std::to_string(p.get<long long>()) + " is no pvai wrapper here: not killable");
     }
+    // The Claude Code the wrapper started. An older wrapper does not say: it
+    // is then its only child that runs Claude Code, as far as it can be told.
+    if (const json c = member(registration, "claudePid"); c.is_number_integer()) {
+        claudePid_ = c.get<long long>();
+    } else if (proc_) {
+        const auto kids = proc::agentChildren(*proc_);
+        if (kids.size() == 1)
+            claudePid_ = kids.front();
+    }
     canPace_ = flag(registration, "paced");
     submitCheck_ = flag(registration, "submitCheck");
     typedUnchecked_ = flag(registration, "typedUnchecked");
@@ -902,9 +911,34 @@ json ClaudeSession::history(int limit)
     return entries;
 }
 
-void ClaudeSession::onHook(const json &event)
+void ClaudeSession::onClaudePid(long long pid)
+{
+    claudePid_ = pid;
+    droppedPid_ = 0;
+}
+
+// Hooks and status lines count only when the Claude Code that ran them is
+// the one this wrapper started: a second Claude Code started inside the
+// session (by an agent, a script, a shell command) inherits PVAI_ID and
+// would otherwise speak for it. The log line is rate-limited per pid.
+bool ClaudeSession::ownProcess(long long claudePid, const std::string &what)
+{
+    if (claudePid > 0 && claudePid == claudePid_)
+        return true;
+    const auto now = Clock::now();
+    if (claudePid != droppedPid_ || now - droppedAt_ > std::chrono::minutes(1)) {
+        droppedPid_ = claudePid;
+        droppedAt_ = now;
+        host_.log(id_ + ": " + what + " from another Claude Code (pid " + std::to_string(claudePid) + "), dropped");
+    }
+    return false;
+}
+
+void ClaudeSession::onHook(const json &event, long long claudePid)
 {
     const std::string name = str(event, "hook_event_name");
+    if (!ownProcess(claudePid, name))
+        return;
     // The same hook installed twice (user and project settings) reports
     // every event twice, a moment apart; an exact repeat later is a new one.
     const auto field = [&](const char *key) {
@@ -1118,11 +1152,10 @@ void ClaudeSession::onHook(const json &event)
     changed();
 }
 
-// A Claude Code started from within this one (a shell command of Claude's)
-// inherits pvai's environment, and its hooks and status line report to
-// this session. Another session id is ours only before the first one is
-// known, while starting (a restart), or when SessionStart says that this
-// Claude Code moved to another conversation (/clear, /resume, a compaction).
+// Another session id (of this Claude Code process, which ownProcess has
+// checked) is ours only before the first one is known, while starting (a
+// restart), or when SessionStart says that this Claude Code moved to another
+// conversation (/clear, /resume, a compaction).
 bool ClaudeSession::ours(const std::string &claudeSession, const std::string &source) const
 {
     if (claudeSession.empty() || claudeSession_.empty() || claudeSession == claudeSession_ || state_ == "starting")
@@ -1132,8 +1165,10 @@ bool ClaudeSession::ours(const std::string &claudeSession, const std::string &so
 
 // Claude Code's status line input: what /context and /usage would show, in
 // short. Passed on when it changes.
-void ClaudeSession::onStatus(const json &status)
+void ClaudeSession::onStatus(const json &status, long long claudePid)
 {
+    if (!ownProcess(claudePid, "status line"))
+        return;
     if (status.is_object() && !ours(str(status, "session_id"), ""))
         return;
     auto pick = [](const json &object, const char *key) {

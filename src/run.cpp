@@ -915,7 +915,7 @@ int runWrapper(const WrapperOptions &options)
     std::string label = options.label; // the owner's rename (daemon `label`) replaces it
     auto registerSelf = [&] {
         daemon->send({{"type", "register"}, {"version", kVersion}, {"id", id}, {"label", label}, {"cwd", cwd},
-                      {"pid", static_cast<int>(::getpid())}, {"running", registered}, {"detached", detached},
+                      {"pid", static_cast<int>(::getpid())}, {"claudePid", static_cast<long long>(g_child)}, {"running", registered}, {"detached", detached},
                       {"restart", true}, {"verify", true}, {"modes", true}, {"clear", true}, {"paced", true}, {"submitCheck", true}, {"typedUnchecked", true}, {"clearIf", true}});
         if (draft.dirty() || shellShown)
             reportDraft(true);
@@ -989,6 +989,8 @@ int runWrapper(const WrapperOptions &options)
         restartKillAt.reset();
         if (!spawn())
             return false;
+        if (daemon)
+            daemon->send({{"type", "claude-pid"}, {"pid", static_cast<long long>(g_child)}});
         draft = Draft();
         modes = ModeTracker();
         trust = TrustSpotter();

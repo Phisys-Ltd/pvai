@@ -70,12 +70,12 @@ std::string reason(const json &answer) { return answer.value("type", "") == "rej
 void startSession(const std::string &id, const std::string &cwd, const std::string &transcript = "")
 {
     auto *wrapper = new LineClient; // lives to the end of the test
-    wrapper->send({{"type", "register"}, {"version", kVersion}, {"id", id}, {"cwd", cwd}, {"label", id}});
+    wrapper->send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", id}, {"cwd", cwd}, {"label", id}});
     json event = {{"hook_event_name", "SessionStart"}, {"session_id", "c-" + id}, {"source", "startup"}};
     if (!transcript.empty())
         event["transcript_path"] = transcript;
     LineClient hookClient;
-    hookClient.send({{"type", "hook"}, {"id", id}, {"event", event}});
+    hookClient.send({{"type", "hook"}, {"claudePid", 4242}, {"id", id}, {"event", event}});
     hookClient.next(300);
 }
 

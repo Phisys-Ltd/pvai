@@ -14,6 +14,8 @@
 
 #include <sys/types.h>
 
+#include <algorithm>
+#include <cctype>
 #include <optional>
 #include <string>
 #include <vector>
@@ -47,6 +49,39 @@ std::optional<Start> startOf(pid_t pid);
 std::string exePath(pid_t pid);
 std::vector<std::string> cmdline(pid_t pid);
 std::vector<pid_t> childrenOf(pid_t pid);
+// The parent's pid; 0 when unknown (no such process, or no way to tell).
+pid_t parentOf(pid_t pid);
+// This process's own pid.
+pid_t selfPid();
+
+// Whether an executable path is a shell (or a shell's launcher): what Claude
+// Code runs a hook or status line command through (`/bin/sh -c ...`).
+inline bool isShellProgram(const std::string &exe)
+{
+    const auto slash = exe.find_last_of("/\\");
+    std::string name = slash == std::string::npos ? exe : exe.substr(slash + 1);
+    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (name.size() > 4 && name.compare(name.size() - 4, 4, ".exe") == 0)
+        name.resize(name.size() - 4);
+    for (const char *shell : {"sh", "dash", "bash", "zsh", "fish", "ksh", "mksh", "ash", "csh", "tcsh", "busybox", "env", "cmd", "powershell", "pwsh"})
+        if (name == shell)
+            return true;
+    return false;
+}
+// The Claude Code process that ran this hook or status line: the first
+// ancestor that is not a shell. 0 when it cannot be told (platform without
+// process inspection, ancestry unreadable).
+inline pid_t claudeAncestor()
+{
+    pid_t pid = parentOf(selfPid());
+    for (int hops = 0; pid > 1 && hops < 16; ++hops) {
+        const std::string exe = exePath(pid);
+        if (exe.empty() || !isShellProgram(exe))
+            return pid; // an unreadable program is not walked past: it is the best answer there is
+        pid = parentOf(pid);
+    }
+    return 0;
+}
 
 // Whether `pid` runs a pvai wrapper: the daemon's own executable, or one
 // named pvai or pvaiw.

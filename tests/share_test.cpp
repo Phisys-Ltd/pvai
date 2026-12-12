@@ -361,13 +361,13 @@ LineClient *startSession(const std::string &id, const std::string &cwd, const st
                          bool running = false)
 {
     auto *wrapper = new LineClient;
-    json registration = {{"type", "register"}, {"version", kVersion}, {"id", id}, {"cwd", cwd}, {"label", id}};
+    json registration = {{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", id}, {"cwd", cwd}, {"label", id}};
     if (running)
         registration["running"] = true;
     wrapper->send(registration);
     json event = {{"hook_event_name", "SessionStart"}, {"session_id", conversation}, {"source", "startup"}, {"transcript_path", transcript}};
     LineClient hookClient;
-    hookClient.send({{"type", "hook"}, {"id", id}, {"event", event}});
+    hookClient.send({{"type", "hook"}, {"claudePid", 4242}, {"id", id}, {"event", event}});
     hookClient.next(300);
     g_wrappers.push_back(wrapper);
     return wrapper;
@@ -376,7 +376,7 @@ LineClient *startSession(const std::string &id, const std::string &cwd, const st
 void hook(const std::string &id, json event)
 {
     LineClient c;
-    c.send({{"type", "hook"}, {"id", id}, {"event", std::move(event)}});
+    c.send({{"type", "hook"}, {"claudePid", 4242}, {"id", id}, {"event", std::move(event)}});
     c.next(300);
 }
 
