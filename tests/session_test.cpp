@@ -18,6 +18,7 @@
 #include <fstream>
 #include <memory>
 #include <sstream>
+#include <thread>
 
 using namespace pvai;
 using namespace pvai::test;
@@ -4293,8 +4294,9 @@ esac
         qw.send({{"type", "screen"}, {"dialog", nullptr}, {"prompt", true}});
         check(waitSession(a, "wquiet", [](const json &s) { return s.value("state", "") != "busy"; }, 1500).empty(),
               "a screen message without `working` does not end it");
+        screen(true);
         screen(false);
-        check(!waitSession(a, "wquiet", [](const json &s) { return s.value("state", "") == "idle"; }, 3000).empty(), "a silent shell command ends too");
+        check(!waitSession(a, "wquiet", [](const json &s) { return s.value("state", "") == "idle"; }, 3000).empty(), "a shell command that worked and went without output (interrupted) ends too");
         // A limit without a reset time.
         std::ofstream(quietTr, std::ios::app)
             << json({{"type", "assistant"}, {"uuid", "lim1"}, {"isApiErrorMessage", true}, {"apiError", "usage_limit_reached"},
@@ -4307,6 +4309,56 @@ esac
         screen(false);
         check(!waitSession(a, "wquiet", [](const json &s) { return s.value("state", "") == "idle" && !s.value("limited", json()).is_object(); }, 6000).empty(),
               "a free prompt with no work gives the limit up");
+    }
+
+    // A long shell command (!): Claude Code writes its `<bash-input>` and
+    // `<bash-stdout>` only when the command ends. It stays busy however long
+    // it runs (the times are divided by PVAI_QUIET_DIV: a shell command's
+    // 20 s is 0.5 s here), also when the screen never showed it working; the
+    // app gets the command entry at once, once; the output ends it. Work that
+    // showed and went without output (Esc) ends it.
+    {
+        LineClient lw;
+        lw.send({{"type", "register"}, {"version", kVersion}, {"id", "wlong"}, {"cwd", project}, {"label", "long"}, {"restart", true}, {"verify", true},
+                 {"clear", true}, {"submitCheck", true}});
+        const std::string longTr = home + "/long-tr/long-1.jsonl";
+        writeFile(longTr, userLine("start") + json({{"type", "system"}, {"subtype", "turn_duration"}}).dump() + "\n");
+        hook("wlong", {{"hook_event_name", "SessionStart"}, {"session_id", "long-1"}, {"source", "startup"}, {"transcript_path", longTr}});
+        check(!waitSession(a, "wlong", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "long shell command: a session");
+        a.send({{"type", "subscribe"}, {"session", "wlong"}});
+        a.next("history");
+        auto screen = [&](bool working) { lw.send({{"type", "screen"}, {"dialog", nullptr}, {"prompt", true}, {"working", working}}); };
+        auto isCommand = [](const json &m) { return sub(m, "entry").value("kind", "") == "command"; };
+        a.send({{"type", "prompt"}, {"ref", 160}, {"session", "wlong"}, {"text", "! sleep 70"}});
+        check(lw.next("type").value("text", "") == "! sleep 70", "long shell command: typed");
+        lw.send({{"type", "typed"}, {"ok", true}});
+        const json announced = a.next("entry", isCommand, 3000);
+        check(!announced.empty() && sub(announced, "entry").value("text", "") == "! sleep 70",
+              "long shell command: the app has the command entry at submit: " + announced.dump());
+        screen(true);
+        check(waitSession(a, "wlong", [](const json &s) { return s.value("state", "") != "busy"; }, 2500).empty(),
+              "long shell command: still busy, far past the quiet time");
+        std::ofstream(longTr, std::ios::app)
+            << userLine("<bash-input> sleep 70</bash-input>") << userLine("<bash-stdout>done</bash-stdout><bash-stderr></bash-stderr>");
+        const json out = a.next("entry", [](const json &m) { return sub(m, "entry").value("kind", "") == "output" || sub(m, "entry").value("kind", "") == "command"; }, 4000);
+        check(sub(out, "entry").value("kind", "") == "output" && sub(out, "entry").value("text", "") == "done",
+              "long shell command: the output entry comes next, no second command entry: " + out.dump());
+        check(!waitSession(a, "wlong", [](const json &s) { return s.value("state", "") == "idle"; }, 4000).empty(),
+              "long shell command: the output ends it");
+        screen(false);
+        // Never seen working: a free screen alone does not end it (cap 15 s here).
+        a.send({{"type", "prompt"}, {"ref", 161}, {"session", "wlong"}, {"text", "! sleep 71"}});
+        check(lw.next("type", {}, 9000).value("text", "") == "! sleep 71", "long shell command: second typed");
+        lw.send({{"type", "typed"}, {"ok", true}});
+        screen(false);
+        check(waitSession(a, "wlong", [](const json &s) { return s.value("state", "") != "busy"; }, 3500).empty(),
+              "long shell command: a free screen that never showed work does not end it");
+        // Esc: work showed, then went, no output: ended.
+        screen(true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        screen(false);
+        check(!waitSession(a, "wlong", [](const json &s) { return s.value("state", "") == "idle"; }, 3000).empty(),
+              "long shell command: work that went without output (interrupted) ends it");
     }
 
     // A turn no hook announced (a background agent or task started it): the
