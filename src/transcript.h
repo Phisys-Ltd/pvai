@@ -97,6 +97,13 @@ public:
     // empty when it had none.
     const std::string &lastLocalOutput() const { return lastLocalOutput_; }
     std::size_t shellOutputs() const { return shellOutputs_; }
+    // A shell command (!) the owner submitted: Claude Code writes its
+    // `<bash-input>` only when the command ends, so the entry is made now
+    // (null when it is already announced) and added to the history; the
+    // transcript's own line for it is then not repeated.
+    json announceShell(const std::string &text);
+    // The announced command will not get a transcript line (interrupted).
+    void forgetShell() { announcedShell_.clear(); }
     // How many turns Claude Code started on its own: a task notification
     // (a background task or agent finished) followed by an answer of
     // Claude's, with no prompt of the owner's in between. Such a turn has
@@ -183,6 +190,8 @@ private:
     std::size_t compactions_ = 0;
     std::string lastLocalOutput_;
     std::size_t shellOutputs_ = 0;
+    std::size_t announced_ = 0;
+    std::deque<std::string> announcedShell_; // trimmed texts of announced commands, until their bash-input line
     std::size_t wakeTurns_ = 0;
     bool wakePending_ = false; // a task notification, no answer yet
     json cache_;

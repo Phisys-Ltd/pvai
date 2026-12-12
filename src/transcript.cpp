@@ -466,6 +466,7 @@ void TranscriptTail::resetState()
     toolNames_.clear();
     toolOrder_.clear();
     localOutputs_ = shellOutputs_ = wakeTurns_ = compactions_ = 0;
+    announcedShell_.clear();
     lastLocalOutput_.clear();
     wakePending_ = false;
     cache_ = nullptr;
@@ -484,6 +485,24 @@ void TranscriptTail::resetState()
     absorbed_.clear();
     endedTasks_.clear();
     recent_.clear();
+}
+
+json TranscriptTail::announceShell(const std::string &text)
+{
+    const std::string command = trim(text.substr(text.empty() ? 0 : 1), " \n\r\t");
+    if (command.empty() || (!announcedShell_.empty() && announcedShell_.back() == command))
+        return nullptr;
+    announcedShell_.push_back(command);
+    std::time_t now = std::time(nullptr);
+    char stamp[32];
+    std::tm utc{};
+    gmtime_r(&now, &utc);
+    std::strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%S.000Z", &utc);
+    json entry = {{"kind", "command"}, {"text", text}, {"id", "shell-" + std::to_string(++announced_)}, {"time", stamp}};
+    recent_.push_back(entry);
+    if (recent_.size() > kKeep)
+        recent_.pop_front();
+    return entry;
 }
 
 std::vector<json> TranscriptTail::poll()
@@ -836,8 +855,14 @@ void TranscriptTail::take(const json &line, std::vector<json> &out)
             if (inner.find_first_not_of(" \n") != std::string::npos)
                 emit({{"kind", "output"}, {"text", cut(inner, kMaxResult)}});
         } else if (text.rfind("<bash-input>", 0) == 0 && element(text, "bash-input", inner)) {
-            // A shell command the owner typed with ! in Claude Code.
-            emit({{"kind", "command"}, {"text", "! " + inner}});
+            // A shell command the owner typed with ! in Claude Code (an
+            // announced one is in the history already).
+            // (Announced ones before it never got a line: they were interrupted.)
+            const auto seen = std::find(announcedShell_.begin(), announcedShell_.end(), trim(inner, " \n\r\t"));
+            if (seen != announcedShell_.end())
+                announcedShell_.erase(announcedShell_.begin(), seen + 1);
+            else
+                emit({{"kind", "command"}, {"text", "! " + inner}});
         } else if (text.rfind("<bash-stdout>", 0) == 0 || text.rfind("<bash-stderr>", 0) == 0) {
             ++shellOutputs_; // a shell command's end, also without output
             std::string out, err;
