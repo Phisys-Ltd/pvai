@@ -1,3 +1,10 @@
+pvai (0.11.0-1) trixie; urgency=medium
+
+  * Codex sessions report the account's rate-limit reset credits (usage.resets, with expiry) and the app can redeem one (usageReset request, welcome.usageReset); limits are read again after a login change and a redeem.
+  * Version 0.10.3 was not released; 0.11.0 includes its fixes.
+
+ -- Marius Schumacher <marius.schumacher@phisys.com>  Sat, 12 Dec 2026 22:11:38 +0100
+
 pvai (0.10.3-1) trixie; urgency=medium
 
   * A shell command (!) shows in the app history as soon as it is typed and counts as running until its output arrives (no more "taken as done" after 20 s); Claude Code writes its line only at the end.
