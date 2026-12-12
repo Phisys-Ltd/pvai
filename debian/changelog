@@ -1,3 +1,11 @@
+pvai (0.10.3-1) trixie; urgency=medium
+
+  * A shell command (!) shows in the app history as soon as it is typed and counts as running until its output arrives (no more "taken as done" after 20 s); Claude Code writes its line only at the end.
+  * /compact ends on SessionStart (source compact); a busy set by the screen alone returns to idle once the screen shows no work, and older turn lines no longer hold it (session stuck busy after /compact, a 0.10.2 regression).
+  * Hooks and status lines count only from the Claude Code the wrapper started: a second claude started inside a session no longer takes it over.
+
+ -- Marius Schumacher <marius.schumacher@phisys.com>  Sat, 12 Dec 2026 20:40:09 +0100
+
 pvai (0.10.2-1) trixie; urgency=medium
 
   * The wrapper's submit check waits up to 14 s for Return to take; the daemon waits up to 12 s for the wrapper's typed reply.
