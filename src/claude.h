@@ -99,6 +99,7 @@ private:
     // Whether the transcript shows a turn that runs, from what the tail has
     // read (after one more read of the new bytes); see TranscriptTail::turnRunningNow.
     bool turnRunningNow(long long *runAt = nullptr);
+    bool turnHoldsScreenBusy();
     void catchUp();
     void syncMarks();
     static bool limitAhead(const json &limited);
@@ -257,6 +258,7 @@ private:
     bool screenWorking_ = false;
     std::optional<Clock::time_point> workingSince_; // `working` has been true since then, with a free prompt box and no dialog
     bool screenBusy_ = false;                       // busy by the screen alone
+    long long screenBusyAt_ = 0;                    // when it became so (unix time): older turn lines in the transcript are stale
     static constexpr std::chrono::seconds kScreenBusy{2};
     static constexpr std::chrono::seconds kScreenIdle{4};
     std::optional<Clock::time_point> slashSince_; // the pending slash command went in (or was submitted) then
@@ -265,6 +267,7 @@ private:
     static constexpr std::chrono::seconds kShellQuiet{20};     // free screen after work seen: interrupted
     static constexpr std::chrono::seconds kShellNeverRan{600}; // free screen, work never seen
     static constexpr std::chrono::seconds kLimitQuiet{120};
+    static constexpr std::chrono::seconds kCompactQuiet{120};  // a compaction ends by its boundary or SessionStart; this only bounds one that never started
     bool limitExpired() const;
     bool slashAbandoned(Clock::time_point now) const;
     std::chrono::seconds slashQuiet() const;

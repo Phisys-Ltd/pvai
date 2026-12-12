@@ -4361,6 +4361,46 @@ esac
               "long shell command: work that went without output (interrupted) ends it");
     }
 
+    // /compact in the field (0.10.2): the compaction runs long, no Stop ever
+    // follows (it is no turn), only SessionStart (source compact). It ends the
+    // pending /compact; the hook spinner that outlives it makes the session
+    // busy by the screen, and that busy must end with the work even though the
+    // transcript's last turn line (an answer before it) has no turn end.
+    {
+        LineClient cw;
+        cw.send({{"type", "register"}, {"version", kVersion}, {"id", "wcompact"}, {"cwd", project}, {"label", "compact"}, {"restart", true}, {"verify", true}});
+        const std::string cTr = home + "/compact-tr/compact-1.jsonl";
+        auto lineAt = [](json line, std::time_t at) {
+            char buf[32];
+            std::strftime(buf, sizeof buf, "%Y-%m-%dT%H:%M:%S.000Z", std::gmtime(&at));
+            line["timestamp"] = buf;
+            return line.dump() + "\n";
+        };
+        const std::time_t before = std::time(nullptr) - 3600;
+        writeFile(cTr, lineAt(json::parse(userLine("work")), before)
+                           + lineAt({{"type", "assistant"}, {"message", {{"role", "assistant"}, {"content", json::array({{{"type", "text"}, {"text", "done"}}})}}}}, before + 5));
+        hook("wcompact", {{"hook_event_name", "SessionStart"}, {"session_id", "compact-1"}, {"source", "startup"}, {"transcript_path", cTr}});
+        check(!waitSession(a, "wcompact", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "compact: a session");
+        auto screen = [&](bool working) { cw.send({{"type", "screen"}, {"dialog", nullptr}, {"prompt", true}, {"working", working}}); };
+        screen(false);
+        a.send({{"type", "prompt"}, {"ref", 310}, {"session", "wcompact"}, {"text", "/compact"}});
+        check(cw.next("type").value("text", "") == "/compact", "compact: typed");
+        cw.send({{"type", "typed"}, {"ok", true}});
+        check(!waitSession(a, "wcompact", [](const json &s) { return s.value("state", "") == "busy"; }).empty(), "compact: busy");
+        // the screen shows no work for longer than an ordinary command's quiet time: still busy
+        std::this_thread::sleep_for(std::chrono::milliseconds(900));
+        check(waitSession(a, "wcompact", [](const json &s) { return s.value("state", "") != "busy"; }, 300).empty(),
+              "compact: a quiet screen does not end it within a plain command's quiet time");
+        screen(true);
+        hook("wcompact", {{"hook_event_name", "SessionStart"}, {"session_id", "compact-1"}, {"source", "compact"}, {"transcript_path", cTr}});
+        check(!waitSession(a, "wcompact", [](const json &s) { return s.value("state", "") == "idle"; }, 1500).empty(), "compact: SessionStart (compact) ends it");
+        // the SessionStart hook's spinner still shows: busy by the screen, idle again with the work
+        check(!waitSession(a, "wcompact", [](const json &s) { return s.value("state", "") == "busy"; }, 5000).empty(), "compact: the hook spinner shows as work");
+        screen(false);
+        check(!waitSession(a, "wcompact", [](const json &s) { return s.value("state", "") == "idle"; }, 9000).empty(),
+              "compact: idle again once the screen shows no work, a stale turn line in the transcript notwithstanding");
+    }
+
     // A turn no hook announced (a background agent or task started it): the
     // screen says Claude Code works, so the session is busy, a prompt waits
     // for the end and no strikes or bound count while the work shows.

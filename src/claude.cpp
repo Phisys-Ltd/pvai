@@ -1019,6 +1019,15 @@ void ClaudeSession::onHook(const json &event)
             state_ = "idle";
         if (source == "clear") { // a new transcript: its output count starts at 0
             endSlash();
+        } else if (source == "compact" && slashPending_ && slashCompact_) {
+            // The compaction is over (no turn, so no Stop follows).
+            host_.log(id_ + ": SessionStart (compact): " + cut(slashText_, 40) + " is done");
+            endSlash();
+            if (state_ == "busy") {
+                state_ = "idle";
+                turnOver();
+                deliver();
+            }
         }
     } else if (name == "UserPromptSubmit") {
         limited_ = nullptr;
@@ -1549,6 +1558,7 @@ void ClaudeSession::onTyped(bool ok, const std::string &screen, const std::strin
             queuedUntil_.reset();
             submitDeadline_.reset();
             screenBusy_ = true;
+            screenBusyAt_ = static_cast<long long>(std::time(nullptr));
             state_ = "busy";
             changed();
             return;
@@ -2002,10 +2012,11 @@ void ClaudeSession::tick(Clock::time_point now)
     if (workingSince_ && state_ == "idle" && !blocked_ && dialog_.empty() && !inFlight_ && !slashPending_ && now - *workingSince_ >= kScreenBusy) {
         host_.log(id_ + ": the screen shows Claude Code working and no hook said so: busy");
         screenBusy_ = true;
+        screenBusyAt_ = static_cast<long long>(std::time(nullptr));
         state_ = "busy";
         wakeVoice();
         changed();
-    } else if (screenBusy_ && !inFlight_ && !slashPending_ && !limited_.is_object() && idleScreenSince_ && now - *idleScreenSince_ >= kScreenIdle && !turnRunningNow()) {
+    } else if (screenBusy_ && !inFlight_ && !slashPending_ && !limited_.is_object() && idleScreenSince_ && now - *idleScreenSince_ >= kScreenIdle && !turnHoldsScreenBusy()) {
         host_.log(id_ + ": the screen shows no work and no hook ended the turn: idle");
         screenBusy_ = false;
         state_ = "idle";
@@ -2378,6 +2389,8 @@ bool ClaudeSession::slashAbandoned(Clock::time_point now) const
 // output, it was interrupted (Esc writes nothing to the transcript).
 std::chrono::seconds ClaudeSession::slashQuiet() const
 {
+    if (slashCompact_)
+        return kCompactQuiet;
     if (!slashShell_)
         return kSlashQuiet;
     return slashWorked_ ? kShellQuiet : kShellNeverRan;
@@ -2404,6 +2417,18 @@ void ClaudeSession::remember() const
 void ClaudeSession::drain()
 {
     sendEntries(tail_.poll());
+}
+
+// Whether the transcript still says a turn runs that the screen-made busy
+// must wait for: one that announced itself by a task notification, or whose
+// last line was written after the screen showed work. A running state left
+// by older lines (a compaction or command writes no turn end) is stale.
+bool ClaudeSession::turnHoldsScreenBusy()
+{
+    long long runAt = 0;
+    if (!turnRunningNow(&runAt))
+        return false;
+    return runAt == 0 || runAt + 2 >= screenBusyAt_;
 }
 
 bool ClaudeSession::turnRunningNow(long long *runAt)

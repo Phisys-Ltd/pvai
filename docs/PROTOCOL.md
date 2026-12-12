@@ -320,6 +320,13 @@ daemon knows every live one on its host.
     when the wrapper has reported a free prompt box with no work on the
     screen (`working: false` in its `screen` message) for 10 s; a running
     compaction or command shows its status line and never counts.
+    A `/compact` ends with its `compact_boundary` in the transcript or
+    Claude Code's `SessionStart` hook with source `compact` (a compaction is
+    no turn, so no `Stop` follows); only one that never started is given up,
+    after 120 s of a free screen. A `busy` the screen alone made (no hook said
+    so) ends once the screen shows no work for 4 s, unless the transcript's
+    running turn line was written after that busy began: older lines (a
+    compaction or command writes no turn end) do not hold it.
     A shell command typed with `!` writes nothing until it ends (Claude
     Code writes its `<bash-input>` and `<bash-stdout>` lines together at
     the end, and nothing at all when it is interrupted), so it stays `busy`
