@@ -100,44 +100,6 @@ json app()
     return {{"type", "hello"}, {"client", "test-app"}, {"version", "0"}};
 }
 
-// The pid the daemon expects hooks of session `id` from: the child of a real
-// `pvai run --id <id>` (the program it started), else the 4242 that the fake
-// wrappers of these tests register with.
-std::map<std::string, long long> g_claudePids; // sessions that registered with another pid
-
-long long claudePidOf(const std::string &id)
-{
-    if (const auto known = g_claudePids.find(id); known != g_claudePids.end())
-        return known->second;
-    std::string out;
-    if (FILE *p = ::popen(("pgrep -f -- 'run .*--id " + id + " ' 2>/dev/null | head -1").c_str(), "r")) {
-        char buf[64];
-        while (std::fgets(buf, sizeof buf, p))
-            out += buf;
-        ::pclose(p);
-    }
-    const long long wrapper = std::atoll(out.c_str());
-    if (wrapper <= 0)
-        return 4242;
-    if (FILE *p = ::popen(("pgrep -P " + std::to_string(wrapper) + " 2>/dev/null | head -1").c_str(), "r")) {
-        std::string kid;
-        char buf[64];
-        while (std::fgets(buf, sizeof buf, p))
-            kid += buf;
-        ::pclose(p);
-        if (std::atoll(kid.c_str()) > 0)
-            return std::atoll(kid.c_str());
-    }
-    return 4242;
-}
-
-void hook(const std::string &id, json event)
-{
-    LineClient c;
-    c.send({{"type", "hook"}, {"claudePid", claudePidOf(id)}, {"id", id}, {"event", std::move(event)}});
-    c.next(300);
-}
-
 // The session `id` in a `sessions` message, or an empty object.
 json sessionIn(const json &sessions, const std::string &id)
 {
@@ -146,6 +108,36 @@ json sessionIn(const json &sessions, const std::string &id)
             if (s.value("id", "") == id)
                 return s;
     return json::object();
+}
+
+std::map<std::string, long long> g_claudePids; // explicit overrides for fake wrappers
+
+long long claudePidOf(const std::string &id)
+{
+    if (const auto known = g_claudePids.find(id); known != g_claudePids.end())
+        return known->second;
+
+    // Read the registered wrapper's pid from the daemon. Query its child for
+    // each hook because a restart can replace the child under the same wrapper.
+    LineClient client;
+    client.send(app());
+    const json session = sessionIn(client.next("sessions"), id);
+    const json wrapper = session.value("pid", json());
+    if (!wrapper.is_number_integer())
+        return 4242; // the pid fake wrappers register for Claude
+
+    const auto children = proc::childrenOf(wrapper.get<pid_t>());
+    if (children.size() == 1 && children.front() > 0)
+        return children.front();
+    check(false, id + ": the registered wrapper must have one child");
+    return 0;
+}
+
+void hook(const std::string &id, json event)
+{
+    LineClient c;
+    c.send({{"type", "hook"}, {"claudePid", claudePidOf(id)}, {"id", id}, {"event", std::move(event)}});
+    c.next(300);
 }
 
 // `j[key]` when that is an object, else an empty one.
