@@ -1094,12 +1094,12 @@ private:
             }
             if (peer->conn->pending() < before)
                 down.progress = Clock::now();
-            if (peer->conn->pending() > 0)
-                return; // the socket is full: POLLOUT brings us back
             if (down.remaining == 0) {
                 peer->conn->closeAfterFlush();
                 return;
             }
+            if (peer->conn->pending() > 0)
+                return; // the socket is full: POLLOUT brings us back
         }
     }
 
@@ -1372,7 +1372,8 @@ private:
     void reap()
     {
         for (auto &peer : peers_)
-            if (peer->conn->wantsWrite() && !peer->conn->flush())
+            if ((peer->conn->wantsWrite() && !peer->conn->flush())
+                || (peer->conn->closing() && !peer->conn->wantsWrite()))
                 dead_.push_back(peer.get());
         if (dead_.empty())
             return;
