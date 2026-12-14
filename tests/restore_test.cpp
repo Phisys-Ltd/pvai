@@ -367,8 +367,7 @@ int main(int argc, char **argv)
     // ---- A daemon keeps its sessions.
     box.startDaemon("boot-1");
     check(box.welcome.value("restore", false), "welcome: restore is true");
-    json first = box.a->next("restorable");
-    check(first.is_object() && first.value("sessions", json::array()).empty(), "no restorables on a fresh host");
+    check(box.a->next("restorable", {}, 300).empty(), "no restorable (and no attention) is sent on a fresh host");
     box.wrapper("w1", "alpha", "conv-aaa", false, "konsole", json::array({"--model", "opus"}));
     box.wrapper("w2", "beta", "conv-bbb", true, "");
     box.wrapper("w3", "gamma", "conv-ccc", false, "xterm");
@@ -400,8 +399,8 @@ int main(int argc, char **argv)
     // ---- A plain daemon restart makes no restorables.
     box.stopDaemon();
     box.startDaemon("boot-1");
-    json again = box.a->next("restorable");
-    check(again.value("sessions", json::array()).empty(), "a daemon restart on the same boot offers nothing to restore");
+    check(box.a->next("restorable", {}, 300).empty() && box.a->next("attention", [](const json &m) { return m.value("kind", "") == "restore"; }, 300).empty(),
+          "a daemon restart on the same boot offers nothing to restore");
     check(box.recorded("w1") && box.recorded("w2"), "and the records wait for their wrappers");
 
     // ---- A reboot does.

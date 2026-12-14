@@ -913,7 +913,7 @@ Daemon to app:
 | `mode` | `ref`, `session`, `state`, `mode`, `error` | a mode change ended, to every app: `state` `done` (`mode` the new one) or `failed` (`error`: `unavailable`, the mode is not in this session's cycle; `no change on the screen`; Kimi's own words); `rejected` before (`unknown-session`, `unknown-mode`, `not-supported`, `busy`) |
 | `assistants` | `assistants`, `installed` | (since 0.5.24) `welcome.assistants` and `welcome.installed` again, to every app, when an install, a login or a logout changed them |
 | `proposals` | `proposals: [Proposal]` | the agent messages waiting for the owner, sent after `welcome` and after every change (see "Agent messages") |
-| `restorable` | `sessions: [Restorable]` | (since next version, owner devices) the sessions a reboot ended that the owner can resume, sent after `welcome` and after every change; empty when none (see "Restoring sessions after a reboot") |
+| `restorable` | `sessions: [Restorable]` | (since next version, owner devices) the sessions a reboot ended that the owner can resume, the whole list after every change (empty when the last one left) and after `welcome` while there are any (see "Restoring sessions after a reboot") |
 | `restored` | `ref`, `results: [Result]` | (since next version) answer to `restore`, once every session has been tried |
 | `restoreDismissed` | `ref`, `count` | (since next version) answer to `restoreDismiss`: how many were forgotten |
 | `dismissed` | `ref`, `proposal` | answer to `dismiss`; `proposal` is gone from `proposals` (also when it was unknown) |
@@ -1552,7 +1552,8 @@ record that has a conversation (a Claude Code transcript that is still there, a 
 restarts; each expires after 7 days, or when the owner answers. A restorable whose conversation runs again (the owner
 went on with it by hand) is dropped.
 
-**Asking.** `restorable` is sent after `welcome`, `sessions` and `proposals` to every owner's app and again on every change:
+**Asking.** `restorable` is sent to every owner's app on every change (the whole list, empty when the last one
+left) and after `welcome`, `sessions` and `proposals` while there are any (an app starts out knowing none):
 
 ```json
 {"type": "restorable", "sessions": [

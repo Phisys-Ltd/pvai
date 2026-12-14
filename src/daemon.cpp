@@ -2939,14 +2939,17 @@ private:
         broadcast(restorableMessage());
     }
 
-    // What an app that said hello is told about restorables: the list and one attention.
+    // What an app that said hello is told about restorables: the list and one
+    // attention, only while there are any (an app starts out knowing none).
     void sendRestorable(Peer *peer)
     {
         const json message = restorableMessage();
+        const std::size_t count = message["sessions"].size();
+        if (count == 0)
+            return;
         peer->conn->send(message);
-        if (const std::size_t count = message["sessions"].size(); count > 0)
-            peer->conn->send({{"type", "attention"}, {"session", nullptr}, {"kind", "restore"}, {"count", count},
-                              {"text", std::to_string(count) + (count == 1 ? " session" : " sessions") + " can be resumed after the reboot"}});
+        peer->conn->send({{"type", "attention"}, {"session", nullptr}, {"kind", "restore"}, {"count", count},
+                          {"text", std::to_string(count) + (count == 1 ? " session" : " sessions") + " can be resumed after the reboot"}});
     }
 
     void restoreTick()
