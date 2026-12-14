@@ -100,7 +100,7 @@ if(WIN32)
 endif()
 include(CTest)
 if(BUILD_TESTING)
-    # The test programs ported to Windows so far; session-test is built on
+    # The test programs ported to Windows so far; the session tests are built on
     # POSIX only (its fake agents are sh scripts; docs/WINDOWS-PORT.md, phase 7).
     # On Windows the tests run their commands in a POSIX sh (MSYS2 or Git).
     set(PVAI_WINDOWS_TESTS pvai-direct-test pvai-agent-test pvai-peers-test pvai-upload-test
@@ -120,7 +120,18 @@ if(BUILD_TESTING)
     pvai_test(pvai-direct-test tests/direct_test.cpp direct-access $<TARGET_FILE:pvai>)
     pvai_test(pvai-agent-test tests/agent_test.cpp agent-messages $<TARGET_FILE:pvai>)
     pvai_test(pvai-peers-test tests/peers_test.cpp peers $<TARGET_FILE:pvai>)
-    pvai_test(pvai-session-test tests/session_test.cpp sessions $<TARGET_FILE:pvai>)
+    # The session tests: one program per topic (tests/session_<topic>_test.cpp, the shared pieces in
+    # tests/session_support.h). Each has its own fake HOME, runtime directory, daemon and port, so
+    # `ctest -j` runs them side by side; `ctest -L session-<topic>` runs one, `ctest -L session` all.
+    function(pvai_session_test topic)
+        pvai_test(pvai-session-${topic}-test tests/session_${topic}_test.cpp session-${topic} $<TARGET_FILE:pvai>)
+        if(TARGET pvai-session-${topic}-test)
+            set_tests_properties(session-${topic} PROPERTIES LABELS "session;session-${topic}")
+        endif()
+    endfunction()
+    foreach(topic kimi codex terminal undelivered typing stuck turns auth conversations screen)
+        pvai_session_test(${topic})
+    endforeach()
     pvai_test(pvai-trust-test tests/trust_test.cpp inbox-trust $<TARGET_FILE:pvai>)
     if(WIN32 AND TARGET pvai-trust-test)
         # FOLDERID_* (claudeConfigFile in the fake claude.exe) live in uuid, oleaut32 is its dependency.
@@ -139,7 +150,7 @@ if(BUILD_TESTING)
     pvai_test(pvai-restore-test tests/restore_test.cpp restore $<TARGET_FILE:pvai>)
     if(WIN32)
         # procctl_win.cpp and `stop` with `force` against a daemon of its own
-        # (the force-stop cases of session-test need fork and /bin/sh).
+        # (the force-stop cases of session-terminal need fork and /bin/sh).
         list(APPEND PVAI_WINDOWS_TESTS pvai-procctl-test)
         pvai_test(pvai-procctl-test tests/procctl_win_test.cpp procctl-win $<TARGET_FILE:pvai>)
     endif()
