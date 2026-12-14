@@ -7,9 +7,13 @@
 # Phisys-Ltd/pvai, or a classic one with repo scope) is read from the
 # environment only and never stored. The release notes are the matching
 # debian/changelog entry. Assets uploaded from DIR:
-#   pvai_X.Y.Z-1~{trixie1,noble1}_{amd64,arm64}.deb   (dbgsym excluded)
+#   pvai_X.Y.Z-1_{amd64,arm64}.deb              (trixie; dbgsym excluded)
+#   pvai_X.Y.Z-1~noble1_{amd64,arm64}.deb       (noble, local name)
 #   pvai-X.Y.Z-linux-{amd64,arm64}.tar.gz   (scripts/linux-static.sh)
-# plus a SHA256SUMS over them. Re-running replaces assets of the same name.
+# plus a SHA256SUMS over them. GitHub renames "~" to "." in asset names, so
+# the noble debs are uploaded as pvai_X.Y.Z-1.noble1_ARCH.deb and SHA256SUMS
+# lists those names (the files in DIR are left alone). Re-running replaces
+# assets of the same GitHub name.
 # Needs: curl, jq, sha256sum.
 set -euo pipefail
 
@@ -56,9 +60,12 @@ while IFS= read -r f; do ASSETS+=("$f"); done < <(
     find "$DIR" -maxdepth 2 -type f \( -name "pvai_$VERSION-*.deb" \
         -o -name "pvai-$VERSION-linux-amd64.tar.gz" -o -name "pvai-$VERSION-linux-arm64.tar.gz" \) | sort)
 [[ ${#ASSETS[@]} -gt 0 ]] || { echo "No assets for $VERSION in $DIR" >&2; exit 1; }
-# File names carry the distribution (~trixie1, ~noble1) and the architecture;
+# The name GitHub keeps for an asset: it turns "~" into ".".
+ghname() { local n; n="$(basename "$1")"; printf '%s\n' "${n//\~/.}"; }
+
+# File names carry the distribution (.noble1) and the architecture;
 # GitHub needs them unique per release.
-dups="$(for f in "${ASSETS[@]}"; do basename "$f"; done | sort | uniq -d)"
+dups="$(for f in "${ASSETS[@]}"; do ghname "$f"; done | sort | uniq -d)"
 [[ -z "$dups" ]] || { echo "Duplicate asset names: $dups" >&2; exit 1; }
 
 # Notes: the changelog entry of this version, without its trailer line.
@@ -68,14 +75,18 @@ NOTES="$(awk -v v="($VERSION-" '
     on { print }' "$REPO/debian/changelog" | sed -e 's/^  \* /- /' -e 's/^    /  /' | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' | sed '/./,$!d')"
 [[ -n "$NOTES" ]] || { echo "No debian/changelog entry for $VERSION" >&2; exit 1; }
 
-# SHA256SUMS over the assets (checked with sha256sum -c next to the files).
+# SHA256SUMS over the assets under their GitHub names (checked with
+# sha256sum -c next to the downloaded assets).
 WORKTMP="$(mktemp -d)"
 SUMS="$WORKTMP/SHA256SUMS"
-for f in "${ASSETS[@]}"; do (cd "$(dirname "$f")" && sha256sum "$(basename "$f")"); done > "$SUMS"
+for f in "${ASSETS[@]}"; do
+    read -r sum _ < <(sha256sum "$f")
+    printf '%s  %s\n' "$sum" "$(ghname "$f")"
+done > "$SUMS"
 ASSETS+=("$SUMS")
 
 echo "Release $TAG of $REPO_SLUG, assets:"
-printf '  %s\n' "${ASSETS[@]##*/}"
+for f in "${ASSETS[@]}"; do printf '  %s\n' "$(ghname "$f")"; done
 if $DRY; then echo "--- notes ---"; echo "$NOTES"; exit 0; fi
 
 # The token goes in a curl config on stdin, not on the command line.
@@ -102,7 +113,7 @@ fi
 
 existing="$(gh_curl "$API/releases/$id/assets?per_page=100")"
 for f in "${ASSETS[@]}"; do
-    name="$(basename "$f")"
+    name="$(ghname "$f")"
     old="$(jq -r --arg n "$name" '.[] | select(.name == $n) | .id' <<<"$existing")"
     if [[ -n "$old" ]]; then
         echo "Replacing $name"
