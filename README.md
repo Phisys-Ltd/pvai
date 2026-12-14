@@ -61,9 +61,10 @@ The commands:
 
 ```
 pvai run -- claude                   # instead of plain `claude` (writes the hooks when needed)
+pvai run --new -- claude             # a new session even where a restored one could be continued
 pvai install-hooks / uninstall-hooks # the hooks and status line in ~/.claude/settings.json
 pvai install-service                 # the daemon as a systemd user service / macOS LaunchAgent, up after every boot
-pvai codex                           # instead of plain `codex`
+pvai codex [--new]                   # instead of plain `codex`
 pvai start [--name L] DIR            # Claude Code without a terminal (as the app's +)
 pvai attach <session>                # look at / type into it; Ctrl+\ leaves it running
 pvai listen 192.168.1.10            # direct access without ssh (TLS, port 7471)

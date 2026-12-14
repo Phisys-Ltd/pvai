@@ -699,7 +699,15 @@ daemon knows every live one on its host.
   compared by their dotted numbers, part by part. The wrapper's first line
   to the daemon is `{"type": "register", "version", "id", "label", "cwd",
   "pid", "claudePid", "running", "detached", "restart", "verify", "modes",
-  "clear", "paced", "submitCheck"}`; `version` is new in 0.5.52.
+  "clear", "paced", "submitCheck", "terminal", "args"}`; `version` is new in 0.5.52.
+  `terminal` and `args` (since next version) are for a restore after a reboot (see "Restoring
+  sessions after a reboot"): `terminal` the terminal program the wrapper runs in (below), empty
+  for a detached wrapper or when it cannot be told; `args` the arguments of Claude Code worth
+  carrying over to a restored session (`--model`, `--permission-mode`, `--effort` with their
+  values, `--dangerously-skip-permissions`, `--verbose`; never a prompt, `--resume` or
+  `--continue`). The `exited` line a wrapper sends has a `signal` (since next version): the
+  signal the wrapper itself got (SIGTERM or SIGHUP, a closing terminal or a host going down;
+  `CTRL_CLOSE` and shutdown events on Windows), 0 when it ended by itself or on the daemon's own `terminate`.
   `claudePid` (since 0.11.0) is the pid of the Claude Code the
   wrapper started; after a restart the wrapper sends `{"type":
   "claude-pid", "pid"}` for the new process. A hook (`{"type": "hook", "id",
@@ -865,18 +873,20 @@ App to daemon:
 | `share-move` | `ref`, `name`, `session` | (since 0.7.0, owner only) move a share to another session that runs the same conversation: `share-moved` |
 | `propose` | `ref`, `to`, `text`, `from`, `files`, `replyTo` | from `pvai propose` only, on loopback (ignored over TLS): an agent message for the owner to release, `files` (since 0.6.0, optional) an array of up to 32 absolute paths to offer with it (see "Agent messages"); answered with `proposed` (`ref`, `id`, `apps`, optional `warning`, `seenAt`) or `rejected` |
 | `peers` | `self`, `peers: [Peer]` | the sessions on other hosts that agents here may write to, as the app knows them; the whole list each time, sent after `welcome` and after every change (see "Peers") |
+| `restore` | `ref`, `sessions: [{id, as}]`, `dismissRest` | (since next version, `welcome.restore`; owner only) resume the chosen restorable sessions, each `as` `"terminal"` or `"detached"` (default: terminal when it ran in one and the daemon can open one); answered with `restored`; see "Restoring sessions after a reboot" |
+| `restoreDismiss` | `ref`, `sessions: [id]` | (since next version, `welcome.restore`; owner only) forget restorable sessions (all when `sessions` is missing or null); answered with `restoreDismissed` |
 | `ping` | | keepalive |
 
 Daemon to app:
 
 | type | fields | meaning |
 |---|---|---|
-| `welcome` | `host`, `user`, `version`, `assistants`, `installed`, `conversations` | answer to a good `hello`; `host` is the short hostname; `user` (since 0.5.35) the login name the daemon runs as, which every session runs as too; `assistants` what `start` can start on this host, see "Assistants"; `installed` the version of each, see "Versions and updates"; `conversations: true`: the daemon answers `conversations` and `start.resume`; `peers: true`: it takes `peers`; `forget: true`: it takes `forget`; `logout: true` (since 0.5.39): it takes `logout`; `rename: true` (since 0.5.74): it takes `rename`, an older daemon ignores the request without an answer; `tokenLogin: true`: it takes `login` with `method: "token"` and `set-token`; `effort: true` (since 0.5.82): it takes `effort`, an older daemon ignores the request without an answer; `usageReset: true` (since 0.11.0): it takes `usageReset` (see "Reset credits"); `upload: {maxFile, maxSession}` (since 0.5.83): it takes `upload` (see "Files"), `maxFile` and `maxSession` are the limits in bytes (52428800 and 104857600); `upload.maxProposal` and `upload.maxOutbox` (since 0.6.0, 104857600 and 209715200): the limits for the files of one proposal and of all open proposals together; `proposalFiles: true` (since 0.6.0): `propose` takes `files`, proposals carry `files` and the daemon takes `download` (see "Agent messages" and "Files"); `fetch: {maxFile}` (since 0.6.2): it takes `fetch` (see "Files"), `maxFile` the largest file in bytes (52428800); `share: true` (since 0.7.0, owner devices, loopback, the app socket and the CLI only): it takes the `share` requests (see "Sharing a session"); `guest` (since 0.7.0, a guest's welcome only): `{session, assistant, rights, dialogs, expires, state}`, what the share allows |
+| `welcome` | `host`, `user`, `version`, `assistants`, `installed`, `conversations` | answer to a good `hello`; `host` is the short hostname; `user` (since 0.5.35) the login name the daemon runs as, which every session runs as too; `assistants` what `start` can start on this host, see "Assistants"; `installed` the version of each, see "Versions and updates"; `conversations: true`: the daemon answers `conversations` and `start.resume`; `peers: true`: it takes `peers`; `forget: true`: it takes `forget`; `logout: true` (since 0.5.39): it takes `logout`; `rename: true` (since 0.5.74): it takes `rename`, an older daemon ignores the request without an answer; `tokenLogin: true`: it takes `login` with `method: "token"` and `set-token`; `effort: true` (since 0.5.82): it takes `effort`, an older daemon ignores the request without an answer; `usageReset: true` (since 0.11.0): it takes `usageReset` (see "Reset credits"); `restore: true` (since next version, owner devices only): it sends `restorable` and takes `restore` and `restoreDismiss` (see "Restoring sessions after a reboot"); `upload: {maxFile, maxSession}` (since 0.5.83): it takes `upload` (see "Files"), `maxFile` and `maxSession` are the limits in bytes (52428800 and 104857600); `upload.maxProposal` and `upload.maxOutbox` (since 0.6.0, 104857600 and 209715200): the limits for the files of one proposal and of all open proposals together; `proposalFiles: true` (since 0.6.0): `propose` takes `files`, proposals carry `files` and the daemon takes `download` (see "Agent messages" and "Files"); `fetch: {maxFile}` (since 0.6.2): it takes `fetch` (see "Files"), `maxFile` the largest file in bytes (52428800); `share: true` (since 0.7.0, owner devices, loopback, the app socket and the CLI only): it takes the `share` requests (see "Sharing a session"); `guest` (since 0.7.0, a guest's welcome only): `{session, assistant, rights, dialogs, expires, state}`, what the share allows |
 | `sessions` | `sessions: [Session]` | the full list, sent after `welcome` and after every change of any session (state, queue, label, start, end) |
 | `accepted` | `ref`, `session`, `delivery` | `delivery` is `typed` (went in now) or `queued`; under a `pvai run` of 0.5.15 or later always `queued`, and `delivered` follows once Claude Code has the prompt |
 | `uploaded` | `ref`, `session`, `path`, `name`, `size` | (since 0.5.83) a file is in the session's inbox: `path` absolute, `name` the stored file name; sent on the upload connection and to every app on its main connection (see "Files") |
 | `delivered` | `session`, `ref` | (since 0.5.15) a prompt is Claude Code's: `UserPromptSubmit` confirmed it, or for a slash command the wrapper saw it in the prompt box; `ref` the one of its `prompt`; to every app |
-| `rejected` | `ref`, `session`, `reason` | to `prompt`: `unknown-session`, `empty`, `too-long` (over 32 KiB); to `start`: `bad-cwd`, `unknown-assistant`, `no-assistant` (Codex's app server or `kimi acp` is not reachable, yet), `bad-start` (the assistant refused), `not-logged-in` (no login on the host, see "Login problems"), `not-installed` (the assistant's program is not on this host, see "Assistants"), `unknown-conversation` (no such `resume` id); to `answer`: `unknown-session`, `no-dialog`, `bad-choice`; to `stop`: `unknown-session`, `not-detached` (not `stoppable`: a Claude Code session in a terminal, a Codex thread a `pvai codex` TUI holds; the app can offer `force` there when `killable`; `not-detached` stays what it was), and for `force` (since 0.11.0) `not-supported` (the session is not `killable`, or its process is one that is shared: Codex's app server, Kimi's `kimi acp`, the daemon itself), `gone` (the process no longer exists: no signal, and the session is dropped from `sessions`), `not-verified` (the pid exists but is not the recorded process any more, another start time or another program: no signal is sent and the session stays); to `interrupt`: `unknown-session`; to `restart`: `unknown-session`, `not-restartable`, `busy` (only from `idle` without a `draft`); to `effort`: `unknown-session`, `bad-effort` (not in the assistant's `efforts`), `not-supported` (the assistant has no `efforts`), `busy` (another effort switch is pending); to `usageReset`: `unknown-session`, `not-supported` (not a Codex session), `not-ready` (Codex's app server is not connected); to `answer`, `clearInput`, `mode`, `model`, `effort` and `restart` (also): `stale-wrapper` (since 0.5.52, the session's `pvai run` reports a version older than 0.5.44, see `Session.stale`); to `rename`: `unknown-session`, `bad-label`, `taken` (see "Renaming a session"); to `clearInput`: `unknown-session`, `not-supported` (not Claude Code, or a `pvai run` older than 0.5.30), `busy` (not `inputClearable` now); to `propose`: `empty` (no text and no files), `too-long`, `bad-target`, `no-session` (a host alone), `ambiguous-target`, `bad-reply`, `too-many`, and since 0.6.0 `bad-file` (`files` is no array of at most 32 strings, or a path is not absolute, missing, no regular file after following links, unreadable, or its copy failed), `too-large` (a file over 50 MiB, or the files together over `welcome.upload.maxProposal`), `quota` (the open proposals together would hold more than `welcome.upload.maxOutbox`); to `download` (since 0.6.0, on its own connection, with `ref`, `proposal` and `file` as sent): `busy` (since 0.9.3: the device already has 4 downloads or fetches open), `unknown-proposal`, `unknown-file`, `bad-request` (`proposal` or `file` is missing or no string), `read-failed` (the copy cannot be opened); to `fetch` (since 0.6.2, on its own connection, with `ref` and `session` as sent, `session` `null` when it was no string), checked in this order: `busy` (since 0.9.3, as for `download`), `unknown-session` (no running session with that id), `bad-request` (a field is missing or no string, or `path` is not absolute), `not-found` (the path cannot be resolved), `not-a-file` (not a regular file after resolving links), `not-allowed` (a protected file, or outside the session's reach, see "Files"), `too-large` (over `welcome.fetch.maxFile`), `read-failed`; to `prompt` also `self-message` (its `from` is the target session itself) and, since 0.5.83, `bad-file` (a `files` entry is not a regular file in this session's inbox, or `files` is no array of at most 32 paths); to `upload` (since 0.5.83, on its own connection, with `ref` and `session` as sent): `unknown-session`, `bad-request` (a field is missing or of the wrong type, `sha256` is no 64 hex digits), `too-large` (`size` over `welcome.upload.maxFile`), `quota` (the session's inbox would hold more than `welcome.upload.maxSession`), `checksum`, `bad-name` (nothing is left of `name` after sanitising), `short` (the connection ended, or sent nothing for 60 s, before `size` bytes came), `write-failed` (the disk refused); to a guest's request (since 0.7.0, see "Sharing a session"), checked in this order: `expired` (the share's time is over), `ended`, `scope-moved` (the share's state), then `guest-denied` (a request or a session a guest may not use, or an answer while `dialogs` is off); to `share`: `unknown-session`, `not-listening` (direct access is off, with `text`), `bad-ttl`, `bad-request`, `not-ready` (the session has not reported its conversation yet), `too-many` (16 open invitations); to `share-revoke`, `share-confirm` and `share-move`: `unknown-share`, `bad-request`, `save-failed`, and for `share-confirm` `not-scope-moved`, `unknown-session`, `not-ready`, for `share-move` `unknown-session`, `conversation-mismatch` |
+| `rejected` | `ref`, `session`, `reason` | to `prompt`: `unknown-session`, `empty`, `too-long` (over 32 KiB); to `start`: `bad-cwd`, `unknown-assistant`, `no-assistant` (Codex's app server or `kimi acp` is not reachable, yet), `bad-start` (the assistant refused), `not-logged-in` (no login on the host, see "Login problems"), `not-installed` (the assistant's program is not on this host, see "Assistants"), `unknown-conversation` (no such `resume` id); to `restore` and `restoreDismiss` (since next version): `bad-request` (`sessions` is no list, is empty for `restore`, has more than 64 entries, an entry names no id or an `as` that is not `terminal` or `detached`), and `guest-denied`; the failures of one session are in `restored.results[].reason`; to `answer`: `unknown-session`, `no-dialog`, `bad-choice`; to `stop`: `unknown-session`, `not-detached` (not `stoppable`: a Claude Code session in a terminal, a Codex thread a `pvai codex` TUI holds; the app can offer `force` there when `killable`; `not-detached` stays what it was), and for `force` (since 0.11.0) `not-supported` (the session is not `killable`, or its process is one that is shared: Codex's app server, Kimi's `kimi acp`, the daemon itself), `gone` (the process no longer exists: no signal, and the session is dropped from `sessions`), `not-verified` (the pid exists but is not the recorded process any more, another start time or another program: no signal is sent and the session stays); to `interrupt`: `unknown-session`; to `restart`: `unknown-session`, `not-restartable`, `busy` (only from `idle` without a `draft`); to `effort`: `unknown-session`, `bad-effort` (not in the assistant's `efforts`), `not-supported` (the assistant has no `efforts`), `busy` (another effort switch is pending); to `usageReset`: `unknown-session`, `not-supported` (not a Codex session), `not-ready` (Codex's app server is not connected); to `answer`, `clearInput`, `mode`, `model`, `effort` and `restart` (also): `stale-wrapper` (since 0.5.52, the session's `pvai run` reports a version older than 0.5.44, see `Session.stale`); to `rename`: `unknown-session`, `bad-label`, `taken` (see "Renaming a session"); to `clearInput`: `unknown-session`, `not-supported` (not Claude Code, or a `pvai run` older than 0.5.30), `busy` (not `inputClearable` now); to `propose`: `empty` (no text and no files), `too-long`, `bad-target`, `no-session` (a host alone), `ambiguous-target`, `bad-reply`, `too-many`, and since 0.6.0 `bad-file` (`files` is no array of at most 32 strings, or a path is not absolute, missing, no regular file after following links, unreadable, or its copy failed), `too-large` (a file over 50 MiB, or the files together over `welcome.upload.maxProposal`), `quota` (the open proposals together would hold more than `welcome.upload.maxOutbox`); to `download` (since 0.6.0, on its own connection, with `ref`, `proposal` and `file` as sent): `busy` (since 0.9.3: the device already has 4 downloads or fetches open), `unknown-proposal`, `unknown-file`, `bad-request` (`proposal` or `file` is missing or no string), `read-failed` (the copy cannot be opened); to `fetch` (since 0.6.2, on its own connection, with `ref` and `session` as sent, `session` `null` when it was no string), checked in this order: `busy` (since 0.9.3, as for `download`), `unknown-session` (no running session with that id), `bad-request` (a field is missing or no string, or `path` is not absolute), `not-found` (the path cannot be resolved), `not-a-file` (not a regular file after resolving links), `not-allowed` (a protected file, or outside the session's reach, see "Files"), `too-large` (over `welcome.fetch.maxFile`), `read-failed`; to `prompt` also `self-message` (its `from` is the target session itself) and, since 0.5.83, `bad-file` (a `files` entry is not a regular file in this session's inbox, or `files` is no array of at most 32 paths); to `upload` (since 0.5.83, on its own connection, with `ref` and `session` as sent): `unknown-session`, `bad-request` (a field is missing or of the wrong type, `sha256` is no 64 hex digits), `too-large` (`size` over `welcome.upload.maxFile`), `quota` (the session's inbox would hold more than `welcome.upload.maxSession`), `checksum`, `bad-name` (nothing is left of `name` after sanitising), `short` (the connection ended, or sent nothing for 60 s, before `size` bytes came), `write-failed` (the disk refused); to a guest's request (since 0.7.0, see "Sharing a session"), checked in this order: `expired` (the share's time is over), `ended`, `scope-moved` (the share's state), then `guest-denied` (a request or a session a guest may not use, or an answer while `dialogs` is off); to `share`: `unknown-session`, `not-listening` (direct access is off, with `text`), `bad-ttl`, `bad-request`, `not-ready` (the session has not reported its conversation yet), `too-many` (16 open invitations); to `share-revoke`, `share-confirm` and `share-move`: `unknown-share`, `bad-request`, `save-failed`, and for `share-confirm` `not-scope-moved`, `unknown-session`, `not-ready`, for `share-move` `unknown-session`, `conversation-mismatch` |
 | `started` | `ref`, `session` | the new session's id; it shows up in `sessions` when its wrapper is up (`starting`) |
 | `answered` | `ref`, `session` | the keys went in |
 | `renamed` | `ref`, `session`, `label` | the session carries `label` (trimmed) now; the `sessions` list follows |
@@ -887,7 +897,7 @@ Daemon to app:
 | `projects` | `dirs: [path]` | most recently used first |
 | `browse` | `path`, `dirs: [name]`, `ok` | sorted, hidden ones left out; `ok: false` when `path` cannot be read |
 | `say` | `session`, `text`, `voice` | a turn ended; `text` is what to speak; `voice` tells whether the turn counts as spoken, or its answer has a 🔊 line (see "What gets spoken") |
-| `attention` | `session`, `kind`, `text` | the session started waiting on a dialog; `kind` as `dialog`; `text` is Claude Code's notification message (for `trust`: the folder; for `screen`: the last lines above the prompt box, or the dialog's first lines). Also `kind: "login"` (the assistant's login is gone or no longer works, for Claude Code, Codex and Kimi; see "Login problems"; `text` is a fixed sentence such as "Codex is not logged in.") and, since 0.5.18, `kind: "ended"`: a Claude Code session the app started ended within 90 s or with an error, not by `stop`; `text` is the last lines its screen showed (up to 10, such as "command not found" or "Not logged in"), or the exit status; the session leaves `sessions` as usual. Since 0.5.34 also `kind: "model"`: the assistant changed the model on its own (see "Models"); since 0.5.50 `kind: "limited"`: a Claude Code session hit its usage limit, `text` is Claude Code's message (see "Usage limit"); since 0.5.63 `kind: "stuck"`: sent when the wrapper reports that Claude Code did not act on the Return (`submitted` with `ok: false`, see `register`): for a slash or shell command (before next version; now it is typed once more and then waits like a prompt) the box was emptied and the session is idle again; for a prompt the first failure leaves it at the front of the queue behind the `undelivered` dialog (since 0.11.0, with attention `undelivered` instead of `stuck`; the `screen` dialog and `stuck` when a real dialog shows), and the second failure of the same prompt (since 0.5.80) drops it (`dropped`) and leaves the session `idle`; `text` is the first 40 characters. Since next version also `kind: "undelivered"`: a prompt did not go in and gave up, the session waits on the `undelivered` dialog (see "Delivery"); `text` is the prompt cut to 40 bytes (with `…` appended when cut) |
+| `attention` | `session`, `kind`, `text` | the session started waiting on a dialog; `kind` as `dialog`; `text` is Claude Code's notification message (for `trust`: the folder; for `screen`: the last lines above the prompt box, or the dialog's first lines). Also `kind: "login"` (the assistant's login is gone or no longer works, for Claude Code, Codex and Kimi; see "Login problems"; `text` is a fixed sentence such as "Codex is not logged in.") and, since 0.5.18, `kind: "ended"`: a Claude Code session the app started ended within 90 s or with an error, not by `stop`; `text` is the last lines its screen showed (up to 10, such as "command not found" or "Not logged in"), or the exit status; the session leaves `sessions` as usual. Since 0.5.34 also `kind: "model"`: the assistant changed the model on its own (see "Models"); since 0.5.50 `kind: "limited"`: a Claude Code session hit its usage limit, `text` is Claude Code's message (see "Usage limit"); since 0.5.63 `kind: "stuck"`: sent when the wrapper reports that Claude Code did not act on the Return (`submitted` with `ok: false`, see `register`): for a slash or shell command (before next version; now it is typed once more and then waits like a prompt) the box was emptied and the session is idle again; for a prompt the first failure leaves it at the front of the queue behind the `undelivered` dialog (since 0.11.0, with attention `undelivered` instead of `stuck`; the `screen` dialog and `stuck` when a real dialog shows), and the second failure of the same prompt (since 0.5.80) drops it (`dropped`) and leaves the session `idle`; `text` is the first 40 characters. Since next version also `kind: "undelivered"`: a prompt did not go in and gave up, the session waits on the `undelivered` dialog (see "Delivery"); `text` is the prompt cut to 40 bytes (with `…` appended when cut). Since next version also `kind: "restore"` without a session (`session: null`), `count` the number of restorable sessions, sent to an owner's app after its `hello` while there are any: the app asks "resume N sessions?" (see "Restoring sessions after a reboot") |
 | `history` | `session`, `entries: [Entry]` | answer to `subscribe`, oldest first; sent again, to every subscriber, when the session moves to another transcript (`/clear`): the view starts over |
 | `usage` | `session`, `usage` | the session's `usage` changed (not sent for a change of `costUsd` alone) |
 | `conversations` | `assistant`, `cwd`, `conversations: [Conversation]` | answer to `conversations` |
@@ -903,6 +913,9 @@ Daemon to app:
 | `mode` | `ref`, `session`, `state`, `mode`, `error` | a mode change ended, to every app: `state` `done` (`mode` the new one) or `failed` (`error`: `unavailable`, the mode is not in this session's cycle; `no change on the screen`; Kimi's own words); `rejected` before (`unknown-session`, `unknown-mode`, `not-supported`, `busy`) |
 | `assistants` | `assistants`, `installed` | (since 0.5.24) `welcome.assistants` and `welcome.installed` again, to every app, when an install, a login or a logout changed them |
 | `proposals` | `proposals: [Proposal]` | the agent messages waiting for the owner, sent after `welcome` and after every change (see "Agent messages") |
+| `restorable` | `sessions: [Restorable]` | (since next version, owner devices) the sessions a reboot ended that the owner can resume, sent after `welcome` and after every change; empty when none (see "Restoring sessions after a reboot") |
+| `restored` | `ref`, `results: [Result]` | (since next version) answer to `restore`, once every session has been tried |
+| `restoreDismissed` | `ref`, `count` | (since next version) answer to `restoreDismiss`: how many were forgotten |
 | `dismissed` | `ref`, `proposal` | answer to `dismiss`; `proposal` is gone from `proposals` (also when it was unknown) |
 | `dropped` | `prompts: [{session, ref, text, kept?}]` | (since 0.5.21, extended 0.5.52) prompts that will not be typed: a session ended with a queue or a prompt typed and not yet confirmed (Claude Code exited, `stop`, a restart that failed, the daemon dropped its wrapper; Codex and Kimi: the thread or session ended), or the daemon is stopping by `pvai daemon stop|restart --force`. Since 0.5.71 also a prompt typed and lost without a trace: Claude Code took a slash command (a `UserPromptSubmit` starting with `/`) instead of it, or the queue was dropped after an interrupt of a hung session; the daemon never types it again, the app may offer to resend. `ref` is the one of their `prompt`; `text` is the whole prompt (before 0.5.52 the first 80 bytes, and only on a forced stop). `kept: true` (since 0.5.52, Claude Code only) says the daemon keeps that prompt for the conversation (see "Kept prompts"); it is omitted otherwise. A prompt kept and later lost for good (24 h, `daemon stop`, `forget`, the caps) comes in a second `dropped` with the same `session` and `ref`, without `kept`. To every app. Without `--force` the daemon does not stop while any prompt is queued (`pvai` gets `rejected` with `queued` over loopback, from `{"type": "shutdown", "ref", "force"}`) |
 | `shared` | `ref`, `id`, `link`, `session`, `assistant`, `label`, `dialogs`, `expires`, `warning` | (since 0.7.0) answer to `share`: the invitation (see "Sharing a session") |
@@ -1499,6 +1512,119 @@ closed, the host restarted):
    `running` (a session goes on with it now), `not-supported` (Codex and
    Kimi, for now), `unknown-assistant`, `bad-cwd`, `failed` (the file
    could not be removed).
+
+## Restoring sessions after a reboot
+
+Since next version (`welcome.restore: true`). A host reboot ends every session
+on it. The daemon remembers what ran, and when it starts after a reboot it offers
+those sessions to the owner's apps; nothing is ever resumed without the owner's
+answer.
+
+**What the daemon keeps.** `restore.json` in the config directory
+(`~/.config/pvai`, written atomically on every change of the session list):
+the host's boot identity (Linux `/proc/sys/kernel/random/boot_id`, macOS
+`kern.boottime`, Windows the boot time) and one record per running session
+of pvai's own (a Codex thread that another client runs is not one):
+
+```json
+{"id": "w1a2b3c4d", "assistant": "claude", "cwd": "/root/projects/x", "label": "phi-core",
+ "conversation": "4f3b744c-...", "ran": "terminal", "terminal": "konsole",
+ "args": ["--model", "opus"], "since": 1793300000, "restored": false}
+```
+
+`conversation` is what `start.resume` takes (Claude Code's session id, the Codex thread id, the Kimi session id; for
+a session a restore started it is the conversation it was resumed with until its first hook names one); `ran` is
+`detached`, `terminal` (`pvai run`) or `tui` (`pvai codex`); `terminal` the program a terminal session ran in,
+from the wrapper's `register`/`attach`: konsole, gnome-terminal, xfce4-terminal, xterm, kitty, alacritty, wezterm, foot,
+ghostty, apple-terminal, iterm2, windows-terminal, conhost, vscode, or empty. The wrapper finds it from
+`KONSOLE_VERSION`, `GNOME_TERMINAL_SERVICE`, `WT_SESSION`, `KITTY_WINDOW_ID`, `ALACRITTY_*`, `WEZTERM_*`,
+`ITERM_SESSION_ID`, macOS `__CFBundleIdentifier` and `TERM_PROGRAM`, else the names of its parent processes. `args`
+are the arguments carried over (see `register`; for Codex and Kimi `--model`). A session that ends normally leaves the
+list: `stop`, `force` stop, Claude Code exiting by itself. One that ends without a word, or because the wrapper got a
+signal (a reboot does that), stays for 2 minutes (and goes then; it is only there for a daemon that is not running to
+prune it).
+
+**Reboot or restart.** On start the daemon compares the stored boot identity with the host's. The same boot is a daemon
+restart: the records wait 2 minutes for their wrappers to register again (terminal and detached wrappers survive a
+daemon restart and do), those that do not come back are dropped, and **nothing is offered**. A different identity is a reboot: every
+record that has a conversation (a Claude Code transcript that is still there, a folder that still exists) becomes
+*restorable*, the list starts empty on the new boot. The restorables are kept in the same file, so they survive daemon
+restarts; each expires after 7 days, or when the owner answers. A restorable whose conversation runs again (the owner
+went on with it by hand) is dropped.
+
+**Asking.** `restorable` is sent after `welcome`, `sessions` and `proposals` to every owner's app and again on every change:
+
+```json
+{"type": "restorable", "sessions": [
+  {"id": "r1a2b3c4d", "assistant": "claude", "cwd": "/root/projects/x", "label": "phi-core",
+   "conversation": "4f3b744c-...", "wasTerminal": true, "terminalAvailable": true,
+   "terminal": "konsole", "expires": 1793904800}]}
+```
+
+`id` is only for `restore` and `restoreDismiss`. `wasTerminal`: it ran in a terminal (`pvai run` or `pvai codex`), not
+detached. `terminalAvailable`: the daemon can open a terminal for it now (below). After each `hello`, while there are
+any, the app also gets `{"type": "attention", "session": null, "kind": "restore", "count": 3, "text": "..."}`: the cue
+to ask "resume 3 sessions?". Guests get neither (`welcome.restore` is false for them, and they are refused
+`restore` and `restoreDismiss` with `guest-denied`).
+
+**Answering.**
+
+```json
+{"type": "restore", "ref": 9, "sessions": [{"id": "r1a2b3c4d", "as": "terminal"}, {"id": "r5e6f7a8b", "as": "detached"}], "dismissRest": true}
+{"type": "restored", "ref": 9, "results": [
+  {"id": "r1a2b3c4d", "ok": true, "as": "terminal", "session": "w9a8b7c6d", "terminal": "konsole"},
+  {"id": "r5e6f7a8b", "ok": true, "as": "detached", "session": "wd4c3b2a1", "fellBack": true, "note": "no-graphical-session"},
+  {"id": "r0000", "ok": false, "reason": "unknown-restorable"}]}
+{"type": "restoreDismiss", "ref": 10, "sessions": ["r1a2b3c4d"]}
+{"type": "restoreDismissed", "ref": 10, "count": 1}
+```
+
+`as` is `terminal` or `detached`; missing means terminal when `wasTerminal` and the daemon can open one, else
+detached. `dismissRest` (default `true`) forgets the restorables the request does not name: the question is
+answered; `false` keeps them for another answer. `restoreDismiss` without `sessions` (or `null`) forgets all of them;
+an empty list is `bad-request`.
+
+- **Detached** is `start` with `resume` (Claude Code `claude --resume <conversation>`, Codex thread/resume, Kimi
+  `session/load`) in the old `cwd` with the old `label` and `args`. The new session's `id` is in `session`; a session
+  a restore started detached is noted as `restored` in the records (variant B below).
+- **In a terminal**, for Claude Code and Codex: when a graphical session of the daemon's own user is there, the daemon opens
+  the terminal program the session ran in (an unknown one, or one that is not installed: the system's default
+  terminal, `x-terminal-emulator` on Linux, else any known one) in the old folder running
+  `pvai run --id <new id> --name <label> -- claude --resume <conversation> <args>` or
+  `pvai codex resume <thread> -C <cwd>`. The result comes when that session registers (up to 20 s),
+  then `ok: true`, `as: "terminal"`. Codex keeps its label through the thread itself.
+  Linux: `konsole --workdir`, `gnome-terminal --working-directory=… --`, `xfce4-terminal`, `xterm`, `kitty --directory`,
+  `alacritty --working-directory … -e`, `wezterm start --cwd`, `foot`. The graphical session is the daemon's own
+  `DISPLAY` or `WAYLAND_DISPLAY`, else a Wayland socket in the user's own runtime directory or an X11 socket the user
+  owns; never another user's. macOS: Terminal or iTerm (`osascript`), when the console is the daemon's user's.
+  Windows: `wt.exe -d`, else `cmd /c start`.
+- **Fallback.** Without a graphical session, without a terminal program, when launching fails, or when no session registers within
+  20 s (the late wrapper is told to terminate), the session is restored detached and the result says so:
+  `as: "detached"`, `fellBack: true`, `note` one of `no-graphical-session`, `no-terminal-program`, `launch-failed`,
+  `terminal-timeout`, `no-terminal-for-assistant` (Kimi has no terminal program).
+- `ok: false` carries `reason`: `unknown-restorable` (no such id, or it is being restored),
+  or the `rejected` reasons of `start` (`not-installed`, `not-logged-in`, `unknown-conversation`, `bad-cwd`,
+  `no-assistant`, `bad-start`, `unknown-assistant`). The restorable stays for another try, except for
+  `unknown-conversation`, which leaves it.
+
+**`pvai run` and `pvai codex` continue a restored session.** When the owner starts `pvai run` (Claude Code without
+`--resume`, `--continue`, `-c`, `-r`, `--session-id`, `--print`) or `pvai codex` (a TUI without a subcommand) in a terminal in a
+folder where a restorable session of that assistant exists, or (Claude Code only) one a restore started detached and that
+still runs there, it continues that conversation with its label instead of starting new. The wrapper asks the
+daemon over its own socket (not for apps; no `hello`): `{"type": "restore-here", "assistant", "cwd"}` is answered with
+`{"type": "restore-here", "candidates": [{"kind": "restorable"|"running", "id", "label", "conversation", "ran"}]}`; for
+one it says so on stderr and goes on, for several it asks which (or `n` for a new one); `restore-take`
+`{"assistant", "cwd", "kind", "id"}` is answered with `{"type": "restore-take", "ok": true, "conversation", "label"}` or
+`ok: false` and `reason` (`unknown`: gone meanwhile, the session starts new; `timeout`, `not-supported`: `pvai run` stops
+and says so). A restorable that was taken leaves the list (the apps get `restorable`). A running detached one is first
+ended cleanly (the wrapper is told to `terminate`, and its prompts are kept for the new session as for any ended Claude Code
+session) and the answer comes when it is gone, up to 8 s. `pvai run --new` and `pvai codex --new` skip all of this, as does
+anything without a terminal on stdin and stdout. Running detached Codex threads are not taken over: `stop` archives the
+thread, and a TUI that attaches to a thread the daemon runs shares it already.
+
+**Testing.** `PVAI_TEST_BOOT_ID` replaces the boot identity; `PVAI_TEST_GUI` (`0`, `1`) decides whether a graphical
+session is there; `PVAI_TEST_TERMINAL` is a program run as `<program> <terminal> <cwd> <command...>` instead of a
+terminal; `PVAI_TEST_RESTORE_WAIT_MS` replaces the 20 s a terminal gets.
 
 ## Permission modes
 

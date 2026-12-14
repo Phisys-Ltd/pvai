@@ -210,6 +210,19 @@ alias claude='pvai run -- claude'
 The session looks and works as always; the app sees it while it runs.
 `pvai run --name NAME -- claude …` gives it a label in the app.
 
+**After a reboot** (since next version) the daemon remembers the sessions that
+were running (`restore.json` in the config directory) and offers to resume them
+in the app: "resume N sessions?", per session in a terminal (the terminal program it ran in,
+when the daemon's user has a graphical session) or detached. Nothing is resumed
+without that answer, and a daemon restart without a reboot offers nothing; the
+offer expires after 7 days. Also, when you start `pvai run` (or `pvai codex`) in
+a terminal in a folder where such a session waits, or where one that the app
+restored detached still runs, it continues that conversation with its label
+instead of starting a new one; with several there you are asked which (or `n` for
+a new one), and a detached one is ended cleanly first. `pvai run --new …` (and
+`pvai codex --new`) skips this; so does a `--resume`, `--continue` or `--print`
+of your own, or a run without a terminal.
+
 **Codex** needs no hooks. Start the Codex TUI as `pvai codex …` (all
 arguments go to Codex), or with an alias:
 
