@@ -148,6 +148,9 @@ if(BUILD_TESTING)
     pvai_test(pvai-common-test tests/common_test.cpp common $<TARGET_FILE:pvai>)
     pvai_test(pvai-transcript-test tests/transcript_test.cpp transcript)
     pvai_test(pvai-restore-test tests/restore_test.cpp restore $<TARGET_FILE:pvai>)
+    if(NOT WIN32)
+        pvai_test(pvai-leak-test tests/leak_test.cpp leak $<TARGET_FILE:pvai>)
+    endif()
     if(WIN32)
         # procctl_win.cpp and `stop` with `force` against a daemon of its own
         # (the force-stop cases of session-terminal need fork and /bin/sh).

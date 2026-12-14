@@ -548,6 +548,7 @@ esac
                   "logout) echo 'the CLI logout must not be used' >> \"$d/codex.cli-auth\"; exit 1;;\nesac\n",
                   true);
         ::setenv("PATH", (bin + ":" + std::getenv("PATH")).c_str(), 1);
+        guardAgainstRealAgents(home, bin + "/codex");
         ::setenv("PVAI_CODEX", (bin + "/codex").c_str(), 1);
         ::setenv("PVAI_CLAUDE", (bin + "/claude").c_str(), 1);
         // An install of claude puts the program back that a test moved away.

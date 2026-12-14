@@ -7,6 +7,8 @@
 #include "sys.h"
 
 #ifdef __linux__
+#include <dirent.h>
+#include <fcntl.h>
 #include <sys/prctl.h>
 #endif
 #ifdef _WIN32
@@ -119,6 +121,117 @@ inline std::string makeTempDir(const std::string &prefix)
 #endif
 }
 
+#ifdef __linux__
+// A guardian for a test's HOME: a process of its own (own session) that holds the
+// read end of a pipe whose write end only the test has (close-on-exec). When the
+// test ends, however (exit, SIGKILL from a timeout), the pipe closes; the
+// guardian then kills every process whose environment has that HOME (what the test
+// started and detached: daemons, their sessions, a Codex app server) and removes
+// the directory.
+inline void startHomeGuardian(const std::string &home)
+{
+    int fds[2];
+    if (::pipe2(fds, O_CLOEXEC) != 0)
+        return;
+    const pid_t pid = ::fork();
+    if (pid < 0) {
+        ::close(fds[0]);
+        ::close(fds[1]);
+        return;
+    }
+    if (pid > 0) {
+        ::close(fds[0]); // the write end stays open in the test until it ends
+        return;
+    }
+    ::setsid();
+    ::signal(SIGTERM, SIG_IGN);
+    ::signal(SIGINT, SIG_IGN);
+    ::signal(SIGHUP, SIG_IGN);
+    ::signal(SIGPIPE, SIG_IGN);
+    ::close(fds[1]);
+    char buffer[16];
+    for (;;) {
+        const ssize_t n = ::read(fds[0], buffer, sizeof buffer);
+        if (n == 0 || (n < 0 && errno != EINTR))
+            break;
+    }
+    const std::string wanted = "HOME=" + home;
+    const pid_t self = ::getpid();
+    for (int round = 0; round < 5; ++round) {
+        int killed = 0;
+        if (DIR *proc = ::opendir("/proc")) {
+            while (const dirent *entry = ::readdir(proc)) {
+                const long other = std::strtol(entry->d_name, nullptr, 10);
+                if (other <= 1 || other == self)
+                    continue;
+                std::string environ;
+                if (FILE *file = std::fopen((std::string("/proc/") + entry->d_name + "/environ").c_str(), "r")) {
+                    char chunk[4096];
+                    std::size_t n;
+                    while ((n = std::fread(chunk, 1, sizeof chunk, file)) > 0)
+                        environ.append(chunk, n);
+                    std::fclose(file);
+                }
+                // Entries are NUL separated: an exact HOME entry.
+                std::size_t at = 0;
+                while (at < environ.size()) {
+                    const std::size_t end = environ.find('\0', at);
+                    const std::size_t stop = end == std::string::npos ? environ.size() : end;
+                    if (stop - at == wanted.size() && environ.compare(at, stop - at, wanted) == 0) {
+                        ::kill(static_cast<pid_t>(other), SIGKILL);
+                        ++killed;
+                        break;
+                    }
+                    at = stop + 1;
+                }
+            }
+            ::closedir(proc);
+        }
+        if (!killed)
+            break;
+        ::usleep(200 * 1000); // a killed supervisor can have started another one meanwhile
+    }
+    std::error_code ec;
+    std::filesystem::remove_all(home, ec);
+    ::_exit(0);
+}
+
+// What the test environment resolves a program name to (`command -v`), empty when nothing.
+inline std::string resolveInTestEnv(const std::string &name)
+{
+    std::string out;
+    if (FILE *pipe = ::popen(("command -v " + name + " 2>/dev/null").c_str(), "r")) {
+        char chunk[512];
+        while (std::fgets(chunk, sizeof chunk, pipe))
+            out += chunk;
+        ::pclose(pipe);
+    }
+    while (!out.empty() && (out.back() == '\n' || out.back() == '\r'))
+        out.pop_back();
+    return out;
+}
+#endif
+
+// A test must never reach the machine's real claude, codex or kimi: each name
+// resolves to nothing or to a file below `home` (`expectCodex`: the fake codex).
+inline void guardAgainstRealAgents(const std::string &home, const std::string &expectCodex = {})
+{
+#ifdef __linux__
+    for (const char *name : {"codex", "claude", "kimi"}) {
+        const std::string found = resolveInTestEnv(name);
+        const bool expectedHere = std::string(name) == "codex" && !expectCodex.empty();
+        const bool ok = expectedHere ? found == expectCodex : (found.empty() || found.rfind(home + "/", 0) == 0);
+        if (!ok) {
+            std::fprintf(stderr, "FAIL the test environment reaches a real %s: %s\n", name, found.c_str());
+            std::_Exit(2);
+        }
+    }
+#else
+    (void)home;
+    (void)expectCodex;
+#endif
+}
+
 class TestHome {
 public:
     // "/tmp/" is %TEMP% on Windows (makeTempDir).
@@ -135,6 +248,17 @@ public:
         // The config (token, devices) below HOME too: on Windows it would be
         // the real %APPDATA% otherwise.
         ::setenv("XDG_CONFIG_HOME", (path + "/.config").c_str(), 1);
+#ifndef _WIN32
+        // Hermetic: system directories only (no ~/.local/bin), and no Codex or Kimi unless a test names a
+        // fake one (PVAI_CODEX, PVAI_KIMI); a run that outlived its test would start the real ones.
+        ::setenv("PATH", "/usr/bin:/bin", 1);
+        ::setenv("PVAI_CODEX", "", 1);
+        ::setenv("PVAI_KIMI", "", 1);
+#endif
+#ifdef __linux__
+        startHomeGuardian(path);
+#endif
+        guardAgainstRealAgents(path);
         ::setenv("PVAI_HOST", "testhost", 1); // daemons and CLIs see one host name everywhere
         ::setenv("PVAI_INBOX_TRUST", "0", 1); // no hidden Claude Code run to trust the inbox (tests/trust_test.cpp turns it on)
         ::unsetenv("CLAUDE_CONFIG_DIR");
@@ -180,12 +304,15 @@ public:
 #else
         pid_ = ::fork();
         if (pid_ == 0) {
+            // Its own process group, so that stop() ends what it started too; on Linux it dies with the
+            // test whatever happens to that (the HOME guardian ends the detached rest).
+            ::setpgid(0, 0);
 #ifdef __linux__
-            if (dieWithParent)
-                ::prctl(PR_SET_PDEATHSIG, SIGTERM);
-#else
-            (void)dieWithParent;
+            ::prctl(PR_SET_PDEATHSIG, SIGKILL);
+            if (::getppid() == 1)
+                ::_exit(1);
 #endif
+            (void)dieWithParent;
             for (const auto &[name, value] : env)
                 ::setenv(name.c_str(), value.c_str(), 1);
             const std::string portText = std::to_string(port);
@@ -206,6 +333,9 @@ public:
             return;
         sys::kill(pid_, SIGTERM);
         sys::waitpid(pid_, nullptr, 0);
+#ifndef _WIN32
+        ::kill(-pid_, SIGKILL); // whatever of its process group is left
+#endif
         pid_ = -1;
     }
 
