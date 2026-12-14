@@ -624,6 +624,70 @@ int main(int argc, char **argv)
         check(labelled, "the session in the terminal has the old label");
     }
 
+    // ---- Several sessions in the folder: `pvai run` asks which.
+    {
+        box.wrapper("w7", "eta", "conv-aaa", false, "konsole");
+        box.wrapper("w8", "theta", "conv-bbb", false, "konsole");
+        check(waitFor([&] { return box.recorded("w7") && box.recorded("w8"); }), "two more sessions to lose");
+        box.reboot("boot-5", {{"PVAI_TEST_GUI", "0"}});
+        json off = box.a->next("restorable");
+        check(restorableFor(off, "eta").contains("id") && restorableFor(off, "theta").contains("id"), "two restorables in one folder: " + off.dump());
+        std::vector<std::string> others;
+        for (const auto &s : off.value("sessions", json::array()))
+            if (s.value("label", "") != "eta" && s.value("label", "") != "theta")
+                others.push_back(s.value("id", ""));
+        if (!others.empty()) {
+            box.a->send({{"type", "restoreDismiss"}, {"ref", 21}, {"sessions", others}});
+            box.a->next("restoreDismissed");
+        }
+        // The candidates come in the order the daemon lists them; the owner picks the one named theta.
+        LineClient q;
+        q.send({{"type", "restore-here"}, {"assistant", "claude"}, {"cwd", box.project}});
+        const json here = q.next("restore-here");
+        std::size_t thetaAt = 0;
+        for (std::size_t i = 0; i < here.value("candidates", json::array()).size(); ++i)
+            if (here["candidates"][i].value("label", "") == "theta")
+                thetaAt = i + 1;
+        check(here.value("candidates", json::array()).size() == 2 && thetaAt > 0, "restore-here lists both: " + here.dump());
+        fs::remove(box.bin + "/claude.args");
+        int master = -1;
+        winsize ws{40, 120, 0, 0};
+        const pid_t pid = ::forkpty(&master, nullptr, nullptr, &ws);
+        if (pid == 0) {
+            if (::chdir(box.project.c_str()) != 0)
+                ::_exit(126);
+            ::execl(box.pvai.c_str(), "pvai", "run", static_cast<char *>(nullptr));
+            ::_exit(127);
+        }
+        std::string out;
+        const std::string answer = std::to_string(thetaAt) + "\n";
+        bool asked = false;
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (std::chrono::steady_clock::now() < until && !fs::exists(box.bin + "/claude.args")) {
+            pollfd p{master, POLLIN, 0};
+            if (::poll(&p, 1, 100) > 0) {
+                char buf[4096];
+                const ssize_t n = ::read(master, buf, sizeof buf);
+                if (n > 0)
+                    out.append(buf, static_cast<std::size_t>(n));
+            }
+            if (!asked && out.find("Which one?") != std::string::npos) {
+                (void)!::write(master, answer.data(), answer.size());
+                asked = true;
+            }
+        }
+        const std::string args = slurp(box.bin + "/claude.args");
+        ::kill(pid, SIGTERM);
+        int status = 0;
+        ::waitpid(pid, &status, 0);
+        ::close(master);
+        check(out.find("several sessions") != std::string::npos && out.find("eta") != std::string::npos && out.find("theta") != std::string::npos,
+              "with several, pvai run lists them and asks: " + out);
+        check(args.find("--resume conv-bbb") != std::string::npos, "and continues the one chosen: " + args);
+        json left = box.a->next("restorable", [](const json &m) { return restorableFor(m, "theta").empty(); });
+        check(!left.empty() && !restorableFor(left, "eta").empty(), "only the chosen one left the list");
+    }
+
     box.stopDaemon();
     box.endWrappers();
     return finish();
