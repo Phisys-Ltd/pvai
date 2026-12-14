@@ -110,6 +110,18 @@ public:
     // `force`'s first stage for a session whose process takes a message
     // (Claude's wrapper: `terminate`). Returns whether it sent one.
     virtual bool terminateGracefully() { return false; }
+    // What a restore after a reboot needs of it (PROTOCOL.md, "Restoring sessions
+    // after a reboot"): the arguments to start it with again (the model), the
+    // terminal program it runs in (a session in a terminal; empty when unknown),
+    // and whether its end was the owner's or the assistant's own doing rather
+    // than a signal or a vanished process (a host going down).
+    virtual std::vector<std::string> restoreArgs() const;
+    virtual std::string terminalProgram() const { return {}; }
+    virtual bool endedDeliberately() const { return false; }
+    // A session of pvai's own (started by the daemon, or held by a wrapper or
+    // TUI of pvai), not one the daemon only sees (a thread another client of
+    // Codex's app server runs). Only these are restored.
+    virtual bool restorable() const { return true; }
     // Test hook: records another start time, as a reused pid would have.
     virtual void skewStartForTest() {}
     // The entry in `sessions`.

@@ -191,6 +191,13 @@ void sortByStart(json &entries)
     });
 }
 
+std::vector<std::string> Session::restoreArgs() const
+{
+    if (usage_.is_object() && usage_.contains("model") && usage_["model"].is_string() && !usage_["model"].get<std::string>().empty())
+        return {"--model", usage_["model"].get<std::string>()};
+    return {};
+}
+
 json Session::describe() const
 {
     json entry = {{"id", id_},

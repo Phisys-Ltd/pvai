@@ -80,7 +80,12 @@ public:
     std::string setModel(const std::string &model, const json &ref) override;
     json efforts() const override { return claudeEfforts(); }
     std::string setEffort(const std::string &effort, const json &ref) override;
-    void onExited(int status, const std::string &screen);
+    // `signal`: the wrapper itself was signalled (a closing terminal, a host going down).
+    void onExited(int status, const std::string &screen, int signal = 0);
+    std::vector<std::string> restoreArgs() const override { return args_; }
+    std::string terminalProgram() const override { return terminal_; }
+    // It exited by itself or was stopped; a wrapper that got a signal, or vanished without a word, did not.
+    bool endedDeliberately() const override { return stopping_ || (exitedSeen_ && exitSignal_ == 0); }
     void onTyped(bool ok, const std::string &screen, const std::string &how = "", const std::string &reason = "", const std::string &box = "", const std::string &expected = "", int wakes = 0);
     void onSubmitted(bool ok, const std::string &why = "", const std::string &screen = "");
     void onSnapshot(const std::string &screen);
@@ -135,6 +140,10 @@ private:
     void endSlash();
 
     Conn &wrapper_;
+    std::vector<std::string> args_; // `register.args`, what a restore starts it with again
+    std::string terminal_;          // `register.terminal`
+    bool exitedSeen_ = false;
+    int exitSignal_ = 0;
     bool canRestart_ = false;
     std::string claudeSession_;
     std::string wrapperVersion_; // `register.version`, empty before 0.5.52
@@ -354,6 +363,9 @@ public:
     void conversations(const std::string &cwd, std::function<void(std::vector<Conversation>)> done) override;
     void forget(const std::string &cwd, const std::string &id, std::function<void(const std::string &)> done) override;
     void start(const StartRequest &request, Started done) override;
+    // The reason `start` would reject `request` for ("unknown-conversation",
+    // "not-installed", "not-logged-in"), or empty.
+    std::string startProblem(const StartRequest &request) const;
 
     // A wrapper registered: its session, of the kind it says.
     std::unique_ptr<ClaudeSession> attach(Conn &wrapper, const json &registration);

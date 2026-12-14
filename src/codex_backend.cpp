@@ -1575,6 +1575,24 @@ std::optional<proc::Ref> CodexBackend::tuiProcess(const std::string &thread) con
     return std::nullopt;
 }
 
+std::string CodexBackend::tuiTerminal(const std::string &thread) const
+{
+    for (const auto &tui : tuis_)
+        if (tui.threads.count(thread))
+            return tui.terminal;
+    return {};
+}
+
+bool CodexSession::restorable() const
+{
+    return detached_ || backend_.heldByTui(id_);
+}
+
+std::string CodexSession::terminalProgram() const
+{
+    return detached_ ? std::string() : backend_.tuiTerminal(id_);
+}
+
 std::optional<proc::Ref> CodexSession::processRef() const
 {
     return detached_ ? std::nullopt : backend_.tuiProcess(id_);
@@ -1588,7 +1606,7 @@ void CodexBackend::release(const std::string &thread)
 
 void CodexBackend::processStarted(unsigned long long id, const json &hello)
 {
-    Tui tui{id, str(hello, "cwd"), {}, {}};
+    Tui tui{id, str(hello, "cwd"), {}, {}, cut(oneLine(str(hello, "terminal"), 64), 64)};
     // The TUI's pid, kept only when it is a codex TUI (never the app server, the daemon or pid 1).
     if (const json p = member(hello, "pid"); p.is_number_integer()) {
         tui.process = proc::make(static_cast<pid_t>(p.get<long long>()), proc::Kind::CodexTui, program());

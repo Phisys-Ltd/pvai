@@ -243,6 +243,11 @@ ClaudeSession::ClaudeSession(Host &host, Conn &wrapper, const json &registration
     , screenModes_(flag(registration, "modes"))
 {
     canClear_ = flag(registration, "clear");
+    terminal_ = cut(oneLine(str(registration, "terminal"), 64), 64);
+    if (const json a = member(registration, "args"); a.is_array())
+        for (const auto &arg : a)
+            if (arg.is_string() && args_.size() < 64)
+                args_.push_back(arg.get<std::string>());
     if (const json v = member(registration, "version"); v.is_string())
         wrapperVersion_ = cut(oneLine(v.get<std::string>(), 64), 32);
     // The wrapper's pid, kept only when it is a pvai wrapper (a client's word
@@ -1488,9 +1493,11 @@ void ClaudeSession::onScreen(const std::string &text, bool prompt, const std::st
 // Claude Code ended. A session the app started that ends within 90 s, or
 // with an error, and not because it was stopped: the app hears why, as far
 // as the screen tells (the last lines it showed).
-void ClaudeSession::onExited(int status, const std::string &screen)
+void ClaudeSession::onExited(int status, const std::string &screen, int signal)
 {
-    host_.log(id_ + ": claude exited with " + std::to_string(status));
+    exitedSeen_ = true;
+    exitSignal_ = signal;
+    host_.log(id_ + ": claude exited with " + std::to_string(status) + (signal ? " (the wrapper got signal " + std::to_string(signal) + ")" : std::string()));
     modelDone("failed", "ended");
     effortDone("failed", "ended");
     if (!detached() || stopping_)
@@ -2940,25 +2947,32 @@ std::string ClaudeBackend::binary() const
     return claudeBinary();
 }
 
-void ClaudeBackend::start(const StartRequest &request, Started done)
+std::string ClaudeBackend::startProblem(const StartRequest &request) const
 {
     if (!request.resume.empty()) {
         struct stat st;
         if (!goodConversationId(request.resume)
             || ::stat((projectDir(request.cwd) + "/" + request.resume + ".jsonl").c_str(), &st) != 0)
-            return done({}, "unknown-conversation");
+            return "unknown-conversation";
     }
-    // The found program by its path: the daemon's PATH (started over ssh or
-    // by a service) need not hold ~/.local/bin, where the app installs it.
-    const std::string bin = binary();
-    if (bin.empty())
-        return done({}, "not-installed");
+    if (binary().empty())
+        return "not-installed";
     // Known not to be logged in (the decision cached from `auth status`), and
     // no token to fall back on: the session would only show "Not logged in".
     // Never a status run here (on a Mac with a damaged Keychain that call
     // prompts); unknown starts as before.
     if (loggedIn_ == json(false) && !fallback_ && !inheritedClaudeToken() && readClaudeToken().empty())
-        return done({}, "not-logged-in");
+        return "not-logged-in";
+    return {};
+}
+
+void ClaudeBackend::start(const StartRequest &request, Started done)
+{
+    if (const std::string problem = startProblem(request); !problem.empty())
+        return done({}, problem);
+    // The found program by its path: the daemon's PATH (started over ssh or
+    // by a service) need not hold ~/.local/bin, where the app installs it.
+    const std::string bin = binary();
     // Once per daemon run, before the first session: Claude Code trusts the
     // inbox folder (src/inbox_trust.h), so that no session asks "Adding a new
     // directory". A failure only means the sessions ask as before.

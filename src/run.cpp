@@ -6,6 +6,7 @@
 #include "run.h"
 #include "screen.h"
 #include "inbox.h"
+#include "restore.h"
 #include "service.h"
 #include "text.h"
 
@@ -26,6 +27,7 @@
 #include <cerrno>
 #include <chrono>
 #include <climits>
+#include <csignal>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -213,6 +215,17 @@ void forwardSignal(int signal)
         sys::kill(g_child, signal);
 }
 
+// A signal the wrapper itself got (the terminal closing, a host going down),
+// not one of the daemon's own `terminate` or restart: the daemon is told with
+// `exited`, so that a session ended by a reboot is not taken for one the owner ended.
+volatile std::sig_atomic_t g_hostSignal = 0;
+
+void onHostSignal(int signal)
+{
+    g_hostSignal = signal;
+    forwardSignal(signal);
+}
+
 #ifdef _WIN32
 // The console window closes, the user logs off or the system shuts down:
 // what SIGHUP and SIGTERM are on POSIX. Ctrl+C and Ctrl+Break belong to the
@@ -221,6 +234,7 @@ BOOL WINAPI onConsoleEvent(DWORD event)
 {
     if (event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT)
         return TRUE;
+    g_hostSignal = SIGHUP;
     forwardSignal(SIGHUP);
     return FALSE;
 }
@@ -715,8 +729,8 @@ int runWrapper(const WrapperOptions &options)
 #ifdef _WIN32
     SetConsoleCtrlHandler(onConsoleEvent, TRUE);
 #else
-    ::signal(SIGTERM, forwardSignal);
-    ::signal(SIGHUP, forwardSignal);
+    ::signal(SIGTERM, onHostSignal);
+    ::signal(SIGHUP, onHostSignal);
 #endif
 
     Draft draft;
@@ -913,8 +927,14 @@ int runWrapper(const WrapperOptions &options)
     };
     bool registered = false;
     std::string label = options.label; // the owner's rename (daemon `label`) replaces it
+    // For a restore after a reboot (PROTOCOL.md): the terminal program this runs in, and the
+    // arguments of Claude Code worth carrying over (the model, the permission mode).
+    const std::string terminal = detached ? std::string() : restore::detectTerminal();
+    const std::vector<std::string> restoreArgs =
+        options.command.size() > 1 ? restore::restorableArgs({options.command.begin() + 1, options.command.end()}) : std::vector<std::string>();
     auto registerSelf = [&] {
         daemon->send({{"type", "register"}, {"version", kVersion}, {"id", id}, {"label", label}, {"cwd", cwd},
+                      {"terminal", terminal}, {"args", restoreArgs},
                       {"pid", static_cast<int>(::getpid())}, {"claudePid", static_cast<long long>(g_child)}, {"running", registered}, {"detached", detached},
                       {"restart", true}, {"verify", true}, {"modes", true}, {"clear", true}, {"paced", true}, {"submitCheck", true}, {"typedUnchecked", true}, {"clearIf", true}});
         if (draft.dirty() || shellShown)
@@ -1576,7 +1596,7 @@ int runWrapper(const WrapperOptions &options)
     // "Not logged in"): the daemon tells the app when a session ends early.
     if (daemon) {
         const int code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
-        daemon->send({{"type", "exited"}, {"status", code}, {"screen", screenSnapshot(screen)}});
+        daemon->send({{"type", "exited"}, {"status", code}, {"signal", static_cast<int>(g_hostSignal)}, {"screen", screenSnapshot(screen)}});
         const auto until = Clock::now() + std::chrono::seconds(1);
         while (daemon->wantsWrite() && Clock::now() < until) {
             pollfd p{daemon->fd(), POLLOUT, 0};

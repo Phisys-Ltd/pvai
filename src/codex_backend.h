@@ -35,6 +35,9 @@ public:
     bool stoppable() const override;
     // The `pvai codex` TUI that holds this thread, for `stop` with `force`.
     std::optional<proc::Ref> processRef() const override;
+    // The terminal program of the TUI that holds this thread (`attach.terminal`).
+    std::string terminalProgram() const override;
+    bool restorable() const override;
 
     std::string answer(const std::string &choice) override;
     std::string setMode(const std::string &mode, const json &ref) override;
@@ -135,6 +138,7 @@ public:
     bool heldByTui(const std::string &thread) const;
     // The TUI holding `thread`, as it attached (none: no TUI, or its pid is no codex).
     std::optional<proc::Ref> tuiProcess(const std::string &thread) const;
+    std::string tuiTerminal(const std::string &thread) const;
     // Lets go of a thread that is not ours (unsubscribes; not taken on again
     // while it stays loaded).
     void release(const std::string &thread);
@@ -223,6 +227,7 @@ private:
         std::string cwd;
         std::set<std::string> threads;
         std::optional<proc::Ref> process; // the TUI itself (attach.pid), in memory only
+        std::string terminal;             // the terminal program it runs in (attach.terminal)
     };
     std::vector<Tui> tuis_;
     // Threads left when their TUI ended: not taken on again while they stay
