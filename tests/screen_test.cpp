@@ -401,6 +401,47 @@ int main()
         const std::string longText = "[Message p2 from srv] Vorschlag: bitte einen Lauf des Workflows nur mit dem Upload starten und danach melden";
         feed(wrapped, "\x1b[2J\x1b[H" + r3 + "\r\n\xE2\x9D\xAF [Message p2 from srv] Vorschlag: bitte einen Lauf\r\n  des Workflows nur mit dem Upload starten und danach\r\n  melden\r\n" + r3 + "\r\n  ? for shortcuts");
         check(pvai::promptStands(wrapped, longText), "a long wrapped paste stands in the box");
+        // The whole long text must stand, not only its first 80 characters.
+        const std::string body = "Zeile eins des Auftrags mit etwas Text darin, damit der Anfang lang genug wird fuer die Pruefung.\n"
+                                 "Zeile zwei: der Koerper des Prompts, den Claude wirklich bekommen muss.\nZeile drei: Schluss.";
+        auto boxOf = [&](const std::string &rows, int height = 40) {
+            auto scr = std::make_unique<pvai::Screen>(height, 60);
+            feed(*scr, "\x1b[2J\x1b[H" + r3 + "\r\n" + rows + "\r\n" + r3 + "\r\n  ? for shortcuts");
+            return scr;
+        };
+        check(pvai::promptStands(*boxOf("\xE2\x9D\xAF Zeile eins des Auftrags mit etwas Text darin, damit der Anfang lang genug wird fuer die Pruefung.\r\n  Zeile zwei: der Koerper des Prompts, den Claude wirklich bekommen muss.\r\n  Zeile drei: Schluss."), body),
+              "a long multi-line text stands whole");
+        check(!pvai::promptStands(*boxOf("\xE2\x9D\xAF Zeile eins des Auftrags mit etwas Text darin, damit der Anfang lang genug wird fuer die Pruefung."), body),
+              "head ok but body missing does not stand");
+        check(!pvai::promptStands(*boxOf("\xE2\x9D\xAF Zeile eins des Auftrags mit etwas Text darin, damit der Anfang lang genug wird fuer die Pruefung.\r\n  Zeile zwei: der Koerper des Prompts, den Claude wirklich bekommen muss."), body),
+              "body cut short at the end does not stand");
+        check(!pvai::promptStands(*boxOf("\xE2\x9D\xAF Zeile eins des Auftrags mit etwas Text darin, damit der Anfang lang genug wird fuer die Pruefung.\r\n  Zeile zwei: der Koerper des Prompts, den Claude wirklich bekommen muss.\r\n  Zeile drei: Schluss.\r\n  noch mehr"), body),
+              "extra text behind does not stand");
+        // Soft wrapping inside a word adds no space.
+        check(pvai::promptStands(*boxOf("\xE2\x9D\xAF Zeile eins des Auftrags mit etwas Text darin, damit der Anfang lang genug wird fuer die Pru\r\n  efung.\r\n  Zeile zwei: der Koerper des Prompts, den Claude wirklich bekommen muss.\r\n  Zeile drei: Schluss."), body),
+              "a line wrapped mid-word stands");
+        // A folded paste.
+        check(pvai::promptStands(*boxOf("\xE2\x9D\xAF Zeile eins des Auftrags mit etwas Text darin, damit der Anfang lang genug wird fuer die Pruefung. [Pasted text #1 +2 lines]"),
+                                 "Zeile eins des Auftrags mit etwas Text darin, damit der Anfang lang genug wird fuer die Pruefung. Zeile zwei\nund drei"),
+              "a folded paste stands when what shows matches");
+        check(pvai::promptStands(*boxOf("\xE2\x9D\xAF [Pasted text #1 +3 lines]"), body), "a paste folded entirely stands");
+        check(!pvai::promptStands(*boxOf("\xE2\x9D\xAF Ganz anderer Anfang des Textes hier [Pasted text #1 +2 lines]"), body),
+              "a folded paste with another head does not stand");
+        check(!pvai::promptStands(*boxOf("\xE2\x9D\xAF [Pasted text #1 +2 lines] anderes Ende"), body), "a folded paste with another end does not stand");
+        // A box as tall as the screen scrolls: the tail shows.
+        {
+            // The top rule on the first row: the rows above are cut off, the
+            // tail of the text shows.
+            pvai::Screen tail(5, 120);
+            feed(tail, "\x1b[2J\x1b[H" + r3 + "\r\n\xE2\x9D\xAF Zeile zwei: der Koerper des Prompts, den Claude wirklich bekommen muss.\r\n  Zeile drei: Schluss.\r\n" + r3 + "\r\n  ? for shortcuts");
+            check(pvai::promptStands(tail, body), "a scrolled box showing the tail of the text stands");
+            pvai::Screen other(5, 120);
+            feed(other, "\x1b[2J\x1b[H" + r3 + "\r\n\xE2\x9D\xAF Zeile zwei: etwas ganz anderes als der Koerper des Prompts, wirklich.\r\n  Zeile drei: Schluss.\r\n" + r3 + "\r\n  ? for shortcuts");
+            check(!pvai::promptStands(other, body), "a scrolled box contradicting the tail does not stand");
+            pvai::Screen headOnly(5, 120);
+            feed(headOnly, "\x1b[2J\x1b[H" + r3 + "\r\n\xE2\x9D\xAF Zeile eins des Auftrags mit etwas Text darin, damit der Anfang lang genug wird fuer die Pruefung.\r\n  Zeile zwei: der Koerper\r\n" + r3 + "\r\n  ? for shortcuts");
+            check(!pvai::promptStands(headOnly, body), "a scrolled box showing only a head does not stand");
+        }
     }
     // A long paste redraws the box taller. Half way through the frame the new
     // top rule and "❯ [Message ..." row stand higher up while the old empty

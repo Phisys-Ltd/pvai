@@ -1174,10 +1174,54 @@ std::string flat(const std::string &in)
 }
 } // namespace
 
+namespace {
+// All blanks gone. Soft wrapping splits a line between rows, in the middle of
+// a word too, and the box draws no character for it: flat() would turn such a
+// split into a space the wanted text does not have. With no blank on either
+// side the two compare right however the box wrapped (blank runs and blank
+// lines of the text count nothing).
+std::string squeezed(const std::string &in)
+{
+    std::string out;
+    for (const char c : spaceNbsp(in))
+        if (c != ' ' && c != '\n' && c != '\r' && c != '\t')
+            out += c;
+    return out;
+}
+
+// Claude Code folds a big paste in the box into "[Pasted text #1 +12 lines]"
+// (also "[Image #2]", "[...Truncated text #1 +N lines...]"). Each such marker
+// in `shown` (flattened text) becomes one \x01.
+std::string foldMarkers(const std::string &shown, int *count)
+{
+    std::string out;
+    *count = 0;
+    for (std::size_t at = 0; at < shown.size();) {
+        if (shown[at] == '[') {
+            const std::size_t close = shown.find(']', at);
+            if (close != std::string::npos && close - at < 60) {
+                const std::string inner = shown.substr(at + 1, close - at - 1);
+                if (inner.find_first_of("0123456789") != std::string::npos
+                    && (inner.compare(0, 13, "Pasted text #") == 0 || inner.compare(0, 7, "Image #") == 0
+                        || inner.find("Truncated text #") != std::string::npos)) {
+                    out += '\x01';
+                    ++*count;
+                    at = close + 1;
+                    continue;
+                }
+            }
+        }
+        out += shown[at++];
+    }
+    return out;
+}
+} // namespace
+
 bool promptStands(const Screen &screen, const std::string &text)
 {
     std::string box;
-    if (!promptBox(screen, box))
+    int top = -1, bottom = -1;
+    if (!promptBox(screen, box, nullptr, &top, &bottom))
         return false;
     std::string shown = flat(box);
     if (const std::size_t mark = pointerLen(shown); mark > 0)
@@ -1185,21 +1229,64 @@ bool promptStands(const Screen &screen, const std::string &text)
     const std::string want = flat(text);
     if (want.empty())
         return false;
-    constexpr std::size_t kLong = 80;
-    if (want.size() <= kLong) {
-        if (shown == want)
-            return true;
-        // Claude Code draws a slash command's argument hint after it, dimmed
-        // ("/compact <optional custom summarization instructions>"): it is
-        // no text of the owner's.
-        if (want[0] == '/' && shown.size() > want.size() && shown.compare(0, want.size(), want) == 0 && shown[want.size()] == ' ') {
-            const std::string rest = trim(shown.substr(want.size()), " ");
-            return !rest.empty() && (rest[0] == '<' || rest[0] == '[') && rest.back() == (rest[0] == '<' ? '>' : ']');
+    const std::string w = squeezed(want);
+
+    int markers = 0;
+    const std::string s = squeezed(foldMarkers(shown, &markers));
+
+    // The whole text, however wrapped.
+    if (markers == 0 && s == w)
+        return true;
+
+    if (markers > 0) {
+        // A folded paste: the markers stand for text we cannot see. What is
+        // visible around them must be the text's start, its end and the
+        // pieces between, in order, and the marker must hide something.
+        std::vector<std::string> parts;
+        std::size_t from = 0;
+        for (std::size_t at; (at = s.find('\x01', from)) != std::string::npos; from = at + 1)
+            parts.push_back(s.substr(from, at - from));
+        parts.push_back(s.substr(from));
+        std::size_t sum = 0;
+        for (const auto &p : parts)
+            sum += p.size();
+        const std::string &first = parts.front(), &last = parts.back();
+        if (sum >= w.size() || w.compare(0, first.size(), first) != 0 || w.compare(w.size() - last.size(), last.size(), last) != 0)
+            return false;
+        std::size_t pos = first.size();
+        const std::size_t end = w.size() - last.size();
+        for (std::size_t i = 1; i + 1 < parts.size(); ++i) {
+            const std::size_t f = w.find(parts[i], pos);
+            if (f == std::string::npos || f + parts[i].size() > end)
+                return false;
+            pos = f + parts[i].size();
         }
-        return false;
+        return true;
     }
-    const std::string head = want.substr(0, utf8Boundary(want, kLong));
-    return shown.compare(0, head.size(), head) == 0;
+
+    // A box as tall as the screen scrolls: its top rule on the first row or
+    // its bottom rule on the last one means rows are cut off. The cursor
+    // stands at the end of what was typed, so the rows shown are the tail of
+    // the text (a leading ellipsis may mark the cut). The visible part must be
+    // a real piece of the text that reaches its end: the start alone proves
+    // nothing about the body.
+    if (top == 0 || bottom >= screen.rows() - 1) {
+        std::string v = s;
+        for (const char *dots : {"\xE2\x80\xA6", "..."})
+            if (v.compare(0, std::strlen(dots), dots) == 0)
+                v.erase(0, std::strlen(dots));
+        if (v.size() >= 40 && v.size() <= w.size() && w.compare(w.size() - v.size(), v.size(), v) == 0)
+            return true;
+    }
+
+    // Claude Code draws a slash command's argument hint after it, dimmed
+    // ("/compact <optional custom summarization instructions>"): it is
+    // no text of the owner's.
+    if (want[0] == '/' && shown.size() > want.size() && shown.compare(0, want.size(), want) == 0 && shown[want.size()] == ' ') {
+        const std::string rest = trim(shown.substr(want.size()), " ");
+        return !rest.empty() && (rest[0] == '<' || rest[0] == '[') && rest.back() == (rest[0] == '<' ? '>' : ']');
+    }
+    return false;
 }
 
 bool workingShown(const Screen &screen)
