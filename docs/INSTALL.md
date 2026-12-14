@@ -83,6 +83,36 @@ users run `pvai install-service` themselves; see "Set up per user". Build it wit
 `scripts/macos-pkg.sh --source . --out dist` (or `--tag vX.Y.Z`; `--help`
 lists the signing options).
 
+### Static Linux binary (planned)
+
+For distributions without a package: one self-contained `pvai` (musl,
+OpenSSL linked in, no libraries needed) per architecture, attached to each
+release as `pvai-X.Y.Z-linux-amd64.tar.gz` and `pvai-X.Y.Z-linux-arm64.tar.gz`
+with a `SHA256SUMS` file. Not published yet: the releases page has no assets
+since 0.6.0. The build script is `scripts/linux-static.sh`. Once published:
+
+```
+tar -xzf pvai-X.Y.Z-linux-amd64.tar.gz
+sudo install -m 755 pvai-X.Y.Z-linux-amd64/pvai /usr/local/bin/pvai
+pvai --version
+```
+
+### Fedora, RHEL and openSUSE (planned)
+
+An RPM spec exists (`packaging/rpm/pvai.spec`, Fedora, EPEL 9 and 10,
+openSUSE Tumbleweed) but it is not built or published yet; a COPR project
+is planned (`packaging/rpm/README.md`). Until then use the static binary
+above or build from source. Once the COPR project is live:
+
+```
+sudo dnf copr enable phisys/pvai
+sudo dnf install pvai
+```
+
+The firewalld service, fail2ban filter and jail and the ufw profile that
+the Debian package installs are in `/usr/share/doc/pvai/contrib` in the RPM;
+copy them to the places named in "Direct access".
+
 ### From source
 
 Dependencies: a C++20 compiler, CMake 3.21 or newer, Ninja, nlohmann-json
@@ -369,6 +399,7 @@ Only a running daemon listens. After a reboot it starts with the first
 
 - Debian: `sudo apt update && sudo apt upgrade`.
 - Homebrew: `brew upgrade pvai`.
+- Static binary: unpack the new tarball and install it over the old one.
 - From source: `git pull`, build and install as above.
 
 Then restart the daemon with `pvai daemon restart`; running sessions
