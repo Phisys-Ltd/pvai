@@ -13,12 +13,14 @@ URL:            https://github.com/Phisys-Ltd/pvai
 Source0:        https://github.com/Phisys-Ltd/pvai/archive/refs/tags/v%{version}.tar.gz#/%{name}-%{version}.tar.gz
 
 BuildRequires:  cmake >= 3.21
-BuildRequires:  ninja-build
 BuildRequires:  gcc-c++
 BuildRequires:  openssl-devel >= 3
 %if 0%{?suse_version}
+%global __builder ninja
+BuildRequires:  ninja
 BuildRequires:  nlohmann_json-devel
 %else
+BuildRequires:  ninja-build
 # Fedora and EPEL: the source package is "json"; json-devel also provides
 # nlohmann-json-devel.
 BuildRequires:  json-devel
