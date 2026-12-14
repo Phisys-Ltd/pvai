@@ -4,6 +4,7 @@
 #include "inbox.h"
 #include "inbox_trust.h"
 #include "pairing.h"
+#include "restore.h"
 #include "run.h"
 #include "service.h"
 #include "share.h"
@@ -43,8 +44,10 @@ using pvai::pollfd; // pvai's (int fd), not winsock's (sys.h)
 #endif
 
 const char *kUsage =
-    "usage: pvai run [--name LABEL] [-- COMMAND...]   Claude Code (default: claude) reachable by voice\n"
-    "       pvai codex [ARGS...]                       the Codex TUI on Codex's shared app server, reachable by voice\n"
+    "usage: pvai run [--name LABEL] [--new] [-- COMMAND...]\n"
+    "                                                  Claude Code (default: claude) reachable by voice; continues a\n"
+    "                                                  session restored after a reboot in this folder, unless --new\n"
+    "       pvai codex [--new] [ARGS...]               the Codex TUI on Codex's shared app server, reachable by voice\n"
     "       pvai daemon [--port N]                     the host's sessions (started by run on demand)\n"
     "       pvai daemon stop|restart [--force]         stop or restart it; refused while prompts are queued\n"
     "       pvai listen [ADDR[:PORT] | off] [--no-announce | --announce]\n"
@@ -1380,8 +1383,87 @@ int runDownload(const std::string &proposal, const std::string &file, const std:
     return 0;
 }
 
-int runCodex(const std::vector<std::string> &args)
+// ---- Continuing a restored session (PROTOCOL.md, "Restoring sessions after a reboot") ----
+
+struct Continued {
+    std::string conversation;
+    std::string label;
+};
+
+// `pvai run` and `pvai codex` in a terminal, in a folder where the daemon holds a
+// session to continue: a restorable one (the host rebooted) or one a restore
+// started detached that still runs. One is continued with its label; several
+// are asked about; none, `--new`, a script without a terminal: nothing here and
+// the session starts new. A detached one is ended first; the daemon answers
+// when it is gone.
+std::optional<Continued> continueRestored(const std::string &assistant, const std::string &cwd, bool &failed)
 {
+    failed = false;
+    if (cwd.empty() || !::isatty(STDIN_FILENO) || !::isatty(STDOUT_FILENO))
+        return std::nullopt;
+    json found;
+    talkToDaemon(true, false, {{"type", "restore-here"}, {"assistant", assistant}, {"cwd", cwd}}, 3000,
+                 [&](Conn &, const json &message) {
+                     if (message.is_object() && message.value("type", "") == "restore-here") {
+                         found = message;
+                         return true;
+                     }
+                     return false;
+                 },
+                 true);
+    const json candidates = found.is_object() && found.contains("candidates") && found["candidates"].is_array() ? found["candidates"] : json::array();
+    if (candidates.empty())
+        return std::nullopt;
+    auto describe = [](const json &c) {
+        const std::string label = c.value("label", "");
+        return (label.empty() ? std::string("(no label)") : label) + (c.value("kind", "") == "running" ? " (running detached)" : " (restored after the reboot)");
+    };
+    std::size_t chosen = 0;
+    if (candidates.size() == 1) {
+        std::fprintf(stderr, "pvai: continuing the session \"%s\"; `--new` starts a new one\n", describe(candidates[0]).c_str());
+    } else {
+        std::fprintf(stderr, "pvai: several sessions in this folder can be continued:\n");
+        for (std::size_t i = 0; i < candidates.size(); ++i)
+            std::fprintf(stderr, "  %zu) %s\n", i + 1, describe(candidates[i]).c_str());
+        std::fprintf(stderr, "  n) a new session\nWhich one? [1-%zu/n] (n) ", candidates.size());
+        std::string line;
+        if (!std::getline(std::cin, line))
+            return std::nullopt;
+        line = trim(line);
+        const long pick = line.empty() ? 0 : std::atol(line.c_str());
+        if (pick < 1 || static_cast<std::size_t>(pick) > candidates.size())
+            return std::nullopt;
+        chosen = static_cast<std::size_t>(pick - 1);
+    }
+    const json &pick = candidates[chosen];
+    json answer;
+    talkToDaemon(true, false,
+                 {{"type", "restore-take"}, {"assistant", assistant}, {"cwd", cwd}, {"kind", pick.value("kind", "")}, {"id", pick.value("id", "")}},
+                 12000,
+                 [&](Conn &, const json &message) {
+                     if (message.is_object() && message.value("type", "") == "restore-take") {
+                         answer = message;
+                         return true;
+                     }
+                     return false;
+                 },
+                 true);
+    if (!answer.is_object() || !answer.value("ok", false)) {
+        const std::string reason = answer.is_object() ? answer.value("reason", "") : "no answer";
+        if (reason == "unknown") // gone meanwhile: nothing to continue
+            return std::nullopt;
+        std::fprintf(stderr, "pvai: cannot continue that session (%s); `--new` starts a new one\n", reason.c_str());
+        failed = true;
+        return std::nullopt;
+    }
+    return Continued{answer.value("conversation", ""), answer.value("label", "")};
+}
+
+int runCodex(std::vector<std::string> args)
+{
+    const bool freshStart = !args.empty() && args[0] == "--new"; // no continuing of a restored session
+    if (freshStart)
+        args.erase(args.begin());
     const std::string codex = codexBinary();
     if (codex.empty()) {
         std::fprintf(stderr, "pvai: codex is not installed\n");
@@ -1405,9 +1487,26 @@ int runCodex(const std::vector<std::string> &args)
         "exec", "e", "review", "login", "logout", "mcp", "plugin", "app-server", "remote-control", "completion",
         "update", "doctor", "sandbox", "debug", "apply", "a", "queue", "archive", "delete", "migrate-rollouts",
         "unarchive", "cloud", "exec-server", "features", "help"};
+    const bool tui = args.empty() || !other.count(args[0]);
+    // A restored thread in this folder is continued (`pvai codex --new` does not).
+    if (tui && !freshStart && (args.empty() || args[0].rfind("-", 0) == 0)) {
+        std::string where;
+        for (std::size_t i = 0; i + 1 < args.size(); ++i)
+            if (args[i] == "-C" || args[i] == "--cd")
+                where = args[i + 1];
+        char buffer[PATH_MAX], resolvedWhere[PATH_MAX];
+        if (where.empty() && ::getcwd(buffer, sizeof buffer))
+            where = buffer;
+        if (::realpath(where.c_str(), resolvedWhere))
+            where = resolvedWhere;
+        bool failed = false;
+        if (const auto taken = continueRestored("codex", where, failed); taken && !taken->conversation.empty())
+            args.insert(args.begin(), {"resume", taken->conversation});
+        else if (failed)
+            return 1;
+    }
     std::vector<std::string> argv = {"codex"};
     std::size_t at = 0;
-    const bool tui = args.empty() || !other.count(args[0]);
     if (tui && !args.empty() && (args[0] == "resume" || args[0] == "fork" || args[0] == "agents"))
         argv.push_back(args[at++]);
     if (tui) {
@@ -1482,7 +1581,7 @@ int runCodex(const std::vector<std::string> &args)
     if (daemon >= 0) {
         setCloseOnExec(daemon);
         sendLine(daemon, {{"type", "attach"}, {"assistant", "codex"}, {"cwd", cwd}, {"resume", resume},
-                          {"pid", static_cast<int>(child)}});
+                          {"pid", static_cast<int>(child)}, {"terminal", restore::detectTerminal()}});
     }
     int status = 0;
     while (sys::waitpid(child, &status, 0) < 0 && errno == EINTR) {
@@ -1527,6 +1626,7 @@ int main(int argc, char **argv)
     try {
         if (verb == "run") {
             WrapperOptions options;
+            bool freshStart = false; // `--new`: no continuing of a restored session
             for (std::size_t i = 1; i < args.size(); ++i) {
                 if (args[i] == "--name" && i + 1 < args.size()) {
                     options.label = args[++i];
@@ -1534,6 +1634,8 @@ int main(int argc, char **argv)
                     options.id = args[++i];
                 } else if (args[i] == "--detached") {
                     options.detached = true;
+                } else if (args[i] == "--new") {
+                    freshStart = true;
                 } else if (args[i] == "--") {
                     options.command.assign(args.begin() + static_cast<long>(i) + 1, args.end());
                     break;
@@ -1544,6 +1646,24 @@ int main(int argc, char **argv)
             }
             if (options.command.empty())
                 options.command = {"claude"};
+            // A restored session in this folder is continued, with its label (`--new` starts a new one).
+            if (!options.detached && !freshStart && programName(options.command[0]) == "claude") {
+                static const std::set<std::string> own = {"--resume", "-r", "--continue", "-c", "--session-id", "--fork-session", "--from-pr", "-p", "--print"};
+                const bool explicitConversation = std::any_of(options.command.begin() + 1, options.command.end(), [&](const std::string &a) {
+                    return own.count(a) > 0 || a.rfind("--resume=", 0) == 0 || a.rfind("--session-id=", 0) == 0;
+                });
+                char buffer[PATH_MAX];
+                if (!explicitConversation && ::getcwd(buffer, sizeof buffer)) {
+                    bool failed = false;
+                    if (const auto taken = continueRestored("claude", buffer, failed); taken && !taken->conversation.empty()) {
+                        options.command.insert(options.command.begin() + 1, {"--resume", taken->conversation});
+                        if (options.label.empty())
+                            options.label = taken->label;
+                    } else if (failed) {
+                        return 1;
+                    }
+                }
+            }
             // An installed service that names a moved binary (a Homebrew
             // upgrade) is pointed at the stable path again.
             if (!options.detached)

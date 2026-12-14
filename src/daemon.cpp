@@ -18,6 +18,7 @@
 #include "skill.h"
 #include "inbox.h"
 #include "pairing.h"
+#include "restore.h"
 #include "setup.h"
 #include "session.h"
 #include "share.h"
@@ -523,6 +524,7 @@ public:
         backends_.push_back(std::move(claude));
         backends_.push_back(std::make_unique<CodexBackend>(*this));
         backends_.push_back(std::make_unique<KimiBackend>(*this));
+        loadRestore(); // needs the assistants
         setup_ = std::make_unique<Setup>([this](const json &event) { broadcast(event); },
                                          [this](const std::string &name, const std::string &kind, bool ok) { setupFinished(name, kind, ok); });
         loadListen();
@@ -640,8 +642,10 @@ public:
                 logLine("guest prompts: cannot write " + configDir() + "/guest-prompts.json");
             if (sessionsDirty_) {
                 sessionsDirty_ = false;
+                restoreSync();
                 broadcast(sessionsMessage());
             }
+            restoreTick();
             if (stopping_) {
                 // What was said goes out before the sockets close.
                 const auto until = Clock::now() + std::chrono::seconds(2);
@@ -1394,8 +1398,10 @@ private:
                     const std::optional<StartRequest> again = found->second->replacement();
                     const std::string gone = found->first;
                     sessionGone(*found->second);
-                    if (!again) // a replacement takes the session's id and its files
+                    if (!again) { // a replacement takes the session's id and its files
+                        restoreSessionEnded(*found->second);
                         releaseSession(gone);
+                    }
                     sessions_.erase(found);
                     sessionsDirty_ = true;
                     if (again) // a restart that replaces the wrapper
@@ -1427,6 +1433,7 @@ private:
                 if (!entry.second->ended())
                     return false;
                 sessionGone(*entry.second);
+                restoreSessionEnded(*entry.second);
                 releaseSession(entry.first);
                 return true;
             }))
@@ -1734,7 +1741,7 @@ private:
         }
         return {{"type", "welcome"}, {"host", hostName()}, {"user", userName()}, {"version", kVersion},
                 {"assistants", assistants}, {"installed", installed}, {"conversations", true},
-                {"peers", true}, {"forget", true}, {"model", true}, {"effort", true}, {"usageReset", true}, {"logout", true}, {"rename", true}, {"tokenLogin", true},
+                {"peers", true}, {"forget", true}, {"model", true}, {"effort", true}, {"usageReset", true}, {"logout", true}, {"rename", true}, {"tokenLogin", true}, {"restore", true},
                 {"upload", {{"maxFile", kMaxUploadFile}, {"maxSession", kMaxUploadSession},
                             {"maxProposal", proposalLimits().proposal}, {"maxOutbox", proposalLimits().outbox}}},
                 {"proposalFiles", true}, {"fetch", {{"maxFile", kMaxUploadFile}}}, {"skill", skill_}};
@@ -1751,7 +1758,7 @@ private:
         }
         for (json &assistant : welcome["assistants"])
             assistant["account"] = nullptr;
-        for (const char *key : {"conversations", "peers", "forget", "model", "effort", "usageReset", "logout", "rename", "tokenLogin", "proposalFiles"})
+        for (const char *key : {"conversations", "peers", "forget", "model", "effort", "usageReset", "logout", "rename", "tokenLogin", "proposalFiles", "restore"})
             welcome[key] = false;
         welcome.erase("skill"); // the owner's home paths
         welcome.erase("user");      // the owner's login name
@@ -1815,6 +1822,13 @@ private:
                 onShareRequest(peer, type, message);
                 return;
             }
+            if (!peer->tcp && (type == "restore-here" || type == "restore-take")) {
+                if (type == "restore-here")
+                    onRestoreHere(peer, message);
+                else
+                    onRestoreTake(peer, message);
+                return;
+            }
             if (!peer->tcp && type == "register") {
                 registerWrapper(peer, message);
                 return;
@@ -1824,6 +1838,7 @@ private:
                     peer->kind = Kind::Process;
                     peer->assistant = owner->name();
                     owner->processStarted(peer->serial, message);
+                    restoreTuiAttached(message);
                 } else {
                     peer->conn->closeAfterFlush();
                 }
@@ -1865,6 +1880,7 @@ private:
                 }
                 peer->conn->send(sessionsMessage());
                 peer->conn->send(proposalsMessage());
+                sendRestorable(peer);
                 if (Clock::now() - versionsRead_ > kVersionAge)
                     refreshVersions();
                 return;
@@ -1888,7 +1904,7 @@ private:
             else if (type == "claude-pid")
                 session->onClaudePid(message.value("pid", 0LL));
             else if (type == "exited")
-                session->onExited(message.value("status", 0), str(message, "screen"));
+                session->onExited(message.value("status", 0), str(message, "screen"), message.value("signal", 0));
             else if (type == "screen")
                 session->onScreen(str(message, "dialog"),
                                   message.value("prompt", false),
@@ -1919,6 +1935,10 @@ private:
             onForceStop(peer, message);
         else if (type == "start")
             onStart(peer, message);
+        else if (type == "restore")
+            onRestore(peer, message);
+        else if (type == "restoreDismiss")
+            onRestoreDismiss(peer, message);
         else if (type == "conversations")
             onConversations(peer, message);
         else if (type == "forget")
@@ -1965,6 +1985,11 @@ private:
     {
         const std::string id = message.value("id", "");
         if (id.empty() || sessions_.count(id)) {
+            peer->conn->closeAfterFlush();
+            return;
+        }
+        if (!restoreWrapperRegistered(id)) { // the terminal came too late: the restore went detached
+            peer->conn->send({{"type", "terminate"}});
             peer->conn->closeAfterFlush();
             return;
         }
@@ -2358,6 +2383,7 @@ private:
             step.stage = 1;
         }
         forceStops_.push_back(std::move(step));
+        deliberate_.insert(id);
         peer->conn->send({{"type", "stopping"}, {"ref", ref}, {"session", id}, {"force", true}});
     }
 
@@ -2414,6 +2440,8 @@ private:
             return reject(peer, ref, id, "stale-wrapper");
         if (const std::string reason = command.run(*session, message, ref); !reason.empty())
             return reject(peer, ref, id, reason);
+        if (std::string(command.type) == "stop")
+            deliberate_.insert(id); // the owner ended it: it does not come back after a reboot
         if (command.okType) {
             json ok = {{"type", command.okType}, {"ref", ref}, {"session", id}};
             if (std::string(command.type) == "rename")
@@ -2758,6 +2786,512 @@ private:
         broadcast(proposalsMessage());
     }
 
+    // ---- Restoring sessions after a reboot (PROTOCOL.md, "Restoring sessions after a reboot") ----
+
+    struct RestoreJob {
+        unsigned long long serial = 0; // the app that asked
+        json ref;
+        json results;
+        std::size_t pending = 0;
+    };
+    // A terminal was opened for a restorable; its session has not shown up yet.
+    struct PendingLaunch {
+        unsigned job = 0;
+        std::size_t index = 0;
+        restore::Restorable restorable;
+        std::string wrapperId; // the `pvai run --id` it was given (Claude); empty for a Codex TUI
+        std::string terminal;
+        Clock::time_point deadline;
+    };
+    // A `pvai run` waits for a detached session to end so that it can continue it.
+    struct PendingTake {
+        unsigned long long serial = 0;
+        std::string session, conversation, label;
+        Clock::time_point deadline;
+    };
+
+    // How long a terminal gets to show its session (the wrapper registering
+    // with the id it was given) before the restore goes detached instead.
+    static std::chrono::milliseconds restoreLaunchWait()
+    {
+        static const std::chrono::milliseconds wait = [] {
+            const char *text = std::getenv("PVAI_TEST_RESTORE_WAIT_MS");
+            const long ms = text ? std::atol(text) : 0;
+            return std::chrono::milliseconds(ms > 0 ? ms : 20000);
+        }();
+        return wait;
+    }
+    // How long `pvai run` waits for a detached session to end when it takes it over.
+    static constexpr std::chrono::seconds kTakeWait{8};
+
+    void loadRestore()
+    {
+        restoreStore_.load(unixNow());
+        if (restoreStore_.rebooted()) {
+            restoreStore_.removeIf([&](const restore::Restorable &r) { return !restorableUsable(r.record); });
+            logLine("the host rebooted: " + std::to_string(restoreStore_.restorables().size()) + " session(s) can be restored");
+        }
+        if (!restoreStore_.save())
+            logLine("restore: cannot write " + configDir() + "/restore.json");
+    }
+
+    // Something to continue: a known assistant, a folder that is still there and, for
+    // Claude Code, a transcript.
+    bool restorableUsable(const restore::Record &r)
+    {
+        if (!backend(r.assistant) || r.conversation.empty())
+            return false;
+        std::error_code ec;
+        if (!isAbsolutePath(r.cwd) || !std::filesystem::is_directory(r.cwd, ec))
+            return false;
+        if (r.assistant == "claude")
+            return std::filesystem::exists(ClaudeBackend::projectDir(r.cwd) + "/" + r.conversation + ".jsonl", ec);
+        return true;
+    }
+
+    // What the daemon keeps of its running sessions, once a change of the
+    // session list has been seen; and what a conversation that runs again
+    // takes out of the restorables.
+    void restoreSync()
+    {
+        if (stopping_)
+            return;
+        const long long now = unixNow();
+        std::set<std::string> running;
+        for (Session *s : sessions()) {
+            if (!s->restorable())
+                continue;
+            restore::Record r;
+            r.id = s->id();
+            r.assistant = s->assistant();
+            r.cwd = s->cwd();
+            r.label = s->label();
+            r.conversation = s->conversationId();
+            if (r.conversation.empty() && r.assistant != "claude")
+                r.conversation = r.id;
+            r.ran = s->detached() ? "detached" : (r.assistant == "claude" ? "terminal" : "tui");
+            r.terminal = s->terminalProgram();
+            r.args = s->restoreArgs();
+            if (const auto next = restoredNext_.find(r.id); next != restoredNext_.end()) {
+                r.restored = next->second.detached; // (a restore in a terminal is the owner's session from then on)
+                r.resumedFrom = next->second.conversation;
+                restoredNext_.erase(next);
+            }
+            if (!r.conversation.empty())
+                running.insert(r.assistant + "/" + r.conversation);
+            restoreStore_.sync(std::move(r), now);
+        }
+        // The owner went on with a conversation by hand: nothing to restore any more.
+        restoreStore_.removeIf([&](const restore::Restorable &r) { return running.count(r.record.assistant + "/" + r.record.conversation) > 0; });
+        restoreStore_.prune(now);
+        if (!restoreStore_.save())
+            logLine("restore: cannot write " + configDir() + "/restore.json");
+    }
+
+    // A session is gone from the list: its record leaves with it when the
+    // owner or the assistant ended it, else it stays for a reboot to find.
+    void restoreSessionEnded(Session &session)
+    {
+        if (stopping_)
+            return;
+        const std::string id = session.id();
+        const bool deliberate = deliberate_.erase(id) > 0 || session.endedDeliberately();
+        restoreStore_.ended(id, deliberate, unixNow());
+        for (auto it = takes_.begin(); it != takes_.end();) {
+            if (it->session != id) {
+                ++it;
+                continue;
+            }
+            if (Peer *peer = peerBySerial(it->serial)) {
+                peer->conn->send({{"type", "restore-take"}, {"ok", true}, {"kind", "running"}, {"conversation", it->conversation},
+                                  {"label", it->label}});
+                peer->conn->closeAfterFlush();
+            }
+            it = takes_.erase(it);
+        }
+        if (!restoreStore_.save())
+            logLine("restore: cannot write " + configDir() + "/restore.json");
+    }
+
+    json restorableMessage()
+    {
+        json list = json::array();
+        for (const auto &r : restoreStore_.restorables()) {
+            if (r.busy)
+                continue;
+            std::string why;
+            const bool tool = r.record.assistant == "claude" || r.record.assistant == "codex";
+            const bool available = tool && restore::terminalLaunch(r.record.terminal, r.record.cwd, {"pvai"}, why).has_value();
+            list.push_back({{"id", r.token}, {"assistant", r.record.assistant}, {"cwd", r.record.cwd}, {"label", r.record.label},
+                            {"conversation", r.record.conversation}, {"wasTerminal", r.record.wasTerminal()},
+                            {"terminalAvailable", available}, {"terminal", r.record.terminal.empty() ? json() : json(r.record.terminal)},
+                            {"expires", r.expires}});
+        }
+        return {{"type", "restorable"}, {"sessions", list}};
+    }
+
+    // After the owner's apps connected, and whenever the restorables changed.
+    void restoreTell()
+    {
+        if (restoreSeen_ == restoreStore_.version())
+            return;
+        restoreSeen_ = restoreStore_.version();
+        broadcast(restorableMessage());
+    }
+
+    // What an app that said hello is told about restorables: the list and one attention.
+    void sendRestorable(Peer *peer)
+    {
+        const json message = restorableMessage();
+        peer->conn->send(message);
+        if (const std::size_t count = message["sessions"].size(); count > 0)
+            peer->conn->send({{"type", "attention"}, {"session", nullptr}, {"kind", "restore"}, {"count", count},
+                              {"text", std::to_string(count) + (count == 1 ? " session" : " sessions") + " can be resumed after the reboot"}});
+    }
+
+    void restoreTick()
+    {
+        const auto now = Clock::now();
+        if (restoreStore_.prune(unixNow()) && !restoreStore_.save())
+            logLine("restore: cannot write " + configDir() + "/restore.json");
+        for (std::size_t i = 0; i < launches_.size();) {
+            if (now < launches_[i].deadline) {
+                ++i;
+                continue;
+            }
+            PendingLaunch late = std::move(launches_[i]);
+            launches_.erase(launches_.begin() + static_cast<long>(i));
+            logLine("restore: " + late.restorable.record.assistant + " " + late.restorable.token + ": the terminal did not show the session in time, restoring it detached");
+            if (!late.wrapperId.empty())
+                abandoned_.insert(late.wrapperId);
+            restoreDetached(late.job, late.index, std::move(late.restorable), "terminal-timeout");
+        }
+        for (std::size_t i = 0; i < takes_.size();) {
+            if (now < takes_[i].deadline) {
+                ++i;
+                continue;
+            }
+            if (Peer *peer = peerBySerial(takes_[i].serial)) {
+                peer->conn->send({{"type", "restore-take"}, {"ok", false}, {"reason", "timeout"}});
+                peer->conn->closeAfterFlush();
+            }
+            takes_.erase(takes_.begin() + static_cast<long>(i));
+        }
+        restoreTell();
+    }
+
+    std::optional<Clock::time_point> restoreDeadline() const
+    {
+        std::optional<Clock::time_point> next;
+        auto take = [&](Clock::time_point at) {
+            if (!next || at < *next)
+                next = at;
+        };
+        if (const long long at = restoreStore_.nextPrune(); at > 0)
+            take(Clock::now() + std::chrono::seconds(std::max<long long>(0, at - unixNow())));
+        for (const auto &l : launches_)
+            take(l.deadline);
+        for (const auto &t : takes_)
+            take(t.deadline);
+        return next;
+    }
+
+    // `restore`: the owner's answer to "resume N sessions?". Per session in
+    // a terminal or detached; whatever is not named is dismissed unless
+    // `dismissRest` is false.
+    void onRestore(Peer *peer, const json &message)
+    {
+        const json ref = member(message, "ref");
+        std::vector<std::pair<std::string, std::string>> items;
+        if (!message.contains("sessions") || !message["sessions"].is_array() || message["sessions"].empty() || message["sessions"].size() > 64)
+            return rejectWith(peer, ref, "bad-request");
+        for (const auto &entry : message["sessions"]) {
+            const std::string token = entry.is_string() ? entry.get<std::string>() : str(entry, "id");
+            const std::string as = entry.is_object() ? str(entry, "as") : std::string();
+            if (token.empty() || (!as.empty() && as != "terminal" && as != "detached"))
+                return rejectWith(peer, ref, "bad-request");
+            items.emplace_back(token, as);
+        }
+        std::vector<std::string> named;
+        for (const auto &item : items)
+            named.push_back(item.first);
+        const unsigned jobId = ++restoreJobSeq_;
+        RestoreJob &job = restoreJobs_[jobId];
+        job.serial = peer->serial;
+        job.ref = ref;
+        job.results = json::array();
+        for (std::size_t i = 0; i < items.size(); ++i)
+            job.results.push_back(nullptr);
+        job.pending = items.size();
+        // The question is answered: what was not named is dismissed (before the
+        // restores start, which hold their own entries).
+        if (message.value("dismissRest", true)) {
+            std::vector<std::string> rest;
+            for (const auto &r : restoreStore_.restorables())
+                if (std::find(named.begin(), named.end(), r.token) == named.end() && !r.busy)
+                    rest.push_back(r.token);
+            if (!rest.empty())
+                restoreStore_.dismiss(rest);
+        }
+        logLine("restore: " + std::to_string(items.size()) + " session(s) asked for by " + answerer(*peer));
+        for (std::size_t i = 0; i < items.size(); ++i)
+            restoreOne(jobId, i, items[i].first, items[i].second);
+        restoreTell();
+        restoreStore_.save();
+    }
+
+    void onRestoreDismiss(Peer *peer, const json &message)
+    {
+        const json ref = member(message, "ref");
+        std::vector<std::string> tokens;
+        if (message.contains("sessions") && !message["sessions"].is_null()) {
+            if (!message["sessions"].is_array())
+                return rejectWith(peer, ref, "bad-request");
+            for (const auto &entry : message["sessions"]) {
+                if (!entry.is_string())
+                    return rejectWith(peer, ref, "bad-request");
+                tokens.push_back(entry.get<std::string>());
+            }
+            if (tokens.empty())
+                return rejectWith(peer, ref, "bad-request"); // an empty list is no "all": say so
+        }
+        const std::size_t count = restoreStore_.dismiss(tokens);
+        restoreStore_.save();
+        logLine("restore: " + std::to_string(count) + " dismissed by " + answerer(*peer));
+        peer->conn->send({{"type", "restoreDismissed"}, {"ref", ref}, {"count", count}});
+        restoreTell();
+    }
+
+    void restoreItemDone(unsigned jobId, std::size_t index, json result)
+    {
+        const auto found = restoreJobs_.find(jobId);
+        if (found == restoreJobs_.end())
+            return;
+        RestoreJob &job = found->second;
+        job.results[index] = std::move(result);
+        if (--job.pending > 0)
+            return;
+        if (Peer *peer = peerBySerial(job.serial))
+            peer->conn->send({{"type", "restored"}, {"ref", job.ref}, {"results", job.results}});
+        restoreJobs_.erase(found);
+        restoreStore_.save();
+        restoreTell();
+    }
+
+    void restoreOne(unsigned jobId, std::size_t index, const std::string &token, const std::string &as)
+    {
+        restore::Restorable *r = restoreStore_.findRestorable(token);
+        if (!r || r->busy)
+            return restoreItemDone(jobId, index, {{"id", token}, {"ok", false}, {"reason", "unknown-restorable"}});
+        auto fail = [&](const std::string &reason) {
+            restoreItemDone(jobId, index, {{"id", token}, {"ok", false}, {"reason", reason}});
+        };
+        Backend *chosen = backend(r->record.assistant);
+        if (!chosen)
+            return fail("unknown-assistant");
+        if (!chosen->installedHere())
+            return fail("not-installed");
+        if (!isAbsolutePath(r->record.cwd) || !std::filesystem::is_directory(r->record.cwd))
+            return fail("bad-cwd");
+        restoreStore_.setBusy(token, true);
+        const restore::Restorable restorable = *r;
+        const bool terminalWanted = as == "terminal" || (as.empty() && restorable.record.wasTerminal());
+        std::string note;
+        if (terminalWanted) {
+            const std::string released = launchInTerminal(jobId, index, restorable, note);
+            if (released.empty())
+                return; // the terminal is opening; the session's registration finishes it
+            if (released != "fallback") {
+                restoreStore_.setBusy(token, false);
+                return fail(released);
+            }
+        }
+        restoreDetached(jobId, index, restorable, note);
+    }
+
+    // Opens a terminal running `pvai run` or `pvai codex` that continues the
+    // conversation. Empty: launched; "fallback": no terminal, `note` says why
+    // (the caller restores detached); else a reason to reject.
+    std::string launchInTerminal(unsigned jobId, std::size_t index, const restore::Restorable &r, std::string &note)
+    {
+        const restore::Record &rec = r.record;
+        std::vector<std::string> command;
+        std::string wrapperId;
+        if (rec.assistant == "claude") {
+            StartRequest request{rec.cwd, rec.label, restore::restorableArgs(rec.args), rec.conversation, {}};
+            if (const std::string problem = claude_->startProblem(request); !problem.empty())
+                return problem;
+            wrapperId = "w" + randomHex(4);
+            command = {selfExe(), "run", "--id", wrapperId};
+            if (!rec.label.empty())
+                command.insert(command.end(), {"--name", rec.label});
+            command.insert(command.end(), {"--", claude_->program(), "--resume", rec.conversation});
+            for (const auto &arg : restore::restorableArgs(rec.args))
+                command.push_back(arg);
+        } else if (rec.assistant == "codex") {
+            command = {selfExe(), "codex", "resume", rec.conversation, "-C", rec.cwd};
+        } else {
+            note = "no-terminal-for-assistant";
+            return "fallback";
+        }
+        std::string why;
+        const auto launch = restore::terminalLaunch(rec.terminal, rec.cwd, command, why);
+        if (!launch) {
+            note = why;
+            return "fallback";
+        }
+        ChildOptions options;
+        options.argv = launch->argv;
+        options.search = true;
+        options.cwd = launch->cwd;
+        options.detach = true;
+        options.in = Stdio::null();
+        options.out = Stdio::null();
+        options.err = Stdio::null();
+        options.env = launch->env;
+        if (spawnChild(options) < 0) {
+            note = "launch-failed";
+            return "fallback";
+        }
+        logLine("restore: " + rec.assistant + " " + r.token + " (" + rec.label + "): opening " + launch->terminal);
+        launches_.push_back({jobId, index, r, wrapperId, launch->terminal, Clock::now() + restoreLaunchWait()});
+        return {};
+    }
+
+    // The restored session is up in the terminal that was opened for it.
+    void launchShown(PendingLaunch launch, const std::string &sessionId)
+    {
+        restoreStore_.take(launch.restorable.token);
+        restoredNext_[sessionId] = {launch.restorable.record.conversation, false};
+        logLine("restore: " + launch.restorable.record.assistant + " " + launch.restorable.token + " is session " + sessionId + " in " + launch.terminal);
+        restoreItemDone(launch.job, launch.index,
+                        {{"id", launch.restorable.token}, {"ok", true}, {"as", "terminal"}, {"session", sessionId}, {"terminal", launch.terminal}});
+    }
+
+    // A wrapper registered: whether it is one a terminal was opened for. false: it was given up on.
+    bool restoreWrapperRegistered(const std::string &id)
+    {
+        if (abandoned_.erase(id))
+            return false;
+        const auto found = std::find_if(launches_.begin(), launches_.end(), [&](const PendingLaunch &l) { return l.wrapperId == id; });
+        if (found == launches_.end())
+            return true;
+        PendingLaunch launch = std::move(*found);
+        launches_.erase(found);
+        launchShown(std::move(launch), id);
+        return true;
+    }
+
+    // A `pvai codex` TUI attached: whether it is the one a terminal was opened for.
+    void restoreTuiAttached(const json &hello)
+    {
+        const std::string thread = str(hello, "resume");
+        if (thread.empty())
+            return;
+        const auto found = std::find_if(launches_.begin(), launches_.end(), [&](const PendingLaunch &l) {
+            return l.wrapperId.empty() && l.restorable.record.assistant == "codex" && l.restorable.record.conversation == thread;
+        });
+        if (found == launches_.end())
+            return;
+        PendingLaunch launch = std::move(*found);
+        launches_.erase(found);
+        launchShown(std::move(launch), thread);
+    }
+
+    void restoreDetached(unsigned jobId, std::size_t index, restore::Restorable r, const std::string &note)
+    {
+        Backend *chosen = backend(r.record.assistant);
+        if (!chosen) {
+            restoreStore_.setBusy(r.token, false);
+            return restoreItemDone(jobId, index, {{"id", r.token}, {"ok", false}, {"reason", "unknown-assistant"}});
+        }
+        StartRequest request{r.record.cwd, r.record.label, restore::restorableArgs(r.record.args), r.record.conversation, {}};
+        logLine("restore: " + r.record.assistant + " " + r.token + " (" + r.record.label + "): starting detached");
+        chosen->start(request, [this, jobId, index, r, note](const std::string &id, const std::string &reason) {
+            if (reason.empty()) {
+                restoreStore_.take(r.token);
+                restoredNext_[id] = {r.record.conversation, true};
+                json result = {{"id", r.token}, {"ok", true}, {"as", "detached"}, {"session", id}};
+                if (!note.empty()) {
+                    result["fellBack"] = true;
+                    result["note"] = note;
+                }
+                return restoreItemDone(jobId, index, std::move(result));
+            }
+            // A conversation that is not there will not be later either.
+            if (reason == "unknown-conversation")
+                restoreStore_.take(r.token);
+            else
+                restoreStore_.setBusy(r.token, false);
+            restoreItemDone(jobId, index, {{"id", r.token}, {"ok", false}, {"reason", reason}});
+        });
+    }
+
+    // ---- `pvai run` and `pvai codex` continuing a restored session (variant B) ----
+
+    // `restore-here`: which conversations of `assistant` in `cwd` an owner who
+    // starts a session by hand there could continue: restorables, and sessions
+    // a restore started detached that still run.
+    void onRestoreHere(Peer *peer, const json &message)
+    {
+        const std::string assistant = str(message, "assistant");
+        const std::string cwd = str(message, "cwd");
+        json list = json::array();
+        for (const auto &r : restoreStore_.restorables())
+            if (!r.busy && r.record.assistant == assistant && r.record.cwd == cwd)
+                list.push_back({{"kind", "restorable"}, {"id", r.token}, {"label", r.record.label}, {"conversation", r.record.conversation},
+                                {"ran", r.record.ran}});
+        for (Session *s : sessions()) {
+            const restore::Record *rec = restoreStore_.find(s->id());
+            if (rec && rec->restored && s->detached() && s->assistant() == "claude" && assistant == "claude" && s->cwd() == cwd) {
+                const std::string conversation = s->conversationId().empty() ? rec->resumedFrom : s->conversationId();
+                list.push_back({{"kind", "running"}, {"id", s->id()}, {"label", s->label()}, {"conversation", conversation}, {"ran", "detached"}});
+            }
+        }
+        peer->conn->send({{"type", "restore-here"}, {"candidates", list}});
+        peer->conn->closeAfterFlush();
+    }
+
+    // `restore-take`: the owner's `pvai run` continues candidate `id`. A
+    // restorable leaves the list. A running detached session is ended first
+    // (cleanly: the wrapper is told to terminate), and the answer comes when it is gone.
+    void onRestoreTake(Peer *peer, const json &message)
+    {
+        const std::string kind = str(message, "kind");
+        const std::string id = str(message, "id");
+        auto fail = [&](const std::string &reason) {
+            peer->conn->send({{"type", "restore-take"}, {"ok", false}, {"reason", reason}});
+            peer->conn->closeAfterFlush();
+        };
+        if (kind == "restorable") {
+            const restore::Restorable *r = restoreStore_.findRestorable(id);
+            if (!r || r->busy || r->record.assistant != str(message, "assistant") || r->record.cwd != str(message, "cwd"))
+                return fail("unknown");
+            const restore::Record rec = r->record;
+            restoreStore_.take(id);
+            restoreStore_.save();
+            logLine("restore: " + rec.assistant + " " + id + " (" + rec.label + ") taken over by a session in the owner's terminal");
+            peer->conn->send({{"type", "restore-take"}, {"ok", true}, {"kind", "restorable"}, {"conversation", rec.conversation},
+                              {"label", rec.label}});
+            peer->conn->closeAfterFlush();
+            restoreTell();
+            return;
+        }
+        if (kind != "running")
+            return fail("bad-request");
+        Session *s = this->session(id);
+        const restore::Record *rec = s ? restoreStore_.find(id) : nullptr;
+        if (!s || !rec || !rec->restored || !s->detached() || s->assistant() != "claude" || s->cwd() != str(message, "cwd"))
+            return fail("unknown");
+        const std::string conversation = s->conversationId().empty() ? rec->resumedFrom : s->conversationId();
+        if (!s->terminateGracefully())
+            return fail("not-supported");
+        deliberate_.insert(id);
+        peer->deadline.reset(); // this connection waits for the session to end
+        logLine("restore: " + id + " (" + s->label() + ") ends to be continued in the owner's terminal");
+        takes_.push_back({peer->serial, id, conversation, s->label(), Clock::now() + kTakeWait});
+    }
+
     // ---- Stopping: `pvai daemon stop|restart` ----
 
     // Queued prompts live in memory only: with any queued the daemon does
@@ -2900,6 +3434,7 @@ private:
             take(paused.second);
         if (!kept_.empty())
             take(kept_.front().expires);
+        take(restoreDeadline());
         take(nextSweep_);
         if (!next)
             return -1;
@@ -4247,6 +4782,21 @@ private:
     std::string peersSelf_;      // the app's name for this host
     long long peersAt_ = 0;      // when it came, Unix time
     std::map<std::string, std::vector<Clock::time_point>> proposalTimes_; // per sender, the last minute
+
+    // Restoring after a reboot
+    restore::Store restoreStore_{configDir() + "/restore.json", restore::bootId()};
+    unsigned restoreSeen_ = ~0u;                   // the store's version the apps were told about
+    struct Restored {
+        std::string conversation;
+        bool detached = false;
+    };
+    std::map<std::string, Restored> restoredNext_; // a session a restore started, until its record is made
+    std::set<std::string> deliberate_;             // sessions ended by the owner's `stop`
+    std::vector<PendingLaunch> launches_;
+    std::vector<PendingTake> takes_;
+    std::set<std::string> abandoned_;              // wrapper ids of terminals that opened too late
+    std::map<unsigned, RestoreJob> restoreJobs_;
+    unsigned restoreJobSeq_ = 0;
 
 };
 
