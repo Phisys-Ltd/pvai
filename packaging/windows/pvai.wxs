@@ -1,0 +1,151 @@
+<!--
+  The Windows Installer package of pvai, built by scripts/windows-msi.sh (WiX v5):
+
+    wix build packaging/windows/pvai.wxs <work>/commands.wxs -arch x64 -ext WixToolset.UI.wixext
+      -ext WixToolset.Util.wixext -d Version=X.Y.Z -d BinDir=<dir with pvai.exe, pvaiw.exe>
+      -d LicenseRtf=<license.rtf> -o pvai-X.Y.Z-x64.msi
+
+  Per user, without elevation: pvai.exe and pvaiw.exe go to %LOCALAPPDATA%\Programs\pvai, where the
+  snapshot install put them too, and that directory onto the user's PATH. After the files, `pvai
+  install-service` registers the logon task "pvai" and starts the daemon through it.
+
+  Never touched: the user's state (%APPDATA%\pvai with the token and the pairing keys, restore.json,
+  the inbox, the runtime directory). An uninstall removes the programs, the PATH entry and the task.
+
+  The Windows Firewall rules for direct access from other devices need an administrator: the last
+  dialog offers them as an opt-in (`pvai firewall`, which asks through UAC). The app on this machine
+  reaches the daemon over 127.0.0.1 and needs none.
+
+  Unsigned for now: SmartScreen warns on download. Signing, when it comes, is Artifact Signing from
+  the release workflow, through OIDC federation and without a stored secret; the owner decides.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <!--
+    The UpgradeCode names the product across every version: MajorUpgrade finds an installed pvai by
+    it. It must NEVER change; a new one makes the next MSI install beside the old one.
+  -->
+  <Package
+    Name="pvai"
+    Manufacturer="Phisys Ltd."
+    Version="$(var.Version)"
+    UpgradeCode="5B0C3E52-7A1F-4C1B-9D6E-2F8A4E7C1D39"
+    Scope="perUser"
+    Language="1033"
+    Compressed="yes">
+    <SummaryInformation Description="pvai: Claude Code and Codex sessions reachable by voice" Manufacturer="Phisys Ltd." />
+
+    <!--
+      A newer version replaces an older one inside this installation's transaction; a failed upgrade
+      restores the old one. A rebuild of the installed version replaces it too.
+    -->
+    <MajorUpgrade
+      Schedule="afterInstallInitialize"
+      AllowSameVersionUpgrades="yes"
+      DowngradeErrorMessage="A newer version of pvai is already installed. Uninstall it first to install this older version." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <!--
+      Every `pvai run` session holds pvai.exe open. Restart Manager would offer to close them or to
+      restart Windows; instead the programs are renamed before the files are copied (pvai-msi.ps1).
+    -->
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+
+    <!--
+      The actions around the files, by packaging/windows/pvai-msi.ps1, carried as one powershell
+      -EncodedCommand per mode (PvaiBeforeCommand, PvaiUninstallCommand, PvaiRollbackCommand: the
+      fragment scripts/windows-msi.sh generates), run hidden by WixQuietExec as the installing user.
+      None of them can fail the installation.
+
+        PvaiBefore         install, upgrade, repair, and the removal of an old version within an
+                           upgrade; immediate, before InstallValidate: stops the daemon (waits up
+                           to 60 s for queued prompts, then forces) and renames pvai.exe and
+                           pvaiw.exe aside, so the running sessions keep theirs and no removal
+                           meets a file in use (which Windows would delete at the next restart,
+                           new file and all).
+        PvaiUninstall      plain uninstall, in its place: removes the logon task first, then the same.
+        PvaiRollback       a failed installation puts the renamed programs back.
+        PvaiInstallService after the installation: `pvai install-service` (task and daemon).
+
+      Immediate actions before InstallValidate run before Windows Installer checks for files in use
+      and before the script is written. NOT UPGRADINGPRODUCTCODE: the removal of an old version
+      within an upgrade leaves the task alone.
+    -->
+    <PropertyRef Id="PvaiBeforeCommand" />
+    <SetProperty Action="SetPvaiBeforeCmdLine" Id="WixQuietExecCmdLine" Sequence="execute" Before="PvaiBefore"
+      Condition="NOT (REMOVE~=&quot;ALL&quot;) OR UPGRADINGPRODUCTCODE"
+      Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand [PvaiBeforeCommand]" />
+    <SetProperty Action="SetPvaiUninstallCmdLine" Id="WixQuietExecCmdLine" Sequence="execute" Before="PvaiUninstall"
+      Condition="REMOVE~=&quot;ALL&quot;"
+      Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand [PvaiUninstallCommand]" />
+    <SetProperty Id="PvaiRollback" Sequence="execute" Before="PvaiRollback"
+      Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand [PvaiRollbackCommand]" />
+    <SetProperty Action="SetPvaiInstallServiceCmdLine" Id="WixQuietExecCmdLine" Sequence="execute" Before="PvaiInstallService"
+      Condition="NOT (REMOVE~=&quot;ALL&quot;)"
+      Value="&quot;[PvaiDir]pvai.exe&quot; install-service" />
+
+    <CustomAction Id="PvaiBefore" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec" Execute="immediate" Return="ignore" />
+    <CustomAction Id="PvaiUninstall" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec" Execute="immediate" Return="ignore" />
+    <CustomAction Id="PvaiRollback" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec" Execute="rollback" Impersonate="yes" Return="ignore" HideTarget="yes" />
+    <CustomAction Id="PvaiInstallService" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec" Execute="immediate" Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="PvaiBefore" After="CostFinalize" Condition="NOT (REMOVE~=&quot;ALL&quot;) OR UPGRADINGPRODUCTCODE" />
+      <Custom Action="PvaiUninstall" After="PvaiBefore" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="PvaiRollback" After="RemoveExistingProducts" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
+      <Custom Action="PvaiInstallService" After="InstallFinalize" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
+    </InstallExecuteSequence>
+
+    <!--
+      The last dialog's opt-in, unchecked: the firewall rules for direct access from other devices
+      (`pvai firewall`, through pvaiw.exe so no console window opens; Windows asks for consent).
+      Started without waiting, so the installer closes while UAC asks.
+    -->
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT"
+      Value="Allow direct access from other devices in the private network (Windows Firewall, asks for admin)" />
+    <CustomAction Id="PvaiFirewall" FileRef="PvaiwExe" ExeCommand="firewall" Execute="immediate" Impersonate="yes" Return="asyncNoWait" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+    <ui:WixUI Id="WixUI_Minimal" />
+    <UI>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="PvaiFirewall"
+        Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+    </UI>
+
+    <!-- Programs and Features. -->
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Phisys-Ltd/pvai" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/Phisys-Ltd/pvai/issues" />
+
+    <!-- PvaiDir is private (lower case): the place is fixed, the actions and the task rely on it. -->
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsDir" Name="Programs">
+        <Directory Id="PvaiDir" Name="pvai" />
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="pvai">
+      <ComponentRef Id="Programs" />
+      <ComponentRef Id="UserPath" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <!--
+      Per user, a file cannot be a component's key path (ICE38): a value under HKCU is, and the
+      folders are removed on uninstall when they are empty (ICE64).
+    -->
+    <Component Id="Programs" Directory="PvaiDir" Guid="7E3A2C18-5D4B-4F6A-8B1E-9C0D2A3F4E51">
+      <RegistryValue Root="HKCU" Key="Software\Phisys\pvai" Name="InstallDir" Type="string" Value="[PvaiDir]" KeyPath="yes" />
+      <File Id="PvaiExe" Source="$(var.BinDir)\pvai.exe" />
+      <File Id="PvaiwExe" Source="$(var.BinDir)\pvaiw.exe" />
+      <File Id="License" Source="$(var.BinDir)\LICENSE.txt" />
+      <RemoveFolder Id="RemovePvaiDir" Directory="PvaiDir" On="uninstall" />
+      <RemoveFolder Id="RemoveProgramsDir" Directory="ProgramsDir" On="uninstall" />
+    </Component>
+
+    <!-- The install directory on the user's PATH; removed again on uninstall. -->
+    <Component Id="UserPath" Directory="PvaiDir" Guid="2C9F6B3A-8E1D-4A7C-B5F0-3D6E9A1C7B24">
+      <RegistryValue Root="HKCU" Key="Software\Phisys\pvai" Name="Path" Type="integer" Value="1" KeyPath="yes" />
+      <Environment Id="PATH" Name="PATH" Value="[PvaiDir]" Action="set" Part="last" System="no" Permanent="no" />
+    </Component>
+  </Fragment>
+</Wix>

@@ -83,6 +83,57 @@ users run `pvai install-service` themselves; see "Set up per user". Build it wit
 `scripts/macos-pkg.sh --source . --out dist` (or `--tag vX.Y.Z`; `--help`
 lists the signing options).
 
+### Windows installer (MSI)
+
+`pvai-X.Y.Z-x64.msi` from [Releases](https://github.com/Phisys-Ltd/pvai/releases)
+(Windows 10 1809 or newer, x64), with `pvai-X.Y.Z-x64.msi.sha256` beside it.
+It installs per user, without admin rights: `pvai.exe` and `pvaiw.exe` (the
+same program without a console window, for the logon task; both linked
+statically, no DLLs) go to `%LOCALAPPDATA%\Programs\pvai`, which is put on
+your PATH (a new terminal sees it). After the files it runs `pvai
+install-service`: the logon task "pvai" starts the daemon now and at every
+login. Check it in a new terminal:
+
+```
+pvai --version
+pvai token
+```
+
+The last page of the installer offers **Allow direct access from other
+devices in the private network (Windows Firewall, asks for admin)**,
+unchecked. It is only needed for direct access from other machines and
+phones (see "Connect the app"); the PhiVoice AI app on the same PC reaches
+the daemon over 127.0.0.1 and needs no rule. The same later, from any
+terminal (Windows asks for an administrator's consent):
+
+```
+pvai firewall            # rules for pvai.exe and pvaiw.exe: TCP, and UDP 5353 for mDNS; private networks only
+pvai firewall --remove   # takes them away again
+```
+
+Silent install, for scripts: `msiexec /i pvai-X.Y.Z-x64.msi /qn` (no
+firewall rules then; run `pvai firewall` yourself).
+
+An upgrade stops the daemon (it waits up to a minute while prompts are
+queued, then stops it anyway) and starts the new one through the task.
+Running `pvai run` sessions go on: the installer renames their `pvai.exe`
+aside (`pvai.exe.msi-….old`, deleted by the next install once nothing runs
+it) instead of closing them or asking for a restart; they report to the new
+daemon and use the new program from their next start.
+
+The MSI is not signed yet, so SmartScreen warns on download ("Windows
+protected your PC": More info, Run anyway). Signing, when it comes, will be
+Artifact Signing from the release workflow through OIDC federation, with no
+key or password stored as a GitHub secret.
+
+winget (`winget install Phisys.pvai`) is planned: the manifest points at the
+same MSI on the release.
+
+Build it with `scripts/windows-msi.sh --source . --out dist` in an MSYS2
+UCRT64 shell (`--test` also runs the tests; `--help` lists what it needs).
+`.github/workflows/windows-package.yml` builds it on every tag, installs,
+upgrades and uninstalls it on a fresh runner and adds it to the release.
+
 ### Static Linux binary (planned)
 
 For distributions without a package: one self-contained `pvai` (musl,
@@ -412,6 +463,8 @@ Only a running daemon listens. After a reboot it starts with the first
 
 - Debian: `sudo apt update && sudo apt upgrade`.
 - Homebrew: `brew upgrade pvai`.
+- Windows: install the new MSI over the old one; it restarts the daemon
+  itself (see "Windows installer").
 - Static binary: unpack the new tarball and install it over the old one.
 - From source: `git pull`, build and install as above.
 
@@ -446,6 +499,11 @@ Then the program:
   `/etc/apt/sources.list.d/phisys.list` and
   `/etc/apt/keyrings/phisys-archive-keyring.gpg`.
 - Homebrew: `brew uninstall pvai`.
+- Windows: Settings → Apps → Installed apps → pvai → Uninstall (or
+  `msiexec /x pvai-X.Y.Z-x64.msi`). It removes the programs, the PATH entry
+  and the logon task, never `%APPDATA%\pvai` (token, TLS key, paired
+  devices); delete that folder yourself to remove those. With firewall
+  rules: `pvai firewall --remove` first.
 - From source: `sudo rm /usr/local/bin/pvai`.
 
 ## Troubleshooting

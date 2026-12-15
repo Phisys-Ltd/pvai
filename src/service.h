@@ -5,6 +5,7 @@
 
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace pvai {
 
@@ -39,5 +40,18 @@ void refreshServiceBinary();
 // daemon on purpose clears it. No-ops elsewhere.
 void setDaemonStopped(bool stopped);
 bool daemonStoppedOnPurpose();
+
+// pvai firewall [--remove]: inbound Windows Firewall rules for pvai.exe and
+// pvaiw.exe in `dir`, private networks only. Each program gets one rule for
+// TCP (direct access, port 7471 by default) and one for UDP 5353 (mDNS, so
+// devices find the host); an existing rule of the same name is deleted
+// first, so running it again changes nothing. With remove only the deletes.
+// Pure: the netsh argument lists, in order.
+std::vector<std::vector<std::string>> windowsFirewallCommands(const std::string &dir, bool remove);
+// Runs those commands for the directory of this program. Needs an elevated
+// process on Windows: when it is not, it starts itself again elevated (UAC)
+// with `elevated` set and waits for it. Elsewhere it says it is Windows only
+// and returns 2.
+int runFirewall(bool remove, bool elevated);
 
 } // namespace pvai

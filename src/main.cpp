@@ -69,8 +69,11 @@ const char *kUsage =
     "       pvai install-hooks                         add the hooks and the status line to ~/.claude/settings.json\n"
     "                                                  (pvai run does that itself when they are missing)\n"
     "       pvai uninstall-hooks                       remove them again (a chained status line comes back)\n"
-    "       pvai install-service                       run the daemon as a systemd user service / macOS LaunchAgent, also after a reboot\n"
+    "       pvai install-service                       run the daemon as a systemd user service / macOS LaunchAgent /\n"
+    "                                                  Windows logon task, also after a reboot\n"
     "       pvai uninstall-service                     remove that service again (the running daemon stays)\n"
+    "       pvai firewall [--remove]                   Windows: let other devices in the private network reach pvai\n"
+    "                                                  (firewall rules for pvai.exe and pvaiw.exe; asks for admin)\n"
     "       pvai token                                 print the token the app needs (and start the daemon)\n"
     "       pvai endpoint                              JSON: token, app socket and port apps reach this daemon on\n"
     "       pvai start [--name LABEL] [DIR] [-- ARGS...] start Claude Code without a terminal\n"
@@ -1802,6 +1805,22 @@ int main(int argc, char **argv)
             return installService();
         if (verb == "uninstall-service" && args.size() == 1)
             return uninstallService();
+        if (verb == "firewall") {
+            bool remove = false, elevated = false, bad = false;
+            for (std::size_t i = 1; i < args.size(); ++i) {
+                if (args[i] == "--remove")
+                    remove = true;
+                else if (args[i] == "--elevated")
+                    elevated = true;
+                else
+                    bad = true;
+            }
+            if (bad) {
+                std::fputs("usage: pvai firewall [--remove]\n", stderr);
+                return 2;
+            }
+            return runFirewall(remove, elevated);
+        }
         if (verb == "token") {
             std::printf("%s\n", token().c_str());
             std::fflush(stdout);

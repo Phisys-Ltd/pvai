@@ -75,6 +75,16 @@ if(WIN32)
     target_sources(pvai_core PRIVATE src/procctl_win.cpp)
 endif()
 
+# Windows packages (scripts/windows-msi.sh): every program linked statically,
+# the GCC runtime and winpthread included, so pvai.exe and pvaiw.exe need no
+# DLL beside them. OpenSSL then comes as static libraries too
+# (OPENSSL_USE_STATIC_LIBS), which want crypt32 for the Windows certificate store.
+option(PVAI_STATIC "Windows: link the programs statically (no MinGW DLLs)" OFF)
+if(WIN32 AND PVAI_STATIC)
+    add_link_options(-static)
+    target_link_libraries(pvai_core PUBLIC crypt32)
+endif()
+
 add_executable(pvai src/main.cpp)
 target_include_directories(pvai PRIVATE third_party/qrcodegen)
 target_compile_options(pvai PRIVATE -Wall -Wextra)

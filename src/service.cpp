@@ -4,6 +4,9 @@
 #include "common.h"
 
 #include "sys.h"
+#ifdef _WIN32
+#include <shellapi.h>
+#endif
 
 #include <cerrno>
 #include <cstdio>
@@ -645,6 +648,117 @@ bool startServiceDaemon()
     if (!haveSystemd() || ::access(unitPath().c_str(), F_OK) != 0)
         return false;
     return runQuiet({"systemctl", "--user", "start", kUnit}, true, 5000) == 0;
+}
+
+std::vector<std::vector<std::string>> windowsFirewallCommands(const std::string &dir, bool remove)
+{
+    std::string base = dir;
+    for (char &c : base)
+        if (c == '/')
+            c = '\\';
+    if (!base.empty() && base.back() != '\\')
+        base += '\\';
+    std::vector<std::vector<std::string>> commands;
+    for (const char *program : {"pvai.exe", "pvaiw.exe"}) {
+        const std::string tcp = std::string("name=pvai (") + program + ")";
+        const std::string udp = std::string("name=pvai mDNS (") + program + ")";
+        commands.push_back({"netsh", "advfirewall", "firewall", "delete", "rule", tcp});
+        commands.push_back({"netsh", "advfirewall", "firewall", "delete", "rule", udp});
+        if (remove)
+            continue;
+        const std::string path = "program=" + base + program;
+        commands.push_back({"netsh", "advfirewall", "firewall", "add", "rule", tcp, "dir=in", "action=allow", path,
+                            "protocol=TCP", "profile=private", "enable=yes"});
+        commands.push_back({"netsh", "advfirewall", "firewall", "add", "rule", udp, "dir=in", "action=allow", path,
+                            "protocol=UDP", "localport=5353", "profile=private", "enable=yes"});
+    }
+    return commands;
+}
+
+#ifdef _WIN32
+namespace {
+
+bool processElevated()
+{
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        return false;
+    TOKEN_ELEVATION elevation{};
+    DWORD size = 0;
+    const bool ok = GetTokenInformation(token, TokenElevation, &elevation, sizeof elevation, &size);
+    CloseHandle(token);
+    return ok && elevation.TokenIsElevated;
+}
+
+// This program again, elevated through UAC, without a window; its exit
+// status, or -1 when it did not start (UAC declined: ERROR_CANCELLED).
+int runElevated(const std::wstring &parameters)
+{
+    const std::wstring exe = sys::widen(selfExe());
+    SHELLEXECUTEINFOW info{};
+    info.cbSize = sizeof info;
+    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+    info.lpVerb = L"runas";
+    info.lpFile = exe.c_str();
+    info.lpParameters = parameters.c_str();
+    info.nShow = SW_HIDE;
+    if (!ShellExecuteExW(&info) || !info.hProcess)
+        return -1;
+    WaitForSingleObject(info.hProcess, INFINITE);
+    DWORD status = 1;
+    GetExitCodeProcess(info.hProcess, &status);
+    CloseHandle(info.hProcess);
+    return static_cast<int>(status);
+}
+
+} // namespace
+#endif
+
+int runFirewall(bool remove, bool elevated)
+{
+#ifdef _WIN32
+    const std::string exe = selfExe();
+    const auto slash = exe.find_last_of("/\\");
+    const std::string dir = slash == std::string::npos ? "." : exe.substr(0, slash);
+    if (!processElevated()) {
+        if (elevated) {
+            std::fputs("pvai firewall: still not elevated after UAC\n", stderr);
+            return 1;
+        }
+        std::puts("pvai firewall: Windows asks for an administrator's consent (UAC)");
+        std::fflush(stdout);
+        const int status = runElevated(remove ? L"firewall --remove --elevated" : L"firewall --elevated");
+        if (status < 0) {
+            std::fprintf(stderr, "pvai firewall: not elevated (%s); nothing changed\n", sys::lastError().c_str());
+            return 1;
+        }
+        if (status != 0) {
+            std::fputs("pvai firewall: netsh failed in the elevated run\n", stderr);
+            return status;
+        }
+    } else {
+        for (const auto &command : windowsFirewallCommands(dir, remove)) {
+            // A delete of a rule that is not there fails; only the adds count.
+            const int status = runQuiet(command, true, 30000);
+            if (command[3] == "add" && status != 0) {
+                std::fprintf(stderr, "pvai firewall: netsh failed: %s\n", command[5].c_str());
+                return 1;
+            }
+        }
+    }
+    if (remove)
+        std::puts("removed the Windows Firewall rules for pvai.exe and pvaiw.exe");
+    else
+        std::printf("Windows Firewall: pvai.exe and pvaiw.exe in %s accept connections on private networks\n"
+                    "(TCP, and UDP 5353 for mDNS); pvai firewall --remove takes the rules away\n",
+                    dir.c_str());
+    return 0;
+#else
+    (void)remove;
+    (void)elevated;
+    std::fputs("pvai firewall: Windows only (see docs/INSTALL.md for ufw, firewalld and macOS)\n", stderr);
+    return 2;
+#endif
 }
 
 } // namespace pvai

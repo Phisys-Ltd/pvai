@@ -85,9 +85,13 @@ So the loops keep their shape and Linux/macOS keep their code paths.
    - fork(): `race()` in common_test runs threads;
    - a command line holds 32767 characters: the too-long proposal goes on
      stdin.
-8. Later: Codex, Kimi, setup/installer (PowerShell), MSVC build, packaging.
+8. Packaging: a per-user MSI (WiX v5, `packaging/windows/`), built by
+   `scripts/windows-msi.sh` with everything linked statically (no DLLs),
+   and `.github/workflows/windows-package.yml`; `pvai firewall` for the
+   inbound rules. See docs/INSTALL.md, "Windows installer". Still later:
+   winget manifest, signing, MSVC build.
 
-## Snapshot install (until there is an installer)
+## Snapshot install (by hand; the MSI does this now)
 
 ```
 cmake -S . -B build-win-release -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -98,7 +102,10 @@ Copy `pvai.exe`, `pvaiw.exe` and the DLLs they need from
 `C:\msys64\ucrt64\bin` (libssl-4-x64, libcrypto-4-x64, libstdc++-6,
 libgcc_s_seh-1, libwinpthread-1) to `%LOCALAPPDATA%\Programs\pvai`, then
 `pvai install-service`. Windows Firewall needs an inbound rule per program
-(pvai.exe and pvaiw.exe) for direct access; private networks only.
+(pvai.exe and pvaiw.exe) for direct access; private networks only:
+`pvai firewall` adds them (it asks for an administrator through UAC). The MSI
+installs into the same folder and takes over such an install (the DLLs it
+leaves there are no longer used).
 
 ## Autostart (phase 6)
 

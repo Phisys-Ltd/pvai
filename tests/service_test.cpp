@@ -40,5 +40,24 @@ int main()
     check(has("<Interval>PT1M</Interval>") && has("<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>")
               && has("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>") && has("<RunLevel>LeastPrivilege</RunLevel>"),
           "task: every minute while none runs, no time limit, not elevated");
+
+    // windowsFirewallCommands(): `pvai firewall`, for one program directory.
+    const auto add = windowsFirewallCommands("C:/Users/A B/AppData/Local/Programs/pvai", false);
+    check(add.size() == 8, "firewall: delete then add, TCP and mDNS, for both programs");
+    check(add[0] == std::vector<std::string>{"netsh", "advfirewall", "firewall", "delete", "rule", "name=pvai (pvai.exe)"},
+          "firewall: an old rule of the same name goes first");
+    check(add[2] == std::vector<std::string>{"netsh", "advfirewall", "firewall", "add", "rule", "name=pvai (pvai.exe)", "dir=in",
+                                             "action=allow", "program=C:\\Users\\A B\\AppData\\Local\\Programs\\pvai\\pvai.exe",
+                                             "protocol=TCP", "profile=private", "enable=yes"},
+          "firewall: TCP for pvai.exe, private networks only, backslashed path");
+    check(add[3][5] == "name=pvai mDNS (pvai.exe)" && add[3][9] == "protocol=UDP" && add[3][10] == "localport=5353"
+              && add[3][11] == "profile=private",
+          "firewall: UDP 5353 for mDNS, private only");
+    check(add[6][5] == "name=pvai (pvaiw.exe)" && add[6][8].size() > 9 && add[6][8].substr(add[6][8].size() - 9) == "pvaiw.exe",
+          "firewall: the same for pvaiw.exe");
+    const auto removeOnly = windowsFirewallCommands("C:\\pvai\\", true);
+    check(removeOnly.size() == 4, "firewall --remove: only the deletes");
+    for (const auto &command : removeOnly)
+        check(command[3] == "delete", "firewall --remove: nothing added");
     return finish();
 }
