@@ -174,7 +174,54 @@ jobs:
           if ($LASTEXITCODE) { throw 'no task "pvai" after the upgrade' }
           pvai endpoint
           if ($LASTEXITCODE) { throw 'the daemon does not answer after the upgrade' }
+          # The daemon runs the new program from the install directory, never a renamed *.old one.
+          # The logon task checks every minute (PT1M), so it may take that long to come back.
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\pvai'
+          $wanted = @((Join-Path $dir 'pvai.exe'), (Join-Path $dir 'pvaiw.exe'))
+          $deadline = (Get-Date).AddSeconds(90)
+          do {
+            $daemons = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'pvai%'" |
+              Where-Object { $_.CommandLine -match '\sdaemon(\s|$)' })
+            $fromOld = @($daemons | Where-Object { $_.ExecutablePath -like '*.old' })
+            $good = @($daemons | Where-Object { $wanted -contains $_.ExecutablePath })
+            if ($good -and -not $fromOld) { break }
+            Start-Sleep -Seconds 3
+          } while ((Get-Date) -lt $deadline)
+          $daemons | Format-Table ProcessId, ExecutablePath, CommandLine -AutoSize
+          foreach ($p in $good) { (Get-Process -Id $p.ProcessId).Path }
+          if ($fromOld) { throw 'a daemon runs from a renamed *.old program' }
+          if (-not $good) { throw "no daemon from $dir within 90 s" }
           Stop-Process -Id $session.Id -Force -ErrorAction SilentlyContinue
+
+      - name: Firewall rules
+        run: |
+          $env:Path = "$([Environment]::GetEnvironmentVariable('Path', 'User'));$([Environment]::GetEnvironmentVariable('Path', 'Machine'))"
+          # The runner is elevated: pvai firewall then runs netsh itself. Anything else would take the
+          # UAC path, which no one answers here, so it stops first.
+          $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+          if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'the runner is not elevated' }
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\pvai'
+          $rules = @{
+            'pvai (pvai.exe)' = 'pvai.exe'; 'pvai mDNS (pvai.exe)' = 'pvai.exe'
+            'pvai (pvaiw.exe)' = 'pvaiw.exe'; 'pvai mDNS (pvaiw.exe)' = 'pvaiw.exe'
+          }
+          pvai firewall
+          if ($LASTEXITCODE) { throw "pvai firewall exited with $LASTEXITCODE" }
+          foreach ($name in $rules.Keys) {
+            $out = netsh advfirewall firewall show rule "name=$name" verbose
+            if ($LASTEXITCODE) { throw "no rule $name" }
+            $out
+            $program = Join-Path $dir $rules[$name]
+            if (-not ($out | Where-Object { $_ -match '^Program:\s+(.+)$' -and $Matches[1].Trim() -eq $program })) { throw "rule $name is not for $program" }
+            if (-not ($out | Where-Object { $_ -match '^Profiles:\s+Private\s*$' })) { throw "rule $name is not for private networks only" }
+          }
+          pvai firewall --remove
+          if ($LASTEXITCODE) { throw "pvai firewall --remove exited with $LASTEXITCODE" }
+          foreach ($name in $rules.Keys) {
+            netsh advfirewall firewall show rule "name=$name" | Out-Null
+            if (-not $LASTEXITCODE) { throw "rule $name is still there" }
+          }
+          'firewall rules added, checked and removed'
 
       - name: Uninstall
         run: |

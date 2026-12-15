@@ -8,8 +8,9 @@
 #              moves the running programs aside (below)
 #   uninstall  plain uninstall, before InstallValidate: the same, after it removed the
 #              logon task (pvai uninstall-service)
-#   rollback   a failed installation: puts the programs that were moved aside back
-#              where they are missing
+#   rollback   a failed installation: where pvai.exe or pvaiw.exe is missing (the
+#              copy back failed, or the rollback removed it), puts the newest
+#              renamed one back
 #
 # The daemon: `pvai daemon stop` refuses while prompts wait in a queue. It is asked
 # again every 5 s for 60 s, then stopped with --force, which drops them. No daemon
@@ -19,9 +20,13 @@
 # running across an upgrade. Windows cannot replace or delete a running program, but
 # it can rename it, so pvai.exe and pvaiw.exe become pvai.exe.msi-<ticks>.old before
 # the installer copies the new ones. The running sessions keep their old program
-# until they are restarted. Such files from an earlier run are deleted first, where
-# nothing runs them any more; the ones still running stay until the next time.
-# Other *.old files (an earlier manual install's backups) are left alone.
+# until they are restarted. Each renamed program is then copied back under its own
+# name: that copy runs nothing, so the installer replaces or removes it like any
+# file, and an installation that ends before its transaction (InstallValidate, too
+# little disk space, the user cancels) still leaves a working pvai and logon task.
+# Such files from an earlier run are deleted first, where nothing runs them any
+# more; the ones still running stay until the next time. Other *.old files (an
+# earlier manual install's backups) are left alone.
 #
 # User state (%APPDATA%\pvai: token, pairing keys, restore.json; the inbox) is never
 # touched here.
@@ -56,8 +61,11 @@ function Move-PvaiPrograms {
     foreach ($name in $programs) {
         $path = Join-Path $dir $name
         if (-not (Test-Path -LiteralPath $path)) { continue }
+        $aside = Join-Path $dir "$name.msi-$ticks.old"
         try { Rename-Item -LiteralPath $path -NewName "$name.msi-$ticks.old" -ErrorAction Stop; "moved $name aside" }
-        catch { "could not move $name aside: $($_.Exception.Message)" }
+        catch { "could not move $name aside: $($_.Exception.Message)"; continue }
+        try { Copy-Item -LiteralPath $aside -Destination $path -ErrorAction Stop; "copied $name back" }
+        catch { "could not copy $name back: $($_.Exception.Message)" }
     }
 }
 

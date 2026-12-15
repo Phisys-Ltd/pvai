@@ -62,9 +62,11 @@
                            to 60 s for queued prompts, then forces) and renames pvai.exe and
                            pvaiw.exe aside, so the running sessions keep theirs and no removal
                            meets a file in use (which Windows would delete at the next restart,
-                           new file and all).
+                           new file and all); then copies each back under its own name, so an
+                           installation that ends before its transaction leaves pvai working.
         PvaiUninstall      plain uninstall, in its place: removes the logon task first, then the same.
-        PvaiRollback       a failed installation puts the renamed programs back.
+        PvaiRollback       a failed installation puts a renamed program back where one is missing
+                           (PvaiBefore copies each back after the rename, so normally none is).
         PvaiInstallService after the installation: `pvai install-service` (task and daemon).
 
       Immediate actions before InstallValidate run before Windows Installer checks for files in use
