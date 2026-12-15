@@ -52,6 +52,14 @@
     <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
 
     <!--
+      The programs carry no version resource, and Windows Installer keeps an unversioned file whose
+      modification time is later than its creation time as user data ("unversioned but modified").
+      That is every pvai.exe the 'before' action copied back, and every hand-installed one, so the
+      default mode (omus) would leave the old programs in place. 'a' replaces all files every time.
+    -->
+    <Property Id="REINSTALLMODE" Value="amus" />
+
+    <!--
       The actions around the files, by packaging/windows/pvai-msi.ps1, carried as one powershell
       -EncodedCommand per mode (PvaiBeforeCommand, PvaiUninstallCommand, PvaiRollbackCommand: the
       fragment scripts/windows-msi.sh generates), run hidden by WixQuietExec as the installing user.

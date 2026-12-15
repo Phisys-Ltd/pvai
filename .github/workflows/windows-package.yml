@@ -133,6 +133,17 @@ jobs:
             }
           }
           '@
+          # A hand-installed pvai is already there, as on machines that had it before the MSI: other
+          # programs under the same names, written after they were created. Windows Installer keeps
+          # such files unless REINSTALLMODE has 'a'; the version check in the next step sees which won.
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\pvai'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          foreach ($name in 'pvai.exe', 'pvaiw.exe') {
+            $path = Join-Path $dir $name
+            Copy-Item "$env:SystemRoot\System32\whoami.exe" $path
+            (Get-Item $path).CreationTime = (Get-Date).AddDays(-30)
+            (Get-Item $path).LastWriteTime = (Get-Date).AddDays(-1)
+          }
           $msi = (Resolve-Path "msi\pvai-$env:VERSION-x64.msi").Path
           $hash = (Get-FileHash $msi -Algorithm SHA256).Hash.ToLower()
           $want = (Get-Content "$msi.sha256").Split(' ')[0]
