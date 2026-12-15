@@ -126,7 +126,7 @@ bool isMachinePrompt(const std::string &text)
         "local-command-stderr", "command-name", "command-message", "command-args", "bash-input",
         "bash-stdout", "bash-stderr", "artifact-content-authored-by-others", "user-prompt-submit-hook",
     };
-    if (isAgentMessage(text))
+    if (isAgentMessage(text) || text.rfind("[pvai] ", 0) == 0)
         return true;
     if (text.empty() || text[0] != '<')
         return false;

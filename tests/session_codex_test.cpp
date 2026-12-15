@@ -359,12 +359,119 @@ int main(int argc, char **argv)
     };
     fresh = waitSession(a, "t-new", [&](const json &s) { return agents(s).size() == 1; });
     check(!fresh.empty() && agents(fresh)[0] == json({{"id", "t-kid"}, {"type", "explorer"}, {"description", "Look around the repo"},
-                                                       {"name", "Hume"}, {"background", true}, {"startedAt", 1793000000}}),
+                                                       {"name", "Hume"}, {"background", true}, {"startedAt", 1793000000}, {"state", "running"}}),
           "an active subagent thread is listed under its parent: " + fresh.dump());
     check(waitSession(a, "t-kid", [](const json &) { return true; }, 500).empty(), "and is no session of its own");
     codex.kidActive = false;
     codex.send({{"method", "thread/status/changed"}, {"params", {{"threadId", "t-kid"}, {"status", {{"type", "idle"}}}}}});
-    check(!waitSession(a, "t-new", [&](const json &s) { return agents(s) == json::array(); }).empty(), "an idle one drops out");
+    check(!waitSession(a, "t-new", [&](const json &s) { return agents(s).size() == 1 && agents(s)[0].value("state", "") == "finished"; }).empty(),
+          "an idle one stays listed as finished");
+
+    // Subagent results while the parent is idle: pvai starts one turn for them ("[pvai] ..." input, origin pvai).
+    // The rule (CodexSession::childDone): finished while a turn runs = consumed, nothing starts; finished while idle
+    // = one turn for all finished children; the continuation's own end starts nothing.
+    auto pvaiStarts = [&]() {
+        std::set<std::string> texts;
+        codex.received([&](const json &m) {
+            if (m.value("method", "") == "turn/start" && m.value("params", json()).value("threadId", "") == "t-new") {
+                const json input = m["params"].value("input", json::array());
+                if (input.is_array() && !input.empty() && input[0].value("text", "").rfind("[pvai] ", 0) == 0)
+                    texts.insert(input[0].value("text", ""));
+            }
+            return false;
+        }, 60);
+        return texts;
+    };
+    auto kidStart = [&](const std::string &id, const std::string &name) {
+        json kid = codex.kid();
+        kid["id"] = id;
+        kid["agentNickname"] = name;
+        kid["status"] = {{"type", "active"}};
+        codex.send({{"method", "thread/started"}, {"params", {{"thread", kid}}}});
+    };
+    auto kidIdle = [&](const std::string &id) {
+        codex.send({{"method", "thread/status/changed"}, {"params", {{"threadId", id}, {"status", {{"type", "idle"}}}}}});
+    };
+    auto runTurn = [&](const std::string &turn, const std::string &userText) {
+        codex.send({{"method", "turn/started"}, {"params", {{"threadId", "t-new"}, {"turn", {{"id", turn}}}}}});
+        if (!userText.empty())
+            codex.send({{"method", "item/completed"}, {"params", {{"threadId", "t-new"}, {"item", {{"type", "userMessage"}, {"id", turn + "m"},
+                         {"content", json::array({{{"type", "text"}, {"text", userText}}})}}}}}});
+    };
+    auto endTurn = [&](const std::string &turn) {
+        codex.send({{"method", "turn/completed"}, {"params", {{"threadId", "t-new"}, {"turn", {{"id", turn}, {"status", "completed"}}}}}});
+    };
+    {
+        // The first finish (t-kid, Hume) already started one turn.
+        std::set<std::string> seen;
+        for (int i = 0; i < 40 && seen.empty(); ++i)
+            seen = pvaiStarts();
+        check(seen == std::set<std::string>{"[pvai] Subagent Hume finished. Its result is in your context; continue with it."},
+              "a child finished while the parent is idle: exactly one continuation turn/start");
+        runTurn("c1", "[pvai] Subagent Hume finished. Its result is in your context; continue with it.");
+        json hist;
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        a.drain();
+        a.send({{"type", "subscribe"}, {"session", "t-new"}});
+        hist = a.next("history");
+        bool origin = false;
+        for (const auto &e : hist.value("entries", json::array()))
+            if (e.value("kind", "") == "prompt" && e.value("text", "").rfind("[pvai] ", 0) == 0 && e.value("from", "") == "pvai")
+                origin = true;
+        check(origin, "the continuation's prompt entry carries from: pvai: " + hist.dump());
+        endTurn("c1");
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        check(pvaiStarts() == seen, "the continuation's own end starts no further turn");
+
+        // A child that finishes while a turn of the parent runs is consumed by it: nothing starts later.
+        kidStart("t-k2", "Ada");
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        runTurn("o1", "owner prompt");
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        kidIdle("t-k2");
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        endTurn("o1");
+        std::this_thread::sleep_for(std::chrono::milliseconds(600));
+        check(pvaiStarts() == seen, "a child that finished during a running turn is consumed by it: no extra turn");
+
+        // Two children finish while the parent is idle but shows an async question (no turn may start under an
+        // open dialog): when the owner closes the card, one turn names both.
+        kidStart("t-k4", "Cy");
+        kidStart("t-k5", "Di");
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        codex.send({{"method", "item/completed"},
+                    {"params", {{"threadId", "t-new"}, {"item", {{"type", "agentMessage"}, {"id", "mq"}, {"phase", "final_answer"}, {"delivery", "async"},
+                                {"text", "Which?"}, {"questions", json::array({{{"title", "Which?"}, {"options", json::array({"a", "b"})}}})}}}}}});
+        check(a.next("attention").value("kind", "") == "question", "the async question card is open");
+        kidIdle("t-k4");
+        kidIdle("t-k5");
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        check(pvaiStarts() == seen, "no continuation under an open dialog");
+        a.send({{"type", "answer"}, {"ref", 3900}, {"session", "t-new"}, {"choice", "deny"}});
+        std::set<std::string> after = seen;
+        for (int i = 0; i < 40 && after == seen; ++i)
+            after = pvaiStarts();
+        std::string both;
+        for (const auto &t : after)
+            if (!seen.count(t))
+                both = t;
+        check(after.size() == 2 && both == "[pvai] Subagents Cy, Di finished. Their results are in your context; continue with them.",
+              "two children finished while idle: one turn for both: " + both);
+        runTurn("c2", both);
+        endTurn("c2");
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        check(pvaiStarts().size() == 2, "and the end of that turn starts no third");
+        // Children listed finished leave the list when the parent's next turn ended.
+        json left = "unseen";
+        for (int i = 0; i < 20 && left != json::array(); ++i) {
+            LineClient b;
+            b.send(app());
+            left = agents(sessionIn(b.next("sessions", {}, 1000), "t-new"));
+            if (left != json::array())
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        check(left == json::array(), "finished subagents leave the list after the parent's turn ended: " + left.dump());
+    }
 
     // An approval, answered from the app; then an interrupt.
     codex.send({{"id", 99}, {"method", "item/commandExecution/requestApproval"}, {"params", {{"threadId", "t-new"}, {"command", "ls"}}}});

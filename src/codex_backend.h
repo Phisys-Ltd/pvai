@@ -20,6 +20,9 @@ class CodexBackend;
 // are the levels it has advertised.
 inline json codexEfforts() { return {"minimal", "low", "medium", "high", "xhigh"}; }
 
+// The first words of the input of a continuation turn (see maybeContinue).
+inline constexpr const char *kContinuationPrefix = "[pvai] ";
+
 class CodexSession : public BufferedSession {
 public:
     CodexSession(Host &host, CodexBackend &backend, const json &thread, bool detached);
@@ -50,6 +53,15 @@ public:
     std::string stop() override;
     void interrupt() override;
 
+    // A subagent thread of this thread started working or is done (see
+    // childDone in the .cpp for the rule that turns a finished one into a
+    // turn of this thread). `name` is its nickname, may be empty.
+    void childWorking(const std::string &child, const std::string &name);
+    void childDone(const std::string &child);
+    // Starts the one continuation turn for finished subagents when the thread is idle.
+    void maybeContinue();
+    // The parent's turn ended: finished subagents leave the agent list.
+
     // From the app server.
     void onNotification(const std::string &method, const json &params);
     void onRequest(const json &requestId, const std::string &method, const json &params);
@@ -78,6 +90,16 @@ private:
     void failTurn(const std::string &turn, const std::string &message, bool login);
     // The turn is over for good: nothing runs, the prompt is free again.
     void finishTurn();
+    // Starts the one continuation turn for finished subagents when the thread is idle.
+    void dropFinished();
+
+    // Subagents this thread spawned and has not consumed: id -> nickname, and
+    // whether each is finished (its result waits in the thread's context).
+    struct Child {
+        std::string name;
+        bool finished = false;
+    };
+    std::map<std::string, Child> children_;
 
     CodexBackend &backend_;
     bool detached_;
@@ -149,7 +171,10 @@ public:
     void redeemReset(const std::string &creditId, std::function<void(const std::string &outcome, const std::string &error)> done);
     const std::string &serverVersion() const { return serverVersion_; }
     // The subagent threads of `thread` that are working now, oldest first.
+    // Finished ones stay listed (`state` "finished") until the thread's next turn ends.
     json subagentsOf(const std::string &thread) const;
+    // The thread's turn ended: its finished subagents leave the list.
+    void turnEnded(const std::string &thread);
 
 protected:
     Link &link() override { return link_; }
@@ -197,7 +222,7 @@ private:
     void readLimits(std::function<void()> done = {});
     void setLimits(const json &limits, const json &credits);
     void listThreads(const std::string &cwd, bool archived, std::function<void(json)> done);
-    void noteSubagent(const json &thread);
+    void noteSubagent(const json &thread, bool fresh = false);
     bool subagentEvent(const std::string &method, const json &params);
 
     CodexLink link_;
@@ -217,6 +242,7 @@ private:
         std::string parent;
         json entry;
         bool active = false;
+        bool listed = true; // false once finished and the parent's turn ended
     };
     std::map<std::string, Subagent> subagents_;
     // TUIs started by `pvai codex`, and the threads that are theirs: the one

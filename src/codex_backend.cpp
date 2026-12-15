@@ -282,6 +282,8 @@ void CodexSession::submit(const Prompt &prompt)
     for (const auto &path : prompt.files)
         (isImagePath(path) ? pictures : others).push_back(path);
     const std::string text = (prompt.voice ? kMicMark : "") + withFiles(prompt.text, others);
+    if (prompt.text.rfind(kContinuationPrefix, 0) != 0)
+        dropFinished(); // this turn gets the results
     state_ = "busy";
     turnPending_ = true;
     turnStartAnswered_ = false;
@@ -393,6 +395,84 @@ void CodexSession::finishTurn()
         deliver();
     }
     changed();
+    backend_.turnEnded(id_);
+    maybeContinue();
+}
+
+// Continuation of a thread whose subagents finished while it was idle.
+//
+// Codex puts a finished subagent's result into the parent's context and does
+// not start a turn (trigger_turn=false), so pvai starts one. The rule:
+//  - children_ holds the subagents this thread spawned (seen in
+//    thread/started, or going from idle to working again) that are not
+//    consumed yet.
+//  - A child that finishes (status leaves active, its turn completes, it
+//    closes) while this thread has a turn running, is waiting for an owner
+//    dialog, or has a prompt in flight, is consumed by that turn (Codex
+//    hands the result to the running turn, e.g. one that called wait): it is
+//    just dropped. Nothing is started later for it.
+//  - A child that finishes while the thread is idle is `finished`. At once,
+//    or as soon as the thread is idle with no dialog, no queued prompt and no
+//    draft, all finished children are removed and ONE turn starts with a
+//    fixed "[pvai] ..." input (several children share one turn).
+//  - An owner prompt (any non-continuation turn/start) or any turn/started
+//    clears the finished ones: that turn gets their results.
+//  - A continuation's own end starts nothing: its children are gone from the
+//    set; only children it spawned itself and that finish later count.
+//  - A turn that ends interrupted or failed drops the finished ones.
+//  - A reconnect or restart forgets everything (no triggers invented).
+void CodexSession::dropFinished()
+{
+    for (auto it = children_.begin(); it != children_.end();)
+        it = it->second.finished ? children_.erase(it) : std::next(it);
+}
+
+void CodexSession::childWorking(const std::string &child, const std::string &name)
+{
+    Child &entry = children_[child];
+    entry.finished = false;
+    if (!name.empty())
+        entry.name = name;
+}
+
+void CodexSession::childDone(const std::string &child)
+{
+    const auto it = children_.find(child);
+    if (it == children_.end())
+        return;
+    if (state_ != "idle" || turnPending_ || !turnId_.empty()) {
+        children_.erase(it); // consumed by the turn that runs
+        return;
+    }
+    it->second.finished = true;
+    // The backend calls maybeContinue once per batch of messages, so children
+    // that finish together share one turn.
+}
+
+void CodexSession::maybeContinue()
+{
+    if (ended() || state_ != "idle" || turnPending_ || !turnId_.empty() || !dialog_.empty() || !request_.is_null()
+        || !async_.is_null() || draft_ || held_ || !queue_.empty() || !canSubmit())
+        return;
+    std::string names;
+    int count = 0;
+    for (auto it = children_.begin(); it != children_.end();) {
+        if (!it->second.finished) {
+            ++it;
+            continue;
+        }
+        names += (count++ ? ", " : "") + (it->second.name.empty() ? it->first : it->second.name);
+        it = children_.erase(it);
+    }
+    if (!count)
+        return;
+    Prompt prompt;
+    prompt.agent = true; // not the owner acting
+    prompt.text = std::string(kContinuationPrefix) + (count == 1 ? "Subagent " : "Subagents ") + names
+        + (count == 1 ? " finished. Its result is" : " finished. Their results are") + " in your context; continue with "
+        + (count == 1 ? "it." : "them.");
+    host_.log(id_ + ": subagent(s) finished while idle, starting a turn: " + names);
+    this->prompt(prompt);
 }
 
 std::string CodexSession::answer(const std::string &choice)
@@ -462,6 +542,7 @@ std::string CodexSession::answerAsync(const std::string &choice)
         async_ = nullptr;
         asyncAnswers_.clear();
         changed();
+        maybeContinue();
         return {};
     }
     const json questions = member(async_, "questions");
@@ -730,8 +811,12 @@ std::vector<json> CodexSession::entries(const json &item, long long ms)
             for (const auto &part : item["content"])
                 if (str(part, "type") == "text")
                     text += (text.empty() ? "" : "\n") + str(part, "text");
-        if (!text.empty())
-            emit({{"kind", "prompt"}, {"text", cut(text, kMaxText)}});
+        if (!text.empty()) {
+            json entry = {{"kind", "prompt"}, {"text", cut(text, kMaxText)}};
+            if (text.rfind(kContinuationPrefix, 0) == 0)
+                entry["from"] = "pvai"; // pvai's own continuation turn, not the owner
+            emit(std::move(entry));
+        }
     } else if (type == "agentMessage") {
         if (const std::string text = str(item, "text"); !text.empty())
             emit({{"kind", "text"}, {"text", cut(text, kMaxText)}});
@@ -804,6 +889,7 @@ void CodexSession::onNotification(const std::string &method, const json &params)
             dialogInfo_ = nullptr;
         deliver();
         changed();
+        maybeContinue();
     } else if (method == "model/rerouted") {
         // Codex moved the turn to another model on its own (a limit, a
         // capacity problem): the app hears it.
@@ -815,6 +901,7 @@ void CodexSession::onNotification(const std::string &method, const json &params)
         turnId_ = str(member(params, "turn"), "id");
         turnPending_ = false;
         turnStartAnswered_ = true;
+        dropFinished();
         answer_.clear();
         if (state_ == "idle") {
             state_ = "busy";
@@ -835,6 +922,8 @@ void CodexSession::onNotification(const std::string &method, const json &params)
             return;
         endedTurn_ = done;
         const json error = member(turn, "error");
+        if (str(turn, "status") == "interrupted" || error.is_object() || str(turn, "status") == "failed")
+            dropFinished();
         if (str(turn, "status") == "interrupted") {
             pushEntries({{{"kind", "interrupted"}, {"id", str(turn, "id") + ":interrupted"}, {"time", nowIso()}}});
             turnOver();
@@ -1440,7 +1529,7 @@ void CodexBackend::service()
                     if (member(thread, "parentThreadId").is_null())
                         adopt(str(thread, "id"));
                     else
-                        noteSubagent(thread);
+                        noteSubagent(thread, true);
                 } else if (subagentEvent(method, params)) {
                 } else if (auto *session = sessionAs<CodexSession>(host_, str(params, "threadId"))) {
                     session->onNotification(method, params);
@@ -1454,6 +1543,9 @@ void CodexBackend::service()
     }
     if (!alive || !link_.flush())
         lost();
+    else
+        for (CodexSession *session : sessionsOf<CodexSession>())
+            session->maybeContinue();
 }
 
 // The threads loaded in the app server: those of Codex TUIs and of other
@@ -1504,7 +1596,7 @@ bool activeStatus(const json &holder)
 // A subagent thread (one with parentThreadId): it shows in its parent's
 // `subagents` while it works. Codex's own helpers (review, compact) are
 // subagents too; their kind stands in for a role.
-void CodexBackend::noteSubagent(const json &thread)
+void CodexBackend::noteSubagent(const json &thread, bool fresh)
 {
     const std::string id = str(thread, "id");
     const std::string parent = str(thread, "parentThreadId");
@@ -1526,8 +1618,17 @@ void CodexBackend::noteSubagent(const json &thread)
                     {"startedAt", integer(thread, "createdAt")}},
                    activeStatus(thread)};
     auto known = subagents_.find(id);
-    const bool news = known == subagents_.end() || known->second.active != agent.active || known->second.entry != agent.entry;
+    const bool isNew = known == subagents_.end();
+    const bool wasActive = !isNew && known->second.active;
+    const bool news = isNew || known->second.active != agent.active || known->second.entry != agent.entry;
+    if (!isNew)
+        agent.listed = known->second.listed;
     subagents_[id] = std::move(agent);
+    // Only a child seen being started is waited for: one found by a rescan
+    // (after a restart of the daemon) never makes a turn.
+    if (fresh && (isNew || (agent.active && !wasActive)))
+        if (auto *session = sessionAs<CodexSession>(host_, parent))
+            session->childWorking(id, str(thread, "agentNickname"));
     if (news)
         host_.sessionsChanged();
 }
@@ -1543,11 +1644,24 @@ bool CodexBackend::subagentEvent(const std::string &method, const json &params)
         const bool active = activeStatus(params);
         if (active != it->second.active) {
             it->second.active = active;
+            it->second.listed = true;
             host_.sessionsChanged();
+            if (auto *session = sessionAs<CodexSession>(host_, it->second.parent)) {
+                if (active)
+                    session->childWorking(it->first, str(it->second.entry, "name"));
+                else
+                    session->childDone(it->first);
+            }
         }
+    } else if (method == "turn/completed") {
+        if (auto *session = sessionAs<CodexSession>(host_, it->second.parent))
+            session->childDone(it->first);
     } else if (method == "thread/closed" || method == "thread/archived" || method == "thread/deleted") {
+        const std::string parent = it->second.parent, child = it->first;
         subagents_.erase(it);
         host_.sessionsChanged();
+        if (auto *session = sessionAs<CodexSession>(host_, parent))
+            session->childDone(child);
     }
     return true;
 }
@@ -1556,10 +1670,25 @@ json CodexBackend::subagentsOf(const std::string &thread) const
 {
     json out = json::array();
     for (const auto &[id, agent] : subagents_)
-        if (agent.parent == thread && agent.active)
-            out.push_back(agent.entry);
+        if (agent.parent == thread && (agent.active || agent.listed)) {
+            json entry = agent.entry;
+            entry["state"] = agent.active ? "running" : "finished";
+            out.push_back(std::move(entry));
+        }
     sortByStart(out);
     return out;
+}
+
+void CodexBackend::turnEnded(const std::string &thread)
+{
+    bool changed = false;
+    for (auto &[id, agent] : subagents_)
+        if (agent.parent == thread && !agent.active && agent.listed) {
+            agent.listed = false;
+            changed = true;
+        }
+    if (changed)
+        host_.sessionsChanged();
 }
 
 bool CodexBackend::heldByTui(const std::string &thread) const

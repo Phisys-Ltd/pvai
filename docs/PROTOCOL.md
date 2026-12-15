@@ -783,7 +783,11 @@ daemon knows every live one on its host.
   empty; `description` the start of its first prompt (`preview`), else its
   nickname; `name` its `agentNickname` (Codex only, may be empty);
   `background` always `true` (Codex does not tell); `startedAt` the
-  thread's `createdAt`.
+  thread's `createdAt`. Since next version a Codex entry also has `state`
+  (optional): `running` while the thread is active, `finished` once it is
+  not. A finished one stays in the list until the parent's next turn ends
+  (or the thread closes), so a result does not vanish at once; older
+  daemons list only running ones, a missing `state` means `running`.
 
 ### Claude Code's questions
 
@@ -1182,6 +1186,30 @@ for Claude Code; the differences:
   `login` attention (see "Login problems").
 - `interrupt` interrupts the running turn (an open approval is refused
   first).
+- Subagent results (since next version). Codex puts a finished subagent's
+  result into its parent's context but starts no turn for it, so the
+  daemon does. A subagent counts when its `thread/started` (with
+  `parentThreadId`) arrives while the daemon runs, or when it becomes
+  active again; a thread found by a rescan or after a daemon or app-server
+  restart is never waited for. When such a subagent finishes (its status
+  leaves `active`, its turn completes, or it closes) while the parent has
+  no turn running or starting, the daemon starts ONE turn on the parent
+  with the input `[pvai] Subagent <name> finished. Its result is in your
+  context; continue with it.` (several finished subagents, `Subagents A, B
+  finished. Their results are in your context; continue with them.`; the
+  name is `agentNickname`, else the thread id). It waits while the parent
+  shows a dialog (an approval, a question, an async question card), has a
+  `draft` or a queued prompt, and goes out when that is over; it never
+  interrupts or steers a running turn. A subagent that finishes while the
+  parent has a turn running is consumed by that turn and starts nothing
+  later; so are finished ones when any other turn (the owner's prompt)
+  starts first, and when a turn ends interrupted or failed. The
+  continuation's own end starts nothing; only subagents it spawns itself
+  and that finish later count. The turn is an ordinary one for the apps
+  (`busy`, entries, `say`); its `prompt` entry carries `from: "pvai"`
+  (the app may show it as pvai's, not the owner's) and its text is
+  treated as a machine prompt: it does not change whether the owner's
+  last prompt counts as spoken.
 - Questions of the model reach the owner as `question` dialogs with the
   same `dialogInfo.questions` as Claude Code's (see "Claude Code's
   questions": `question`, `header`, `multiSelect` always `false`, `options`
