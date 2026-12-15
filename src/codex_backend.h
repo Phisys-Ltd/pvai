@@ -57,6 +57,8 @@ public:
     // childDone in the .cpp for the rule that turns a finished one into a
     // turn of this thread). `name` is its nickname, may be empty.
     void childWorking(const std::string &child, const std::string &name);
+    // A collabAgentToolCall item: the subagents a spawnAgent call names.
+    void spawnedBy(const json &item);
     void childDone(const std::string &child);
     // Starts the one continuation turn for finished subagents when the thread is idle.
     void maybeContinue();
@@ -175,6 +177,8 @@ public:
     json subagentsOf(const std::string &thread) const;
     // The thread's turn ended: its finished subagents leave the list.
     void turnEnded(const std::string &thread);
+    // A session's turn spawned `child` (spawnAgent item): wait for it.
+    void spawned(const std::string &parent, const std::string &child);
 
 protected:
     Link &link() override { return link_; }
@@ -222,7 +226,8 @@ private:
     void readLimits(std::function<void()> done = {});
     void setLimits(const json &limits, const json &credits);
     void listThreads(const std::string &cwd, bool archived, std::function<void(json)> done);
-    void noteSubagent(const json &thread, bool fresh = false);
+    void noteSubagent(const json &thread, bool fresh = false, bool finishedCounts = false);
+    bool canExpect(const std::string &id) const;
     bool subagentEvent(const std::string &method, const json &params);
 
     CodexLink link_;
@@ -236,6 +241,8 @@ private:
     std::set<std::string> own_;      // threads the daemon started: detached, also after a restart
     std::set<std::string> stopped_;  // threads stopped here: not adopted again
     std::set<std::string> adopting_; // thread/resume sent
+    std::set<std::string> expected_; // threads whose resume answer is a fresh child (spawn item, later rescan)
+    bool scanned_ = false;           // a rescan answered since the connect
     // Loaded subagent threads (parentThreadId set) by id: their parent, the
     // protocol entry and whether they work now.
     struct Subagent {

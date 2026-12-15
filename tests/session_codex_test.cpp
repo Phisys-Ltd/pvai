@@ -473,6 +473,65 @@ int main(int argc, char **argv)
         check(left == json::array(), "finished subagents leave the list after the parent's turn ended: " + left.dump());
     }
 
+    // v2 children come in no thread/started: a later rescan finds them, or the parent's spawnAgent item names them.
+    {
+        auto count = [&](const std::string &name) {
+            int n = 0;
+            const std::string want = "[pvai] Subagent " + name + " finished.";
+            for (const auto &t : pvaiStarts())
+                if (t.rfind(want, 0) == 0)
+                    ++n;
+            return n;
+        };
+        auto waitStart = [&](const std::string &name) {
+            for (int i = 0; i < 100 && !count(name); ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            return count(name);
+        };
+        auto settle = [&](const std::string &turn, const std::string &name) {
+            runTurn(turn, "[pvai] Subagent " + name + " finished. Its result is in your context; continue with it.");
+            endTurn(turn);
+            std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        };
+        // Spawn item: the parent's turn names the child; it finishes after the turn ended: one continuation.
+        codex.loadKid("t-v2s", "Sam", true, false);
+        runTurn("sp1", "spawn");
+        const json spawn = {{"type", "collabAgentToolCall"}, {"id", "sp"}, {"tool", "spawnAgent"}, {"status", "inProgress"},
+                            {"senderThreadId", "t-new"}, {"receiverThreadIds", json::array()}, {"agentsStates", json::object()}};
+        codex.send({{"method", "item/started"}, {"params", {{"threadId", "t-new"}, {"item", spawn}}}});
+        json done = spawn;
+        done["status"] = "completed";
+        done["receiverThreadIds"] = json::array({"t-v2s"});
+        done["agentsStates"] = {{"t-v2s", {{"status", "running"}, {"message", nullptr}}}};
+        codex.send({{"method", "item/completed"}, {"params", {{"threadId", "t-new"}, {"item", done}}}});
+        check(!codex.call("thread/resume", [](const json &p) { return p.value("threadId", "") == "t-v2s"; }).empty(),
+              "a spawnAgent item: the child thread is resumed (subscribed)");
+        endTurn("sp1");
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        check(count("Sam") == 0, "a running child starts nothing");
+        codex.setKidActive("t-v2s", false);
+        kidIdle("t-v2s");
+        check(waitStart("Sam") == 1, "spawn item: the child finishes while the parent is idle: one continuation");
+        settle("c3", "Sam");
+        check(count("Sam") == 1, "and no second one");
+        codex.unload("t-v2s");
+
+        // A rescan finds children no thread/started told of: one that is finished already, one still working.
+        codex.loadKid("t-v2f", "Fox", false);
+        codex.loadKid("t-v2a", "Eve", true);
+        check(waitStart("Fox") == 1, "rescan: a new child found finished while the parent is idle: one continuation");
+        check(count("Eve") == 0, "rescan: a child found working starts nothing yet");
+        settle("c4", "Fox");
+        codex.setKidActive("t-v2a", false);
+        kidIdle("t-v2a");
+        check(waitStart("Eve") == 1, "rescan: the child found working finishes while idle: one continuation");
+        settle("c5", "Eve");
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        check(count("Fox") == 1 && count("Eve") == 1 && count("Sam") == 1, "no double triggers");
+        codex.unload("t-v2f");
+        codex.unload("t-v2a");
+    }
+
     // An approval, answered from the app; then an interrupt.
     codex.send({{"id", 99}, {"method", "item/commandExecution/requestApproval"}, {"params", {{"threadId", "t-new"}, {"command", "ls"}}}});
     json attention = a.next("attention");
@@ -718,6 +777,7 @@ int main(int argc, char **argv)
         check(a.next("started", [](const json &m) { return m.value("ref", 0) == 3100; }).value("session", "") == "t-new", "codex: a thread started again");
         check(has("t-new"), "and its id is kept: " + ownIds().dump());
         codex.load("t-new");
+        codex.loadKid("t-zv2", "Zed", true); // sorts after t-new: its parent is a session when its answer comes
         // The daemon ends and a new one finds the thread loaded.
         daemon.stop();
         codex.clearReceived();
@@ -732,6 +792,12 @@ int main(int argc, char **argv)
         check(again.value("detached", false) && again.value("stoppable", false), "after a restart the thread is still detached and stoppable: " + again.dump());
         check(!other.empty() && !other.value("detached", true), "while a thread pvai did not start is not detached: " + other.dump());
         check(!has("t-arch") && !has("t-free") && has("t-new"), "the ids of threads that are not loaded are pruned: " + ownIds().dump());
+        // The first scan after the connect finds a working child of the live parent: none is waited for.
+        codex.setKidActive("t-zv2", false);
+        codex.send({{"method", "thread/status/changed"}, {"params", {{"threadId", "t-zv2"}, {"status", {{"type", "idle"}}}}}});
+        std::this_thread::sleep_for(std::chrono::milliseconds(800));
+        check(codex.call("turn/start", [](const json &p) { return p.value("threadId", "") == "t-new"; }, 300).is_null(),
+              "the first scan after a connect: a child found there starts no continuation");
         b.send({{"type", "stop"}, {"ref", 3101}, {"session", "t-new"}});
         check(!b.next("stopping").empty(), "the restarted daemon stops it");
         check(!codex.call("thread/archive", [](const json &p) { return p.value("threadId", "") == "t-new"; }).is_null(), "by archiving it");

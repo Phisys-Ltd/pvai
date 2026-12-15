@@ -403,9 +403,12 @@ void CodexSession::finishTurn()
 //
 // Codex puts a finished subagent's result into the parent's context and does
 // not start a turn (trigger_turn=false), so pvai starts one. The rule:
-//  - children_ holds the subagents this thread spawned (seen in
-//    thread/started, or going from idle to working again) that are not
-//    consumed yet.
+//  - children_ holds the subagents this thread spawned that are not consumed
+//    yet. A child gets in when its spawnAgent item (collabAgentToolCall)
+//    names it, when its thread/started arrives, when it goes from idle to
+//    working again, or when a rescan other than the first after (re)connect
+//    finds it new (v2 children come in no thread/started; a child found
+//    already finished counts as finished at once).
 //  - A child that finishes (status leaves active, its turn completes, it
 //    closes) while this thread has a turn running, is waiting for an owner
 //    dialog, or has a prompt in flight, is consumed by that turn (Codex
@@ -420,11 +423,28 @@ void CodexSession::finishTurn()
 //  - A continuation's own end starts nothing: its children are gone from the
 //    set; only children it spawned itself and that finish later count.
 //  - A turn that ends interrupted or failed drops the finished ones.
-//  - A reconnect or restart forgets everything (no triggers invented).
+//  - A reconnect or restart forgets everything (no triggers invented): the
+//    first rescan after it finds children, but waits for none of them.
 void CodexSession::dropFinished()
 {
     for (auto it = children_.begin(); it != children_.end();)
         it = it->second.finished ? children_.erase(it) : std::next(it);
+}
+
+// The parent's turn spawned subagents: a collabAgentToolCall item of tool
+// spawnAgent names them in receiverThreadIds (empty in item/started until the
+// thread exists, set in item/completed). A v2 child never comes in a
+// thread/started, so this is the signal that makes it waited for.
+void CodexSession::spawnedBy(const json &item)
+{
+    if (str(item, "type") != "collabAgentToolCall" || str(item, "tool") != "spawnAgent")
+        return;
+    const json receivers = member(item, "receiverThreadIds");
+    if (!receivers.is_array())
+        return;
+    for (const auto &receiver : receivers)
+        if (receiver.is_string())
+            backend_.spawned(id_, receiver.get<std::string>());
 }
 
 void CodexSession::childWorking(const std::string &child, const std::string &name)
@@ -963,6 +983,8 @@ void CodexSession::onNotification(const std::string &method, const json &params)
         } else if (type == "userMessage")
             for (const auto &e : entries(item, 0))
                 promptVoice(str(e, "text"));
+        else
+            spawnedBy(item);
         pushEntries(entries(item, integer(params, "completedAtMs")));
     } else if (method == "item/agentMessage/delta") {
         clearRetry();
@@ -970,6 +992,7 @@ void CodexSession::onNotification(const std::string &method, const json &params)
         clearRetry();
         // A file change's approval names only the item: its paths are here.
         const json item = member(params, "item");
+        spawnedBy(item);
         if (str(item, "type") == "fileChange" && item.contains("changes") && item["changes"].is_array()) {
             std::string paths;
             for (const auto &change : item["changes"])
@@ -1476,6 +1499,8 @@ void CodexBackend::onLost()
     if (auth_.active && auth_.sent)
         finishAuth(false, "Codex app server ended");
     adopting_.clear(); // their answers will not come
+    expected_.clear();
+    scanned_ = false;
     subagents_.clear();
     for (CodexSession *session : sessionsOf<CodexSession>())
         session->end();
@@ -1553,9 +1578,13 @@ void CodexBackend::service()
 // resumed (which subscribes) once.
 void CodexBackend::rescan()
 {
-    call("thread/loaded/list", json::object(), [this](const json &result, const json &) {
+    // The first scan after (re)connect finds the children of the time before:
+    // none is waited for. Later scans find children that started since.
+    const bool initial = !scanned_;
+    call("thread/loaded/list", json::object(), [this, initial](const json &result, const json &) {
         if (!result.contains("data") || !result["data"].is_array())
             return;
+        scanned_ = true;
         std::set<std::string> loaded;
         for (const auto &id : result["data"])
             if (id.is_string())
@@ -1578,9 +1607,30 @@ void CodexBackend::rescan()
             saveOwn();
         if (std::erase_if(subagents_, [&](const auto &entry) { return !loaded.count(entry.first); }))
             host_.sessionsChanged();
-        for (const auto &id : loaded)
+        for (const auto &id : loaded) {
+            if (!initial && canExpect(id))
+                expected_.insert(id); // if it is a child of a live session, it is a fresh one
             adopt(id);
+        }
     });
+}
+
+// A thread nobody tracks yet: not a session, not a subagent, not stopped.
+bool CodexBackend::canExpect(const std::string &id) const
+{
+    return !id.empty() && !host_.session(id) && !subagents_.count(id) && !stopped_.count(id) && !released_.count(id);
+}
+
+// A session's turn spawned this child: wait for it, and take it on so its
+// status events reach us (thread/resume subscribes).
+void CodexBackend::spawned(const std::string &parent, const std::string &child)
+{
+    if (!canExpect(child))
+        return;
+    if (auto *session = sessionAs<CodexSession>(host_, parent))
+        session->childWorking(child, {});
+    expected_.insert(child);
+    adopt(child);
 }
 
 namespace {
@@ -1596,7 +1646,7 @@ bool activeStatus(const json &holder)
 // A subagent thread (one with parentThreadId): it shows in its parent's
 // `subagents` while it works. Codex's own helpers (review, compact) are
 // subagents too; their kind stands in for a role.
-void CodexBackend::noteSubagent(const json &thread, bool fresh)
+void CodexBackend::noteSubagent(const json &thread, bool fresh, bool finishedCounts)
 {
     const std::string id = str(thread, "id");
     const std::string parent = str(thread, "parentThreadId");
@@ -1609,6 +1659,7 @@ void CodexBackend::noteSubagent(const json &thread, bool fresh)
     std::string description = shortTitle(str(thread, "preview"));
     if (description.empty())
         description = str(thread, "agentNickname");
+    const bool active = activeStatus(thread);
     Subagent agent{parent,
                    {{"id", id},
                     {"type", type},
@@ -1616,7 +1667,7 @@ void CodexBackend::noteSubagent(const json &thread, bool fresh)
                     {"name", str(thread, "agentNickname")},
                     {"background", true},
                     {"startedAt", integer(thread, "createdAt")}},
-                   activeStatus(thread)};
+                   active};
     auto known = subagents_.find(id);
     const bool isNew = known == subagents_.end();
     const bool wasActive = !isNew && known->second.active;
@@ -1624,11 +1675,15 @@ void CodexBackend::noteSubagent(const json &thread, bool fresh)
     if (!isNew)
         agent.listed = known->second.listed;
     subagents_[id] = std::move(agent);
-    // Only a child seen being started is waited for: one found by a rescan
-    // (after a restart of the daemon) never makes a turn.
-    if (fresh && (isNew || (agent.active && !wasActive)))
-        if (auto *session = sessionAs<CodexSession>(host_, parent))
+    // Only a child seen being started is waited for: one found by the first
+    // rescan after (re)connect never makes a turn. One new to a later rescan
+    // is fresh; if it is finished already (it was quick), that counts too.
+    if (fresh && (isNew || (active && !wasActive)))
+        if (auto *session = sessionAs<CodexSession>(host_, parent)) {
             session->childWorking(id, str(thread, "agentNickname"));
+            if (finishedCounts && !active)
+                session->childDone(id);
+        }
     if (news)
         host_.sessionsChanged();
 }
@@ -1779,13 +1834,14 @@ void CodexBackend::adopt(const std::string &id)
     adopting_.insert(id);
     call("thread/resume", {{"threadId", id}, {"excludeTurns", true}}, [this, id](const json &result, const json &) {
         adopting_.erase(id);
+        const bool fresh = expected_.erase(id) > 0;
         if (!result.contains("thread"))
             return;
         if (member(result["thread"], "parentThreadId").is_null()) {
             if (CodexSession *session = addSession(result["thread"], own_.count(id) > 0))
                 session->setSettings(member(result, "approvalPolicy"), member(result, "sandbox"), member(result, "model"), member(result, "reasoningEffort"));
         } else
-            noteSubagent(result["thread"]);
+            noteSubagent(result["thread"], fresh, fresh);
     });
 }
 

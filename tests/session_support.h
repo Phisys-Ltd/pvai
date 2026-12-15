@@ -4,6 +4,8 @@
 // own runtime directory and port). Every program builds its own Fixture, so the
 // programs can run side by side (ctest -j).
 #pragma once
+#include <algorithm>
+#include <map>
 #include <set>
 #include "support.h"
 #include "procctl.h"
@@ -226,6 +228,30 @@ public:
         loadedMore_.push_back(id);
     }
 
+    // A v2-style subagent thread of t-new: thread/resume answers it and, with `listed`, thread/loaded/list
+    // reports it (no thread/started ever comes). Set its status with activeKid.
+    void loadKid(const std::string &id, const std::string &name, bool active, bool listed = true)
+    {
+        std::lock_guard lock(loadedMutex_);
+        kids_[id] = {{"id", id}, {"parentThreadId", "t-new"}, {"agentNickname", name}, {"agentRole", nullptr},
+                     {"source", {{"subAgent", {{"thread_spawn", {{"parent_thread_id", "t-new"}, {"agent_nickname", name}}}}}}},
+                     {"preview", ""}, {"createdAt", 1793000100}, {"status", {{"type", active ? "active" : "idle"}}}};
+        if (listed)
+            loadedMore_.push_back(id);
+    }
+    void setKidActive(const std::string &id, bool active)
+    {
+        std::lock_guard lock(loadedMutex_);
+        if (kids_.count(id))
+            kids_[id]["status"] = {{"type", active ? "active" : "idle"}};
+    }
+    void unload(const std::string &id)
+    {
+        std::lock_guard lock(loadedMutex_);
+        kids_.erase(id);
+        loadedMore_.erase(std::remove(loadedMore_.begin(), loadedMore_.end(), id), loadedMore_.end());
+    }
+
     std::atomic<int> threadListCalls{0};
     std::atomic<int> rejectTurn{0}; // turn/start answers an error: 1 a model the account may not use, 2 a login problem
     std::atomic<bool> holdTurn{false};     // turn/start is not answered
@@ -369,6 +395,8 @@ protected:
                 reply(id, {{"thread", thread(tid, "/tmp")}});
             else if (tid == "t-kid")
                 reply(id, {{"thread", kid()}});
+            else if (json v2 = v2Kid(tid); !v2.is_null())
+                reply(id, {{"thread", v2}});
             else
                 writeNow({{"jsonrpc", "2.0"}, {"id", id}, {"error", {{"code", -32600}, {"message", "no such thread"}}}});
         } else if (method == "thread/items/list") {
@@ -409,6 +437,12 @@ protected:
     }
 
     std::string in_raw_;
+    json v2Kid(const std::string &id)
+    {
+        std::lock_guard lock(loadedMutex_);
+        return kids_.count(id) ? kids_[id] : json(nullptr);
+    }
+    std::map<std::string, json> kids_;
     std::mutex loadedMutex_;
     std::vector<std::string> loadedMore_;
 };

@@ -1188,10 +1188,13 @@ for Claude Code; the differences:
   first).
 - Subagent results (since next version). Codex puts a finished subagent's
   result into its parent's context but starts no turn for it, so the
-  daemon does. A subagent counts when its `thread/started` (with
-  `parentThreadId`) arrives while the daemon runs, or when it becomes
-  active again; a thread found by a rescan or after a daemon or app-server
-  restart is never waited for. When such a subagent finishes (its status
+  daemon does. A subagent counts when the parent's `spawnAgent`
+  item (`collabAgentToolCall`, `receiverThreadIds`) names it, its
+  `thread/started` (with `parentThreadId`) arrives while the daemon runs,
+  it becomes active again, or a periodic rescan other than the first after
+  a (re)connect finds it new (Codex v2 children come in no `thread/started`;
+  one found already finished counts as finished). Children found by the
+  first scan after a daemon or app-server restart are never waited for. When such a subagent finishes (its status
   leaves `active`, its turn completes, or it closes) while the parent has
   no turn running or starting, the daemon starts ONE turn on the parent
   with the input `[pvai] Subagent <name> finished. Its result is in your
