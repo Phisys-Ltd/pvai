@@ -117,12 +117,32 @@ jobs:
       - name: Install
         run: |
           New-Item -ItemType Directory -Force $env:LOGS | Out-Null
+          # Windows Installer's own record of the installed pvai, found by the UpgradeCode, for this and
+          # the later steps. A per-user MSI keeps its Programs and Features entry in the installer's
+          # per-user data, not under HKCU\...\Uninstall.
+          Set-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'pvai-product.ps1') @'
+          function Get-PvaiProduct {
+            $msi = New-Object -ComObject WindowsInstaller.Installer
+            $t = $msi.GetType()
+            foreach ($code in $t.InvokeMember('RelatedProducts', 'GetProperty', $null, $msi, @('{5B0C3E52-7A1F-4C1B-9D6E-2F8A4E7C1D39}'))) {
+              [pscustomobject]@{
+                Code = $code
+                Name = $t.InvokeMember('ProductInfo', 'GetProperty', $null, $msi, @($code, 'ProductName'))
+                Version = $t.InvokeMember('ProductInfo', 'GetProperty', $null, $msi, @($code, 'VersionString'))
+              }
+            }
+          }
+          '@
           $msi = (Resolve-Path "msi\pvai-$env:VERSION-x64.msi").Path
           $hash = (Get-FileHash $msi -Algorithm SHA256).Hash.ToLower()
           $want = (Get-Content "$msi.sha256").Split(' ')[0]
           if ($hash -ne $want) { throw "sha256 $hash, the .sha256 says $want" }
           $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/qn', '/l*v', "`"$env:LOGS\install.log`"") -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "msiexec /i exited with $($p.ExitCode)" }
+          . (Join-Path $env:RUNNER_TEMP 'pvai-product.ps1')
+          $products = @(Get-PvaiProduct)
+          $products | Format-Table Code, Name, Version
+          if ($products.Count -ne 1 -or $products[0].Version -ne $env:VERSION) { throw "want one pvai $env:VERSION installed" }
 
       - name: Programs, PATH, task, daemon and state
         run: |
@@ -162,10 +182,10 @@ jobs:
           $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/qn', '/l*v', "`"$env:LOGS\upgrade.log`"") -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "msiexec /i (upgrade) exited with $($p.ExitCode)" }
           Select-String -Path "$env:LOGS\upgrade.log" -Pattern 'pvai MSI action|moved|deleted|kept|daemon' | ForEach-Object { $_.Line }
-          $entries = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
-            Where-Object { $_.DisplayName -eq 'pvai' })
-          $entries | Format-Table DisplayName, DisplayVersion
-          if ($entries.Count -ne 1 -or $entries[0].DisplayVersion -ne $env:UPGRADE) { throw "want one pvai $env:UPGRADE in Programs and Features" }
+          . (Join-Path $env:RUNNER_TEMP 'pvai-product.ps1')
+          $products = @(Get-PvaiProduct)
+          $products | Format-Table Code, Name, Version
+          if ($products.Count -ne 1 -or $products[0].Version -ne $env:UPGRADE) { throw "want one pvai $env:UPGRADE installed, the old one replaced" }
           if (-not $session.HasExited) { 'the program that held pvai.exe still runs' } else { "it ended ($($session.ExitCode))" }
           Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Programs\pvai') | Format-Table Name, Length
           $version = pvai --version
@@ -228,6 +248,9 @@ jobs:
           $msi = (Resolve-Path "msi-upgrade\pvai-$env:UPGRADE-x64.msi").Path
           $p = Start-Process msiexec.exe -ArgumentList @('/x', "`"$msi`"", '/qn', '/l*v', "`"$env:LOGS\uninstall.log`"") -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "msiexec /x exited with $($p.ExitCode)" }
+          . (Join-Path $env:RUNNER_TEMP 'pvai-product.ps1')
+          $products = @(Get-PvaiProduct)
+          if ($products) { $products | Format-Table Code, Name, Version; throw 'pvai is still installed' }
           Select-String -Path "$env:LOGS\uninstall.log" -Pattern 'pvai MSI action|moved|deleted|kept|daemon|task' | ForEach-Object { $_.Line }
           $dir = Join-Path $env:LOCALAPPDATA 'Programs\pvai'
           $left = @(Get-ChildItem $dir -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike '*.msi-*.old' })
