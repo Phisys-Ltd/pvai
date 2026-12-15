@@ -1,3 +1,13 @@
+pvai (0.12.0-1) trixie; urgency=medium
+
+  * After a reboot the app (owner devices) is offered the sessions that were running and can resume them; pvai run in a terminal asks which restorable session to continue, and --new (pvai run, pvai codex) starts a fresh one instead.
+  * Codex: subagent results are waited for (v2 subagents), and one parent turn starts when subagents finish while the session is idle.
+  * A prompt is checked in the box by its whole text, not only its first 80 characters.
+  * Windows: per-user MSI installer and pvai firewall; static musl Linux binaries and an RPM spec for the GitHub release.
+  * Internal: the test suite is split into topic programs that run side by side; the Debian build no longer runs dh_auto_test.
+
+ -- Marius Schumacher <marius.schumacher@phisys.com>  Tue, 15 Dec 2026 12:00:00 +0100
+
 pvai (0.11.0-1) trixie; urgency=medium
 
   * Codex sessions report the account's rate-limit reset credits (usage.resets, with expiry) and the app can redeem one (usageReset request, welcome.usageReset); limits are read again after a login change and a redeem.
