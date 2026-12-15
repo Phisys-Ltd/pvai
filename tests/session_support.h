@@ -104,12 +104,17 @@ inline json app()
 // wrappers of these tests register with.
 inline std::map<std::string, long long> g_claudePids; // sessions that registered with another pid
 
+// The pgrep pattern is anchored to argv[0] being the pvai binary: the tests start
+// the wrapper through `/bin/sh -c 'cd ... && pvai run ...'`, and where sh is bash
+// (macOS) that launcher shell survives with the same text in its command line and
+// a lower pid; its child is the wrapper, not the program, so an unanchored match
+// would pick the wrong pid and the daemon would drop the real SessionStart.
 inline long long claudePidOf(const std::string &id)
 {
     if (const auto known = g_claudePids.find(id); known != g_claudePids.end())
         return known->second;
     std::string out;
-    if (FILE *p = ::popen(("pgrep -f -- 'run .*--id " + id + " ' 2>/dev/null | head -1").c_str(), "r")) {
+    if (FILE *p = ::popen(("pgrep -f -- '^[^ ]*pvai run .*--id " + id + " ' 2>/dev/null | head -1").c_str(), "r")) {
         char buf[64];
         while (std::fgets(buf, sizeof buf, p))
             out += buf;
