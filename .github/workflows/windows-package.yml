@@ -242,6 +242,8 @@ jobs:
             if (-not $LASTEXITCODE) { throw "rule $name is still there" }
           }
           'firewall rules added, checked and removed'
+          # The last netsh/schtasks call failed on purpose; without this its code would fail the step.
+          exit 0
 
       - name: Uninstall
         run: |
@@ -262,6 +264,8 @@ jobs:
           # The user's state stays: token and pairing keys in %APPDATA%\pvai.
           if (-not (Test-Path (Join-Path $env:APPDATA 'pvai\token'))) { throw 'the uninstall removed %APPDATA%\pvai\token' }
           'uninstalled; %APPDATA%\pvai kept'
+          # The last netsh/schtasks call failed on purpose; without this its code would fail the step.
+          exit 0
 
       - name: Installer logs
         if: always()
