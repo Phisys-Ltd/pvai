@@ -456,6 +456,12 @@ daemon knows every live one on its host.
   others are evaluated in that order, one code). The daemon logs it
   (`typed check failed (no-box)`, `typed check failed 3 times (no-box), waits
   for the owner`); an older wrapper sends none and the log stays without it.
+  Since next version a prompt that was typed and whose Return went, but
+  that never became a turn (no `UserPromptSubmit` within the wait, nothing
+  in the transcript), is looked at by a `snapshot`: when the screen shows no
+  dialog it ends as `undelivered` with reason `return-ignored` (the owner can
+  send it again), where it used to show a `screen` dialog that was not there;
+  only a dialog that really stands is the `screen` dialog.
   `dialogInfo` of an `undelivered` dialog:
   ```json
   {"text": "Please refactor the parser ...", "reason": "no-box", "inBox": false,
@@ -871,7 +877,7 @@ App to daemon:
 | `logout` | `ref`, `assistant` | (since 0.5.39) log an assistant out on this host (see "Install and login") |
 | `answer` | `ref`, `session`, `choice` | answer the session's dialog: `allow` (the first choice of a permission or question, "Yes, I trust this folder" for trust; Return for `screen`) or `deny` (Esc: the tool is refused and the turn ends; for trust, Claude Code exits; for `screen` it closes the dialog). Since 0.5.13 also `key:NAME`, one key into any dialog but `trust`: `up`, `down`, `left`, `right`, `enter`, `esc`, `tab`, `space`, or a digit or lower-case letter (an option's number, a shortcut such as `s`), or two digits (an option 10 and up: the cursor is moved there with the arrow keys and Return pressed, `bad-choice` when the dialog shows no such option or no cursor); the dialog stays open until the screen or a hook says otherwise. `send`: see "Delivery" under the session fields. Kimi: also `always` and `option:<id>`, see "Kimi sessions". Codex questions: `option:<n>` and `text:<words>`, see "Codex sessions" |
 | `interrupt` | `ref`, `session` | stop the running turn, like Esc in the terminal (into a dialog: deny); nothing happens while `idle`, `starting` or on the trust dialog. From the command line: `pvai interrupt SESSION` (since 0.5.81; the same session forms as `pvai stop`), which cancels the running turn or a hung request without ending the session |
-| `stop` | `ref`, `session`, `force` | end a `stoppable` session. Since next version, `force: true` ends the session's process instead, on any `killable` session, including a Claude Code session in a terminal (see "Force stop"); a `force` that is not `true` is a plain `stop`. Not for guests (`guest-denied`) |
+| `stop` | `ref`, `session`, `force` | end a `stoppable` session. Since next version a `stop` (also with `force`) for a session `start` answered with `started` whose `pvai run` has not registered yet (up to 2 minutes) is answered with `stopping` and wins: the wrapper is told to terminate when it registers, and the session never shows up in `sessions` (before, `unknown-session`, and the session started anyway). Since next version, `force: true` ends the session's process instead, on any `killable` session, including a Claude Code session in a terminal (see "Force stop"); a `force` that is not `true` is a plain `stop`. Not for guests (`guest-denied`) |
 | `rename` | `ref`, `session`, `label` | (since 0.5.74, `welcome.rename`) give a running session a new label, see "Renaming a session" |
 | `clearInput` | `ref`, `session` | empty the session's prompt box, wherever its cursor is, and leave shell mode (Ctrl+K and Ctrl+U to each line, then Backspace; Esc does not empty it); queued prompts go on once the box is free. Only while `inputClearable`. Not Claude Code's `/clear`, which starts a new conversation |
 | `unqueue` | `ref`, `session`, `prompt` | (since next version, `welcome.unqueue`) take a queued prompt back before it is typed: `prompt` is its `queue[].id`; answered with `unqueued`, or `rejected` with `unknown-session` or `not-queued` (typed already, also one typed once and queued again because Claude Code did not take it, dropped, or no such prompt). Every app sees the shorter `queue` in `sessions`; the app that sent the prompt gets no `dropped` for it |
