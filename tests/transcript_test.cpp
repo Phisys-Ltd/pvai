@@ -47,16 +47,39 @@ int main()
                                                        {"lines", {" keep", "-old", "+new"}}}}}};
         check(pvai::editDiff(edit) == "--- /w/a.cpp\n+++ /w/a.cpp\n@@ -5,2 +5,2 @@\n keep\n-old\n+new\n", "Edit's hunks");
         check(pvai::editDiff({{"type", "create"}, {"filePath", "/w/n.md"}, {"content", "# T\nx"}, {"structuredPatch", pvai::json::array()}})
-                  == "--- /dev/null\n+++ /w/n.md\n@@ -0,0 +1 @@\n+# T\n+x\n",
+                  == "--- /dev/null\n+++ /w/n.md\n@@ -0,0 +1,2 @@\n+# T\n+x\n",
               "Write of a new file");
+        // unifiedDiff: a change with context, two far apart changes, a new file, a removed file, no change.
+        check(pvai::unifiedDiff("/w/a.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\n", "1\n2\n3\n4\nFIVE\n6\n7\n8\n9\n")
+                  == "--- /w/a.txt\n+++ /w/a.txt\n@@ -2,7 +2,7 @@\n 2\n 3\n 4\n-5\n+FIVE\n 6\n 7\n 8\n",
+              "unifiedDiff: one change with 3 lines of context");
+        std::string longOld, longNew;
+        for (int i = 1; i <= 20; ++i) {
+            longOld += std::to_string(i) + "\n";
+            longNew += (i == 2 ? "two" : i == 19 ? "nineteen" : std::to_string(i)) + "\n";
+        }
+        const std::string far = pvai::unifiedDiff("f", longOld, longNew);
+        check(far == "--- f\n+++ f\n@@ -1,5 +1,5 @@\n 1\n-2\n+two\n 3\n 4\n 5\n@@ -16,5 +16,5 @@\n 16\n 17\n 18\n-19\n+nineteen\n 20\n",
+              "unifiedDiff: two hunks: " + far);
+        check(pvai::unifiedDiff("/w/n", "", "a\nb\n") == "--- /w/n\n+++ /w/n\n@@ -0,0 +1,2 @@\n+a\n+b\n", "unifiedDiff: a new file");
+        check(pvai::unifiedDiff("/w/n", "a\n", "") == "--- /w/n\n+++ /w/n\n@@ -1,1 +0,0 @@\n-a\n", "unifiedDiff: an emptied file");
+        check(pvai::unifiedDiff("/w/n", "a\nb\n", "a\nb\n").empty(), "unifiedDiff: equal texts, no diff");
+        std::string bigOld, bigNew;
+        for (int i = 0; i < 3000; ++i) {
+            bigOld += "o" + std::to_string(i) + "\n";
+            bigNew += "n" + std::to_string(i) + "\n";
+        }
+        const std::string big = pvai::unifiedDiff("/w/b", bigOld, bigNew);
+        check(big.find("@@ -1,3000 +1,3000 @@") != std::string::npos && big.find("-o0\n") != std::string::npos && big.find("+n2999\n") != std::string::npos,
+              "unifiedDiff: a huge change falls back to removed then added");
         check(pvai::editDiff({{"stdout", "x"}}).empty() && pvai::editDiff(pvai::json()).empty(), "no edit, no diff");
         const pvai::json changes = {{{"path", "/w/a.cpp"}, {"kind", {{"type", "update"}, {"move_path", nullptr}}}, {"diff", "@@ -1 +1 @@\n-a\n+b"}},
                                     {{"path", "/w/n.txt"}, {"kind", {{"type", "add"}}}, {"diff", "hi\n"}},
                                     {{"path", "/w/old.txt"}, {"kind", {{"type", "delete"}}}, {"diff", "bye\n"}}};
         check(pvai::fileChangeDiff(changes)
                   == "--- /w/a.cpp\n+++ /w/a.cpp\n@@ -1 +1 @@\n-a\n+b\n"
-                     "--- /dev/null\n+++ /w/n.txt\n@@ -0,0 +1 @@\n+hi\n"
-                     "--- /w/old.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-bye\n",
+                     "--- /dev/null\n+++ /w/n.txt\n@@ -0,0 +1,1 @@\n+hi\n"
+                     "--- /w/old.txt\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-bye\n",
               "Codex's update, add and delete");
     }
 

@@ -38,6 +38,9 @@ void setCommandFiles(json &entry, const std::string &command);
 // or `content` for a new file); Codex's fileChange item in `changes`
 // (`path`, `kind`, `diff`).
 std::string editDiff(const json &toolUseResult);
+// A unified diff of one file from its old and new text (3 lines of context);
+// empty when they are equal. An old text of "" is a new file.
+std::string unifiedDiff(const std::string &path, const std::string &oldText, const std::string &newText);
 std::string fileChangeDiff(const json &changes);
 // The answers of the subagents a Codex collabAgentToolCall reports in
 // `agentsStates` (thread id -> {status, message}): the message of each one

@@ -302,7 +302,132 @@ std::string header(const std::string &from, const std::string &to)
     return "--- " + from + "\n+++ " + to + "\n";
 }
 
+std::size_t lineCount(const std::string &text)
+{
+    return static_cast<std::size_t>(std::count(text.begin(), text.end(), '\n')) + (!text.empty() && text.back() != '\n' ? 1 : 0);
+}
+
+// The hunk header of a file added whole (`+1,N`) or deleted whole (`-1,N`);
+// N is always written, also for one line.
+std::string wholeHunk(const std::string &text, bool added)
+{
+    const std::string n = std::to_string(lineCount(text));
+    return added ? "@@ -0,0 +1," + n + " @@\n" : "@@ -1," + n + " +0,0 @@\n";
+}
+
+std::vector<std::string> splitLines(const std::string &text)
+{
+    std::vector<std::string> lines;
+    std::size_t at = 0;
+    while (at < text.size()) {
+        const std::size_t nl = std::min(text.find('\n', at), text.size());
+        lines.push_back(text.substr(at, nl - at));
+        at = nl + 1;
+    }
+    return lines;
+}
+
+// One line of a diff: ' ' kept, '-' only in the old text, '+' only in the new.
+struct DiffLine {
+    char mark;
+    const std::string *text;
+};
+
+// The lines of `a` and `b` as one sequence of marked lines: the common head
+// and tail are kept, the middle follows the longest common subsequence. A
+// middle too big for the table is shown as all removed, then all added.
+std::vector<DiffLine> diffLines(const std::vector<std::string> &a, const std::vector<std::string> &b)
+{
+    std::size_t head = 0;
+    while (head < a.size() && head < b.size() && a[head] == b[head])
+        ++head;
+    std::size_t tail = 0;
+    while (tail < a.size() - head && tail < b.size() - head && a[a.size() - 1 - tail] == b[b.size() - 1 - tail])
+        ++tail;
+    const std::size_t n = a.size() - head - tail, m = b.size() - head - tail;
+    std::vector<DiffLine> out;
+    for (std::size_t i = 0; i < head; ++i)
+        out.push_back({' ', &a[i]});
+    constexpr std::size_t kMaxCells = 4u * 1024 * 1024;
+    if ((n + 1) * (m + 1) > kMaxCells) {
+        for (std::size_t i = 0; i < n; ++i)
+            out.push_back({'-', &a[head + i]});
+        for (std::size_t j = 0; j < m; ++j)
+            out.push_back({'+', &b[head + j]});
+    } else {
+        // lcs[i][j]: the common subsequence length of a[head+i..] and b[head+j..]
+        std::vector<std::uint32_t> lcs((n + 1) * (m + 1), 0);
+        auto at = [&](std::size_t i, std::size_t j) -> std::uint32_t & { return lcs[i * (m + 1) + j]; };
+        for (std::size_t i = n; i-- > 0;)
+            for (std::size_t j = m; j-- > 0;)
+                at(i, j) = a[head + i] == b[head + j] ? at(i + 1, j + 1) + 1 : std::max(at(i + 1, j), at(i, j + 1));
+        std::size_t i = 0, j = 0;
+        while (i < n || j < m) {
+            if (i < n && j < m && a[head + i] == b[head + j]) {
+                out.push_back({' ', &a[head + i]});
+                ++i;
+                ++j;
+            } else if (i < n && (j == m || at(i + 1, j) >= at(i, j + 1))) {
+                out.push_back({'-', &a[head + i++]});
+            } else {
+                out.push_back({'+', &b[head + j++]});
+            }
+        }
+    }
+    for (std::size_t k = 0; k < tail; ++k)
+        out.push_back({' ', &a[a.size() - tail + k]});
+    return out;
+}
+
 } // namespace
+
+std::string unifiedDiff(const std::string &path, const std::string &oldText, const std::string &newText)
+{
+    constexpr std::size_t kContext = 3;
+    const std::vector<std::string> a = splitLines(oldText), b = splitLines(newText);
+    const std::vector<DiffLine> lines = diffLines(a, b);
+    std::string out;
+    std::size_t oldNo = 1, newNo = 1; // the line numbers of lines[i]
+    std::size_t i = 0;
+    while (i < lines.size()) {
+        if (lines[i].mark == ' ') {
+            ++oldNo;
+            ++newNo;
+            ++i;
+            continue;
+        }
+        // A hunk: from up to kContext lines before the change to kContext after the last one
+        // (changes closer than twice that share a hunk).
+        std::size_t begin = i;
+        std::size_t back = 0;
+        while (back < kContext && begin > 0 && lines[begin - 1].mark == ' ') {
+            --begin;
+            ++back;
+        }
+        std::size_t end = i, quiet = 0;
+        while (end < lines.size() && quiet <= 2 * kContext) {
+            quiet = lines[end].mark == ' ' ? quiet + 1 : 0;
+            ++end;
+        }
+        end -= quiet > kContext ? quiet - kContext : 0; // keeps the context after the last change
+        std::size_t oldCount = 0, newCount = 0;
+        std::string body;
+        for (std::size_t k = begin; k < end; ++k) {
+            body += lines[k].mark + *lines[k].text + "\n";
+            oldCount += lines[k].mark != '+';
+            newCount += lines[k].mark != '-';
+        }
+        const std::size_t oldStart = oldNo - back, newStart = newNo - back;
+        out += "@@ -" + std::to_string(oldCount ? oldStart : oldStart - 1) + "," + std::to_string(oldCount) + " +"
+             + std::to_string(newCount ? newStart : newStart - 1) + "," + std::to_string(newCount) + " @@\n" + body;
+        for (std::size_t k = i; k < end; ++k) { // advance the numbers over what the hunk took
+            oldNo += lines[k].mark != '+';
+            newNo += lines[k].mark != '-';
+        }
+        i = end;
+    }
+    return out.empty() ? out : header(path, path) + out;
+}
 
 std::string editDiff(const json &result)
 {
@@ -321,7 +446,7 @@ std::string editDiff(const json &result)
                     out += l.get<std::string>() + "\n";
         }
     if (out.empty() && str(result, "type") == "create" && !str(result, "content").empty())
-        return header("/dev/null", path) + "@@ -0,0 +1 @@\n" + marked(str(result, "content"), '+');
+        return header("/dev/null", path) + wholeHunk(str(result, "content"), true) + marked(str(result, "content"), '+');
     return out.empty() ? out : header(path, path) + out;
 }
 
@@ -338,9 +463,9 @@ std::string fileChangeDiff(const json &changes)
             continue;
         const std::string kind = str(member(change, "kind"), "type");
         if (kind == "add")
-            out += header("/dev/null", path) + "@@ -0,0 +1 @@\n" + marked(diff, '+');
+            out += header("/dev/null", path) + wholeHunk(diff, true) + marked(diff, '+');
         else if (kind == "delete")
-            out += header(path, "/dev/null") + "@@ -1 +0,0 @@\n" + marked(diff, '-');
+            out += header(path, "/dev/null") + wholeHunk(diff, false) + marked(diff, '-');
         else {
             const std::string movedTo = str(member(change, "kind"), "move_path");
             out += (diff.rfind("--- ", 0) == 0 ? "" : header(path, movedTo.empty() ? path : movedTo)) + diff;
@@ -375,9 +500,14 @@ void capHistoryResults(json &entries, std::size_t budget)
         if (!it->is_object() || str(*it, "kind") != "result")
             continue;
         const std::string text = str(*it, "text");
-        if (!spent && used + text.size() <= budget)
+        // Newest first: results fit whole until the budget is spent once,
+        // every older one is cut to the normal size from then on.
+        if (!spent && used + text.size() <= budget) {
             used += text.size();
-        else if (spent = true; text.size() > kMaxResult)
+            continue;
+        }
+        spent = true;
+        if (text.size() > kMaxResult)
             (*it)["text"] = cut(text, kMaxResult);
     }
 }
