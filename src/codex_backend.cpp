@@ -822,9 +822,9 @@ std::vector<json> CodexSession::entries(const json &item, long long ms)
             setCommandFiles(entry, command);
         emit(std::move(entry));
     };
-    auto result = [&](const std::string &name, const std::string &text, bool error) {
+    auto result = [&](const std::string &name, const std::string &text, bool error, std::size_t limit = kMaxResult) {
         if (!text.empty() || error)
-            emit({{"kind", "result"}, {"tool", name}, {"text", cut(text, kMaxResult)}, {"error", error}}, ":result");
+            emit({{"kind", "result"}, {"tool", name}, {"text", cut(text, limit)}, {"error", error}}, ":result");
     };
     if (type == "userMessage") {
         std::string text;
@@ -866,7 +866,7 @@ std::vector<json> CodexSession::entries(const json &item, long long ms)
         if (status == "failed" || status == "declined")
             result("edit", status, true);
         else if (status == "completed")
-            result("edit", fileChangeDiff(member(item, "changes")), false);
+            result("edit", fileChangeDiff(member(item, "changes")), false, kMaxLongResult);
     } else if (type == "mcpToolCall" || type == "dynamicToolCall") {
         const std::string name = type == "mcpToolCall" ? str(item, "server") + "." + str(item, "tool") : str(item, "tool");
         tool(name, member(item, "arguments").dump());
@@ -875,6 +875,17 @@ std::vector<json> CodexSession::entries(const json &item, long long ms)
             result(name, str(error, "message"), true);
         else if (item.contains("result") && !item["result"].is_null())
             result(name, item["result"].dump(), false);
+    } else if (type == "collabAgentToolCall") {
+        // A subagent as Claude Code's Agent tool shows it: the task it got,
+        // and the answers a call reports (wait, close: the finished ones).
+        const std::string call = str(item, "tool");
+        const std::string answers = agentAnswers(member(item, "agentsStates"));
+        if (call == "spawnAgent")
+            tool("Agent", str(item, "prompt"));
+        else if (!answers.empty())
+            tool("Agent", call);
+        if (!answers.empty())
+            result("Agent", answers, false, kMaxLongResult);
     } else if (type == "webSearch") {
         tool("web_search", str(item, "query"));
     } else if (type == "contextCompaction") {

@@ -61,6 +61,22 @@ int main(int argc, char **argv)
         check(!held.empty() && held.value("dialog", json()).is_null() && held.value("state", "") == "idle", "both count as queued, idle, no screen dialog: " + held.dump());
         check(qw.next("type", {}, 2500).empty(), "the next prompt is not typed on top of the queued one");
         check(a.next("delivered", [](const json &m) { return m.value("ref", 0) == 200; }, 300).empty(), "and the queued one is not reported delivered yet");
+        // A queued prompt is listed in `queue` and can be taken back; the one in flight is not listed.
+        a.send({{"type", "prompt"}, {"ref", 210}, {"session", "wqueue"}, {"text", "doch nicht"}, {"voice", true}});
+        const json three = waitSession(a, "wqueue", [](const json &s) { return s.value("queued", 0) == 3; });
+        const json queue = three.value("queue", json::array());
+        check(queue.size() == 2 && queue[0].value("ref", 0) == 201 && queue[1].value("ref", 0) == 210 && queue[1].value("text", "") == "doch nicht"
+                  && queue[1].value("voice", false) && queue[1].value("id", "").rfind("q", 0) == 0,
+              "queue lists the waiting prompts, oldest first: " + three.dump());
+        const std::string takeBack = queue.size() == 2 ? queue[1].value("id", "") : "";
+        a.send({{"type", "unqueue"}, {"ref", 211}, {"session", "wqueue"}, {"prompt", takeBack}});
+        const json back = a.next("unqueued", [](const json &m) { return m.value("ref", 0) == 211; });
+        check(back.value("text", "") == "doch nicht" && back.value("prompt", "") == takeBack, "unqueue gives the whole text back: " + back.dump());
+        check(!waitSession(a, "wqueue", [](const json &s) { return s.value("queued", 0) == 2 && s.value("queue", json::array()).size() == 1; }).empty(),
+              "and the queue is one shorter");
+        a.send({{"type", "unqueue"}, {"ref", 212}, {"session", "wqueue"}, {"prompt", takeBack}});
+        check(a.next("rejected", [](const json &m) { return m.value("ref", 0) == 212; }).value("reason", "") == "not-queued",
+              "a prompt no longer queued: not-queued");
         // Claude Code takes its queue up after the turn: the prompt is delivered, then the next goes in
         std::ofstream(queueTr, std::ios::app) << json({{"type", "queue-operation"}, {"operation", "dequeue"}}).dump() << "\n";
         hook("wqueue", {{"hook_event_name", "UserPromptSubmit"}, {"session_id", "queue-1"}, {"prompt", "Titel bei 16"}});

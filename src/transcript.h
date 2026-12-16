@@ -39,6 +39,14 @@ void setCommandFiles(json &entry, const std::string &command);
 // (`path`, `kind`, `diff`).
 std::string editDiff(const json &toolUseResult);
 std::string fileChangeDiff(const json &changes);
+// The answers of the subagents a Codex collabAgentToolCall reports in
+// `agentsStates` (thread id -> {status, message}): the message of each one
+// that completed or failed, one after the other; empty when none has one.
+std::string agentAnswers(const json &agentsStates);
+// Cut the `result` texts of a history (oldest first) to kMaxResult once the
+// newer ones together hold `budget` bytes: long subagent reports and diffs
+// stay whole in the recent part, and one `history` line stays small.
+void capHistoryResults(json &entries, std::size_t budget);
 
 // A prompt nobody typed: a user line Claude Code wrote itself (reminders,
 // task notifications, command echoes and output, ! shell input and output),

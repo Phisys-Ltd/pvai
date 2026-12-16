@@ -32,6 +32,7 @@ struct Prompt {
     int typedFailures = 0; // typed checks that failed for it in a row (transient reasons do not count)
     std::optional<Clock::time_point> typedSince; // its first failed typed check; transient reasons give up only after a bound
     int returnFailures = 0; // Returns Claude Code did not take for it: the second one drops it
+    std::uint64_t id = 0; // pvai's number for an app's prompt ("q<id>" in `queue`, for `unqueue`); 0 for the daemon's own commands
 };
 
 struct StartRequest {
@@ -126,12 +127,17 @@ public:
     virtual void skewStartForTest() {}
     // The entry in `sessions`.
     virtual json describe() const;
+    json queueView() const;
 
     // The app's requests. Each returns the reason for a `rejected`, or empty.
     // A prompt is queued and goes in when the session's prompt is free;
     // true when it went in at once.
     bool prompt(const Prompt &prompt);
     const std::deque<Prompt> &queued() const { return queue_; }
+    // Takes a queued prompt (`queue[].id`, "q<n>") out again before it is
+    // typed: "" and its whole text in `text`, or "not-queued" (typed
+    // already, dropped, or no such prompt).
+    std::string unqueue(const std::string &id, std::string &text);
     // What the app sent and the assistant has not taken: a prompt typed
     // and not confirmed yet, then the queue. Not the daemon's own commands.
     virtual std::vector<Prompt> unsent() const;

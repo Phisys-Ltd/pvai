@@ -60,6 +60,22 @@ int main()
               "Codex's update, add and delete");
     }
 
+    // Codex's subagent answers, and the history's budget for long results.
+    check(pvai::agentAnswers({{"a", {{"status", "completed"}, {"message", "one"}}}, {"b", {{"status", "running"}, {"message", nullptr}}},
+                              {"c", {{"status", "errored"}, {"message", "two"}}}})
+              == "one\n\ntwo",
+          "the answers of finished subagents");
+    check(pvai::agentAnswers(pvai::json::object()).empty() && pvai::agentAnswers(nullptr).empty(), "no answer, no text");
+    {
+        const std::string big(6000, 'x');
+        pvai::json h = {{{"kind", "result"}, {"text", big}}, {{"kind", "text"}, {"text", big}}, {{"kind", "result"}, {"text", "small"}},
+                        {{"kind", "result"}, {"text", big}}, {{"kind", "result"}, {"text", big}}};
+        pvai::capHistoryResults(h, 13000);
+        check(h[4]["text"] == big && h[3]["text"] == big && h[2]["text"] == "small" && h[1]["text"] == big
+                  && h[0]["text"].get<std::string>().size() < 4100,
+              "newest results stay whole, older ones beyond the budget are cut, other kinds untouched");
+    }
+
     using pvai::isMachinePrompt;
     check(isMachinePrompt("<system-reminder>\nx</system-reminder>"), "a reminder is the machine's");
     check(isMachinePrompt("<task-notification>\n<task-id>a</task-id>"), "a task notification is the machine's");
@@ -91,6 +107,34 @@ int main()
     for (const auto &e : entries)
         got += e.value("kind", "") + ":" + e.value("text", "") + "|";
     check(got == "command:! ssh pi5 uptime|output:up 3 days\nwarn\n|prompt:<div>mine</div>|", "the entries: " + got);
+    // A subagent's report and an edit's diff keep 32 KiB, other results 4 KiB.
+    {
+        const std::string report(10000, 'r');
+        auto use = [](const std::string &id, const std::string &name) {
+            const pvai::json block = {{"type", "tool_use"}, {"id", id}, {"name", name}, {"input", pvai::json::object()}};
+            return pvai::json({{"type", "assistant"}, {"uuid", "a" + id}, {"message", {{"content", pvai::json::array({block})}}}}).dump() + "\n";
+        };
+        auto res = [&](const std::string &id, const pvai::json &extra = pvai::json::object()) {
+            const pvai::json block = {{"type", "tool_result"}, {"tool_use_id", id}, {"content", report}};
+            pvai::json line = {{"type", "user"}, {"uuid", "r" + id}, {"message", {{"role", "user"}, {"content", pvai::json::array({block})}}}};
+            line.update(extra);
+            return line.dump() + "\n";
+        };
+        const std::string diffLine = "+" + std::string(9000, 'd');
+        const pvai::json patch = {{"toolUseResult", {{"filePath", "/w/a.cpp"},
+                                                      {"structuredPatch", pvai::json::array({{{"oldStart", 1}, {"oldLines", 0}, {"newStart", 1}, {"newLines", 1}, {"lines", pvai::json::array({diffLine})}}})}}}};
+        const std::string file = home.path + "/long.jsonl";
+        std::ofstream(file) << use("k1", "Agent") << res("k1") << use("k2", "Bash") << res("k2") << use("k3", "Edit") << res("k3", patch);
+        pvai::TranscriptTail t;
+        t.follow(file);
+        std::vector<std::size_t> sizes;
+        for (const auto &e : t.poll())
+            if (e.value("kind", "") == "result")
+                sizes.push_back(e.value("text", "").size());
+        check(sizes.size() == 3 && sizes[0] == report.size() && sizes[1] < 4100 && sizes[2] > 9000,
+              "Agent report and Edit diff whole, Bash output cut");
+    }
+
     // A prompt submitted while a turn runs: only a queued_command attachment.
     {
         auto queued = [](int n, const std::string &prompt, const std::string &mode = "prompt") {

@@ -198,6 +198,17 @@ std::vector<std::string> Session::restoreArgs() const
     return {};
 }
 
+// The app's prompts waiting in the queue, oldest first, for the app to list
+// and withdraw: `id`, the sender's `ref`, the text's first 200 bytes, `voice`.
+json Session::queueView() const
+{
+    json out = json::array();
+    for (const auto &p : queue_)
+        if (p.id != 0 && !p.modelSwitch)
+            out.push_back({{"id", "q" + std::to_string(p.id)}, {"ref", p.ref}, {"text", cut(p.text, 200)}, {"voice", p.voice}});
+    return out;
+}
+
 json Session::describe() const
 {
     json entry = {{"id", id_},
@@ -206,6 +217,7 @@ json Session::describe() const
             {"cwd", cwd_},
             {"state", state_},
             {"queued", queue_.size()},
+            {"queue", queueView()},
             {"draft", draft_},
             {"detached", detached()},
             {"stoppable", stoppable()},
@@ -249,7 +261,10 @@ std::vector<Prompt> Session::unsent() const
 
 bool Session::prompt(const Prompt &prompt)
 {
+    static std::uint64_t lastId = 0; // daemon-wide: a kept prompt keeps its number in another session
     queue_.push_back(prompt);
+    if (queue_.back().id == 0)
+        queue_.back().id = ++lastId;
     if (!prompt.agent) {
         held_ = false; // the owner sends a prompt: that is acting
         promptAccepted(prompt);
@@ -257,6 +272,22 @@ bool Session::prompt(const Prompt &prompt)
     const bool typed = deliver();
     changed();
     return typed;
+}
+
+std::string Session::unqueue(const std::string &id, std::string &text)
+{
+    for (auto it = queue_.begin(); it != queue_.end(); ++it) {
+        if (it->id == 0 || it->modelSwitch || "q" + std::to_string(it->id) != id)
+            continue;
+        // Typed once and back in the queue: Claude Code may still take it.
+        if (it->typedFailures || it->returnFailures || it->typedSince)
+            return "not-queued";
+        text = it->text;
+        queue_.erase(it);
+        changed();
+        return {};
+    }
+    return "not-queued";
 }
 
 void Session::end()

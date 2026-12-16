@@ -496,7 +496,7 @@ int main(int argc, char **argv)
         // Spawn item: the parent's turn names the child; it finishes after the turn ended: one continuation.
         codex.loadKid("t-v2s", "Sam", true, false);
         runTurn("sp1", "spawn");
-        const json spawn = {{"type", "collabAgentToolCall"}, {"id", "sp"}, {"tool", "spawnAgent"}, {"status", "inProgress"},
+        const json spawn = {{"type", "collabAgentToolCall"}, {"id", "sp"}, {"tool", "spawnAgent"}, {"status", "inProgress"}, {"prompt", "Find the bug."},
                             {"senderThreadId", "t-new"}, {"receiverThreadIds", json::array()}, {"agentsStates", json::object()}};
         codex.send({{"method", "item/started"}, {"params", {{"threadId", "t-new"}, {"item", spawn}}}});
         json done = spawn;
@@ -506,6 +506,28 @@ int main(int argc, char **argv)
         codex.send({{"method", "item/completed"}, {"params", {{"threadId", "t-new"}, {"item", done}}}});
         check(!codex.call("thread/resume", [](const json &p) { return p.value("threadId", "") == "t-v2s"; }).empty(),
               "a spawnAgent item: the child thread is resumed (subscribed)");
+        {
+            // In the history like Claude Code's Agent tool: the task, then the answers a wait reports.
+            const json wait = {{"type", "collabAgentToolCall"}, {"id", "wt"}, {"tool", "wait"}, {"status", "completed"},
+                               {"senderThreadId", "t-new"}, {"receiverThreadIds", json::array({"t-v2s", "t-v2x"})},
+                               {"agentsStates", {{"t-v2s", {{"status", "completed"}, {"message", "It is in a.cpp."}}},
+                                                 {"t-v2x", {{"status", "running"}, {"message", nullptr}}}}}};
+            codex.send({{"method", "item/completed"}, {"params", {{"threadId", "t-new"}, {"item", wait}}}});
+            std::string seen;
+            for (int i = 0; i < 20 && seen.find("result:Agent") == std::string::npos; ++i) {
+                LineClient b;
+                b.send(app());
+                b.send({{"type", "subscribe"}, {"session", "t-new"}});
+                seen.clear();
+                for (const auto &e : b.next("history", [](const json &m) { return m.value("session", "") == "t-new"; }).value("entries", json::array()))
+                    if (e.value("id", "") == "sp" || e.value("id", "") == "wt" || e.value("id", "") == "wt:result")
+                        seen += e.value("kind", "") + ":" + e.value("tool", "") + ":" + e.value("text", "") + "|";
+                if (seen.find("result:Agent") == std::string::npos)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+            check(seen == "tool:Agent:Find the bug.|tool:Agent:wait|result:Agent:It is in a.cpp.|",
+                  "a subagent's task and answer are in the history: " + seen);
+        }
         endTurn("sp1");
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
         check(count("Sam") == 0, "a running child starts nothing");

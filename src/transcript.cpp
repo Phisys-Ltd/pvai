@@ -351,6 +351,37 @@ std::string fileChangeDiff(const json &changes)
     return out;
 }
 
+std::string agentAnswers(const json &agentsStates)
+{
+    std::string out;
+    if (!agentsStates.is_object())
+        return out;
+    for (const auto &[thread, state] : agentsStates.items()) {
+        const std::string status = str(state, "status"), message = str(state, "message");
+        if (message.empty() || (status != "completed" && status != "errored"))
+            continue;
+        out += (out.empty() ? "" : "\n\n") + message;
+    }
+    return out;
+}
+
+void capHistoryResults(json &entries, std::size_t budget)
+{
+    if (!entries.is_array())
+        return;
+    std::size_t used = 0;
+    bool spent = false;
+    for (auto it = entries.rbegin(); it != entries.rend(); ++it) {
+        if (!it->is_object() || str(*it, "kind") != "result")
+            continue;
+        const std::string text = str(*it, "text");
+        if (!spent && used + text.size() <= budget)
+            used += text.size();
+        else if (spent = true; text.size() > kMaxResult)
+            (*it)["text"] = cut(text, kMaxResult);
+    }
+}
+
 void setCommandFiles(json &entry, const std::string &command)
 {
     const std::vector<std::string> files = commandFiles(command);
@@ -1006,8 +1037,11 @@ void TranscriptTail::take(const json &line, std::vector<json> &out)
             const bool error = flag(block, "is_error");
             // An edit shows what it changed rather than "The file … has been updated".
             const std::string diff = error ? std::string() : editDiff(member(line, "toolUseResult"));
-            emit({{"kind", "result"}, {"tool", it == toolNames_.end() ? "" : it->second}, {"error", error},
-                  {"text", cut(diff.empty() ? resultText(member(block, "content")) : diff, kMaxResult)}});
+            const std::string tool = it == toolNames_.end() ? "" : it->second;
+            const bool subagent = tool == "Agent" || tool == "Task";
+            emit({{"kind", "result"}, {"tool", tool}, {"error", error},
+                  {"text", cut(diff.empty() ? resultText(member(block, "content")) : diff,
+                               !diff.empty() || subagent ? kMaxLongResult : kMaxResult)}});
         }
     }
 }

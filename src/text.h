@@ -17,6 +17,11 @@ using json = nlohmann::json;
 // The longest text and tool result a transcript entry carries.
 constexpr std::size_t kMaxText = 64 * 1024;
 constexpr std::size_t kMaxResult = 4 * 1024;
+// A subagent's report and an edit's diff are read in full more often.
+constexpr std::size_t kMaxLongResult = 32 * 1024;
+// The result text one `history` answer carries in full, newest first; older
+// results beyond it are cut to kMaxResult (the app's line stays small).
+constexpr std::size_t kMaxHistoryResults = 1024 * 1024;
 
 // The largest index <= `limit` that does not sit inside a UTF-8 character.
 // `limit` must be below text.size().

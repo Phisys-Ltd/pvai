@@ -862,8 +862,10 @@ public:
             for (json &entry : entries)
                 prompts_->annotate(conversation, entry);
         const auto own = daemonEntries_.find(session.id());
-        if (own == daemonEntries_.end() || own->second.empty())
+        if (own == daemonEntries_.end() || own->second.empty()) {
+            capHistoryResults(entries, kMaxHistoryResults);
             return entries;
+        }
         std::vector<json> merged(entries.begin(), entries.end());
         for (const json &entry : own->second) {
             const std::string time = str(entry, "time");
@@ -879,7 +881,9 @@ public:
         const std::size_t keep = static_cast<std::size_t>(std::max(0, limit));
         if (merged.size() > keep)
             merged.erase(merged.begin(), merged.end() - static_cast<long>(keep));
-        return json(merged);
+        json out(merged);
+        capHistoryResults(out, kMaxHistoryResults);
+        return out;
     }
 
     void setAppSocket(const std::string &path) { appSocket_ = path; }
@@ -1741,7 +1745,7 @@ private:
         }
         return {{"type", "welcome"}, {"host", hostName()}, {"user", userName()}, {"version", kVersion},
                 {"assistants", assistants}, {"installed", installed}, {"conversations", true},
-                {"peers", true}, {"forget", true}, {"model", true}, {"effort", true}, {"usageReset", true}, {"logout", true}, {"rename", true}, {"tokenLogin", true}, {"restore", true},
+                {"peers", true}, {"forget", true}, {"model", true}, {"effort", true}, {"usageReset", true}, {"logout", true}, {"rename", true}, {"tokenLogin", true}, {"restore", true}, {"unqueue", true},
                 {"upload", {{"maxFile", kMaxUploadFile}, {"maxSession", kMaxUploadSession},
                             {"maxProposal", proposalLimits().proposal}, {"maxOutbox", proposalLimits().outbox}}},
                 {"proposalFiles", true}, {"fetch", {{"maxFile", kMaxUploadFile}}}, {"skill", skill_}};
@@ -2279,6 +2283,7 @@ private:
             {"rename", "renamed", [](Session &s, const json &m, const json &) { return s.rename(str(m, "label")); }},
             {"restart", "restarting", [](Session &s, const json &, const json &) { return s.restart(); }},
             {"clearInput", "inputCleared", [](Session &s, const json &, const json &) { return s.clear(); }},
+            {"unqueue", nullptr, nullptr}, // onUnqueue: its answer carries the text
         };
         return commands;
     }
@@ -2430,6 +2435,17 @@ private:
         Session *session = this->session(id);
         if (!session)
             return reject(peer, ref, id, "unknown-session");
+        if (std::string(command.type) == "unqueue") {
+            // A queued prompt taken back: the asking app gets its whole text
+            // (to edit it), every app the shorter queue in `sessions`.
+            std::string text;
+            const std::string prompt = str(message, "prompt");
+            if (const std::string reason = session->unqueue(prompt, text); !reason.empty())
+                return reject(peer, ref, id, reason);
+            logLine(id + ": queued prompt " + prompt + " withdrawn");
+            peer->conn->send({{"type", "unqueued"}, {"ref", ref}, {"session", id}, {"prompt", prompt}, {"text", text}});
+            return;
+        }
         // A wrapper older than kMinWrapperVersion types prompts, no more.
         static const std::set<std::string> needsWrapper = {"answer", "clearInput", "mode", "model", "effort", "restart"};
         if (needsWrapper.count(command.type) && session->wrapperTooOld())
@@ -2548,6 +2564,11 @@ private:
                 return reject(peer, ref, id, "self-message");
         }
         const std::string header = peer->guest ? std::string() : fromLine(message);
+        // An agent message goes in once: two apps may release the same one
+        // before either one's dismiss reached its sender.
+        const std::string released = header.empty() ? std::string() : releaseKey(message);
+        if (!released.empty() && releasedSet_.count(released))
+            return reject(peer, ref, id, "already-sent");
         // With files and no text the header stands alone: the paths follow it, never lead.
         Prompt prompt;
         prompt.text = text.empty() ? trim(header) : header + text;
@@ -2558,10 +2579,28 @@ private:
         const std::string typedText = prompt.text;
         const std::vector<std::string> typedFiles = prompt.files;
         const bool typed = session->prompt(std::move(prompt));
+        if (!released.empty()) {
+            releasedSet_.insert(released);
+            releasedOrder_.push_back(released);
+            if (releasedOrder_.size() > kMaxReleased) {
+                releasedSet_.erase(releasedOrder_.front());
+                releasedOrder_.pop_front();
+            }
+        }
         if (peer->guest)
             noteGuestPrompt(peer, *session, typedText, typedFiles);
         peer->conn->send({{"type", "accepted"}, {"ref", ref}, {"session", id},
                           {"delivery", typed && !session->confirmsDelivery() ? "typed" : "queued"}});
+    }
+
+    // Which agent message a released prompt is: its sender and proposal id
+    // (ids are unique per sending daemon); "" without a proposal id.
+    static std::string releaseKey(const json &message)
+    {
+        const std::string from = oneLine(message.value("from", ""), 128);
+        const std::string id = message.value("proposal", json()).is_string() ? message["proposal"].get<std::string>() : "";
+        const auto slash = from.find('/');
+        return goodProposalId(id) ? from.substr(0, slash) + " " + id : std::string();
     }
 
     // An agent message the owner released: which one, who wrote, what it
@@ -4772,6 +4811,11 @@ private:
     FileSig guestsSig_;
     std::unique_ptr<GuestPrompts> prompts_;
     std::map<std::string, std::deque<json>> daemonEntries_; // per session: dialog answers
+    // Agent messages released into a session here ("HOST PROPOSALID"), oldest
+    // first: a second release of one is `already-sent`.
+    static constexpr std::size_t kMaxReleased = 1024;
+    std::set<std::string> releasedSet_;
+    std::deque<std::string> releasedOrder_;
     std::map<int, Clock::time_point> fdPaused_; // listeners that hit the descriptor limit, until
     std::map<std::string, Clock::time_point> missing_;      // a share's session that is not there, since
     std::set<std::string> expiredSeen_;                     // guests whose expiry was logged

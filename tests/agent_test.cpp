@@ -249,6 +249,11 @@ int main(int argc, char **argv)
     app.send({{"type", "prompt"}, {"ref", 91}, {"session", "wheader"}, {"text", "to myself"}, {"from", hostName() + "/wheader"}});
     check(app.next("rejected", [](const json &m) { return m.value("ref", 0) == 91; }).value("reason", "") == "self-message",
           "a message from a session to itself is refused: self-message");
+    // The same agent message released a second time (two apps, before the dismiss): refused, typed once.
+    app.send({{"type", "prompt"}, {"ref", 92}, {"session", "wheader"}, {"text", "no session"}, {"from", "M4/wother"}, {"proposal", "p1234abce"}});
+    check(app.next("rejected", [](const json &m) { return m.value("ref", 0) == 92; }).value("reason", "") == "already-sent",
+          "a proposal released twice is refused: already-sent");
+    check(headerWrapper.next("type", {}, 500).empty(), "and not typed again");
 
     // A plain prompt has no such line.
     LineClient hook;
