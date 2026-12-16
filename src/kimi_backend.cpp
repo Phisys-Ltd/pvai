@@ -62,6 +62,22 @@ std::string textOf(const json &content)
     return out;
 }
 
+// The diff blocks of a tool call's contents ({type: "diff", path, oldText,
+// newText}; no oldText: a new file) as one unified diff; "" without any.
+std::string diffOf(const json &content)
+{
+    if (content.is_object()) {
+        if (str(content, "type") != "diff")
+            return {};
+        return unifiedDiff(str(content, "path"), str(content, "oldText"), str(content, "newText"));
+    }
+    std::string out;
+    if (content.is_array())
+        for (const auto &part : content)
+            out += diffOf(part);
+    return out;
+}
+
 // A tool call's kind as the name the app shows (Claude Code's and Codex's
 // where they have one).
 std::string toolName(const json &call)
@@ -138,7 +154,7 @@ void KimiSession::submit(const Prompt &prompt)
     turnRunning_ = true;
     answer_.clear();
     const std::string text = (prompt.voice ? kMicMark : "") + withFiles(prompt.text, prompt.files);
-    promptVoice(text);
+    promptVoice(text, &prompt);
     json blocks = json::array({{{"type", "text"}, {"text", text}}});
     // The 🔊 convention goes with the first prompt as embedded context: it
     // is not part of the conversation Kimi plays back.
@@ -287,11 +303,14 @@ void KimiSession::onUpdate(const json &update)
         const std::string name = it == tools_.end() ? "tool" : it->second;
         if (it != tools_.end())
             tools_.erase(it);
-        std::string text = textOf(member(update, "content"));
+        std::string text = status == "completed" ? diffOf(member(update, "content")) : std::string();
+        const bool isDiff = !text.empty();
+        if (!isDiff)
+            text = textOf(member(update, "content"));
         if (text.empty() && update.contains("rawOutput") && !update["rawOutput"].is_null())
             text = update["rawOutput"].is_string() ? update["rawOutput"].get<std::string>() : update["rawOutput"].dump();
         if (!text.empty() || status == "failed")
-            pushEntries({{{"kind", "result"}, {"tool", name}, {"text", cut(text, kMaxResult)}, {"error", status == "failed"},
+            pushEntries({{{"kind", "result"}, {"tool", name}, {"text", cut(text, isDiff ? kMaxLongResult : kMaxResult)}, {"error", status == "failed"},
                           {"id", id + ":result"}, {"time", updateTime(update, replaying_)}}});
     } else if (kind == "usage_update") {
         const json used = member(update, "used"), size = member(update, "size");

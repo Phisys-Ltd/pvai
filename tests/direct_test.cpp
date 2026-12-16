@@ -427,6 +427,11 @@ int main(int argc, char **argv)
         check(typeOf(refused) == "rejected:not-local", "testUndelivered over TLS is refused (" + typeOf(refused) + ")");
     }
     check(run("devices").find("Phone A") != std::string::npos, "devices lists it");
+    // A paired device that sends `pair` again is told so, not "hello first".
+    {
+        Client client(a, 2);
+        check(typeOf(client.pair(link.code, "Phone A")) == "rejected:already-paired", "a paired device that pairs again is rejected as already-paired");
+    }
 
     // The code is spent; another device with it gets nowhere.
     {

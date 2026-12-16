@@ -66,7 +66,7 @@ int main(int argc, char **argv)
         const json three = waitSession(a, "wqueue", [](const json &s) { return s.value("queued", 0) == 3; });
         const json queue = three.value("queue", json::array());
         check(queue.size() == 2 && queue[0].value("ref", 0) == 201 && queue[1].value("ref", 0) == 210 && queue[1].value("text", "") == "doch nicht"
-                  && queue[1].value("voice", false) && queue[1].value("id", "").rfind("q", 0) == 0,
+                  && queue[1].value("voice", false) && queue[1].value("id", "").rfind("q", 0) == 0 && queue[1].value("origin", json()) == "owner",
               "queue lists the waiting prompts, oldest first: " + three.dump());
         const std::string takeBack = queue.size() == 2 ? queue[1].value("id", "") : "";
         a.send({{"type", "unqueue"}, {"ref", 211}, {"session", "wqueue"}, {"prompt", takeBack}});
@@ -86,6 +86,10 @@ int main(int argc, char **argv)
         qw.send({{"type", "typed"}, {"ok", true}});
         hook("wqueue", {{"hook_event_name", "UserPromptSubmit"}, {"session_id", "queue-1"}, {"prompt", "Brauchen wir 4 Gradients"}});
         hook("wqueue", {{"hook_event_name", "Stop"}, {"session_id", "queue-1"}, {"last_assistant_message", "Ok."}});
+        { // the turn of a prompt an app sent says so (a wrapper that verifies knows which prompt it was)
+            const json said = a.next("say", [](const json &m) { return m.value("session", "") == "wqueue"; });
+            check(said.value("origin", json("missing")) == "owner", "say of the turn an app prompt started: origin owner: " + said.dump());
+        }
         check(!waitSession(a, "wqueue", [](const json &s) { return s.value("state", "") == "idle" && s.value("queued", -1) == 0; }, 5000).empty(), "idle, nothing queued");
         // (b) Claude Code never takes the queue up: reported, not typed again
         a.send({{"type", "prompt"}, {"ref", 202}, {"session", "wqueue"}, {"text", "drei Gradients"}});
@@ -641,6 +645,7 @@ int main(int argc, char **argv)
     }
     { const json v = said(""); check(v == json(true), "and so is the turn a task notification started: " + v.dump()); }
     check(said("typed") == json(false), "a typed prompt ends that");
+    check(lastSay.contains("origin") && lastSay["origin"].is_null(), "a turn typed in the terminal has origin null: " + lastSay.dump());
     check(lastSay.value("text", "") == "ok " + std::to_string(turn), "a typed turn without a 🔊 line: voice=false, the first sentence as text");
     check(saidAnswer("typed again", "Done.\n\xF0\x9F\x94\x8A Fertig.") == json(true) && lastSay.value("text", "") == "Fertig.",
           "a typed turn with a 🔊 line: voice=true, the line as text");

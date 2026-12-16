@@ -125,6 +125,7 @@ int main(int argc, char **argv)
         kimi.respond(prompt, {{"stopReason", "end_turn"}});
         const json said = a.next("say", [](const json &m) { return m.value("session", "") == "k-1"; });
         check(said.value("text", "") == "Eine Datei." && said.value("voice", false), "the turn ends and says the 🔊 line: " + said.dump());
+        check(said.value("origin", json("missing")) == "owner", "an app socket prompt's turn says origin owner: " + said.dump());
         k1 = waitSession(a, "k-1", [](const json &s) { return s.value("state", "") == "idle"; });
         check(sub(sub(k1, "usage"), "context") == json({{"percent", 3}, {"tokens", 5000}, {"size", 200000}}),
               "usage.context from usage_update: " + k1.dump());
@@ -160,6 +161,28 @@ int main(int argc, char **argv)
             }
             check(!promptId.empty() && interruptedId == promptId + ":interrupted", "kimi: the interrupted entry's id is the prompt's: " + interruptedId);
         }
+        // A completed edit shows its diff, a queued prompt its origin.
+        a.send({{"type", "prompt"}, {"ref", 60}, {"session", "k-1"}, {"text", "Aendern"}});
+        const json editTurn = kimi.call("session/prompt");
+        a.send({{"type", "prompt"}, {"ref", 61}, {"session", "k-1"}, {"text", "Danach"}});
+        const json queuedK = waitSession(a, "k-1", [](const json &s) { return s.value("queue", json::array()).size() == 1; });
+        check(!queuedK.empty() && queuedK["queue"][0].value("origin", json()) == "owner", "a queued prompt has origin owner: " + queuedK.dump());
+        kimi.update("k-1", {{"sessionUpdate", "tool_call"}, {"toolCallId", "e1"}, {"title", "Edit a.txt"}, {"kind", "edit"}, {"status", "completed"},
+                            {"content", {{{"type", "diff"}, {"path", "/p/a.txt"}, {"oldText", "x\ny\n"}, {"newText", "x\nz\n"}},
+                                         {{"type", "diff"}, {"path", "/p/n.txt"}, {"oldText", nullptr}, {"newText", "new\n"}}}}});
+        kimi.respond(editTurn, {{"stopReason", "end_turn"}});
+        const json next = kimi.call("session/prompt"); // the queued one goes now
+        kimi.respond(next, {{"stopReason", "end_turn"}});
+        check(!waitSession(a, "k-1", [](const json &s) { return s.value("state", "") == "idle" && s.value("queue", json::array()).empty(); }).empty(),
+              "kimi: idle after the edit turn");
+        a.send({{"type", "subscribe"}, {"session", "k-1"}});
+        const json editHist = a.next("history", [](const json &m) { return m.value("session", "") == "k-1"; });
+        std::string editResult;
+        for (const auto &e : editHist.value("entries", json::array()))
+            if (e.value("kind", "") == "result" && e.value("id", "") == "e1:result")
+                editResult = e.value("text", "");
+        check(editResult == "--- /p/a.txt\n+++ /p/a.txt\n@@ -1,2 +1,2 @@\n x\n-y\n+z\n--- /p/n.txt\n+++ /p/n.txt\n@@ -0,0 +1,1 @@\n+new\n",
+              "kimi: an edit's diff content becomes a unified diff: " + editResult);
         a.drain();
 
         // Earlier sessions, and one played back.

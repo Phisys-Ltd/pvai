@@ -32,7 +32,8 @@ struct Prompt {
     int typedFailures = 0; // typed checks that failed for it in a row (transient reasons do not count)
     std::optional<Clock::time_point> typedSince; // its first failed typed check; transient reasons give up only after a bound
     int returnFailures = 0; // Returns Claude Code did not take for it: the second one drops it
-    std::uint64_t id = 0; // pvai's number for an app's prompt ("q<id>" in `queue`, for `unqueue`); 0 for the daemon's own commands
+    std::uint64_t id = 0; // pvai's number for a prompt ("q<id>" in `queue`, for `unqueue`); Session::prompt gives every prompt one, a kept prompt brings its own
+    std::string origin; // who sent it: the device's fingerprint, "owner" for this host's own clients; empty for a prompt of the daemon itself
 };
 
 struct StartRequest {
@@ -251,6 +252,7 @@ protected:
     bool voiceTurn_ = false; // the running turn's prompt was spoken
     bool spokenLast_ = false; // the owner's last own prompt was spoken
     bool prompted_ = false;  // the running turn began with a prompt (promptVoice ran)
+    std::string turnOrigin_; // the running turn's prompt's `origin`; empty when no app's prompt started it
     // A turn starts with `text` as its prompt: spoken when it has the 🎙
     // mark; an agent message (`[Message `) goes on as the owner's last
     // prompt did, any other text is the owner typing and ends that.
@@ -258,7 +260,9 @@ protected:
     // one: its own flags decide (a 🎙 prompt is spoken, an agent message
     // changes nothing, any other text is the owner's), not the text, which
     // Claude Code may have wrapped (a paste).
-    void promptVoice(const std::string &text, const Prompt *typed = nullptr);
+    // The turn's origin is the prompt's, none without `typed`; `keepOrigin`
+    // leaves it as it was (the same prompt seen a second time).
+    void promptVoice(const std::string &text, const Prompt *typed = nullptr, bool keepOrigin = false);
     // A turn without a prompt (a background task or agent came back): it
     // is spoken when the owner's last prompt was.
     void wakeVoice() { voiceTurn_ = spokenLast_; }
@@ -268,7 +272,9 @@ protected:
         retry_ = nullptr;
         voiceTurn_ = false;
         prompted_ = false;
+        turnOrigin_.clear();
     }
+    json turnOrigin() const { return turnOrigin_.empty() ? json() : json(turnOrigin_); }
     json usage_;             // context window, rate limits, model, cost, version
     json mode_;              // the permission mode's id, null when unknown
     json effort_;            // the effort level, null when unknown

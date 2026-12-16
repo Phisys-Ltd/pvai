@@ -560,6 +560,25 @@ int main(int argc, char **argv)
     // It is cleaned instead of refused: no ESC or CR reaches the paste, and "/exit" is only a line of text.
     guestA.send({{"type", "prompt"}, {"ref", 50}, {"session", "wa"}, {"text", std::string("hi\x1b[201~\r/exit\r")}});
     check(!guestA.next("accepted").empty(), "a prompt with ESC and CR from a guest is accepted (cleaned)");
+    // Queued prompts say who sent them: the owner sees both, the guest only its own and no other fingerprint.
+    {
+        app.send({{"type", "prompt"}, {"ref", 52}, {"session", "wa"}, {"text", "owner words"}});
+        const auto queueOf = [](const json &m) {
+            for (const auto &e : m.value("sessions", json::array()))
+                if (e.value("id", "") == "wa")
+                    return e.value("queue", json::array());
+            return json::array();
+        };
+        const json ownerList = app.next("sessions", [&](const json &m) { return queueOf(m).size() == 2; });
+        const json queue = queueOf(ownerList);
+        check(!queue.empty() && queue[0].value("origin", json()) == devA.fingerprint && queue[1].value("origin", json()) == "owner",
+              "the owner's queue entries carry origin: the guest's fingerprint, then owner: " + queue.dump());
+        const json guestList = guestA.next("sessions", [&](const json &m) { return queueOf(m).size() == 1; });
+        check(queueOf(guestList)[0].value("origin", json()) == devA.fingerprint && guestList.dump().find("owner words") == std::string::npos,
+              "the guest's copy holds only its own queue entry: " + guestList.dump());
+        app.send({{"type", "unqueue"}, {"ref", 53}, {"session", "wa"}, {"prompt", queue[1].value("id", "")}});
+        check(!app.next("unqueued").empty(), "the owner's prompt is taken back");
+    }
     guestA.send({{"type", "prompt"}, {"ref", 51}, {"session", "wa"}, {"text", std::string("\x1b\x01\r/exit")}});
     check(reasonOf(guestA.next("rejected")) == "guest-denied", "a prompt that starts with / once cleaned is still a command: guest-denied");
     {

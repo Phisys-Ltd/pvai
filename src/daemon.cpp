@@ -1889,6 +1889,12 @@ private:
                     refreshVersions();
                 return;
             }
+            if (peer->tcp && !peer->device.empty() && (type == "pair" || type == "pair-request")) {
+                // A device that is paired (a guest too) pairs no second time.
+                rejectUnnumbered(peer, "already-paired");
+                peer->conn->closeAfterFlush();
+                return;
+            }
             peer->conn->send({{"type", "error"}, {"code", "auth"}, {"text", "hello first"}});
             peer->conn->closeAfterFlush();
             return;
@@ -2575,6 +2581,7 @@ private:
         prompt.voice = message.value("voice", false);
         prompt.ref = ref;
         prompt.agent = !header.empty();
+        prompt.origin = originOf(*peer);
         prompt.files = std::move(files);
         const std::string typedText = prompt.text;
         const std::vector<std::string> typedFiles = prompt.files;
@@ -4282,6 +4289,13 @@ private:
                             copy["dialog"] = nullptr;
                             copy["dialogInfo"] = nullptr;
                         }
+                        if (copy.contains("queue") && copy["queue"].is_array()) { // only the guest's own prompts, no other device's fingerprint
+                            json mine = json::array();
+                            for (const json &queued : copy["queue"])
+                                if (str(queued, "origin") == peer.device)
+                                    mine.push_back(queued);
+                            copy["queue"] = std::move(mine);
+                        }
                         list.push_back(std::move(copy));
                     }
             return json({{"type", "sessions"}, {"sessions", list}});
@@ -4303,6 +4317,15 @@ private:
             return std::nullopt;
         if (type == "attention" && !g.dialogs && dialogKind(str(message, "kind")))
             return std::nullopt;
+        if ((type == "say" || type == "attention") && message.contains("origin") && message["origin"].is_string()) {
+            // Another device's fingerprint is not the guest's to know: it hears "other".
+            const std::string origin = message["origin"].get<std::string>();
+            if (origin != "owner" && origin != peer.device) {
+                json copy = message;
+                copy["origin"] = "other";
+                return copy;
+            }
+        }
         if (type == "uploaded") { // the inbox path is the owner's; the uploader got it in its own answer
             json copy = message;
             copy.erase("path");
@@ -4351,6 +4374,13 @@ private:
     static std::string answerer(const Peer &peer)
     {
         return peer.deviceName.empty() ? "owner" : peer.deviceName;
+    }
+
+    // Who sent a prompt, as `origin` says: the paired device's fingerprint
+    // (a guest's too), "owner" for this host's own clients.
+    static std::string originOf(const Peer &peer)
+    {
+        return peer.device.empty() ? "owner" : peer.device;
     }
 
     // A dialog was answered: every app hears who did, and the history says so.

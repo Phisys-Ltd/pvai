@@ -287,7 +287,7 @@ void CodexSession::submit(const Prompt &prompt)
     state_ = "busy";
     turnPending_ = true;
     turnStartAnswered_ = false;
-    promptVoice(text);
+    promptVoice(text, &prompt);
     const std::string id = id_;
     Host &host = host_;
     // Codex's slash commands live in its TUI; /compact has a call of its own
@@ -996,7 +996,7 @@ void CodexSession::onNotification(const std::string &method, const json &params)
                 showAsync(asked);
         } else if (type == "userMessage")
             for (const auto &e : entries(item, 0))
-                promptVoice(str(e, "text"));
+                promptVoice(str(e, "text"), nullptr, true);
         else
             spawnedBy(item);
         pushEntries(entries(item, integer(params, "completedAtMs")));

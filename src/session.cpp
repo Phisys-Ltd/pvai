@@ -199,13 +199,14 @@ std::vector<std::string> Session::restoreArgs() const
 }
 
 // The app's prompts waiting in the queue, oldest first, for the app to list
-// and withdraw: `id`, the sender's `ref`, the text's first 200 bytes, `voice`.
+// and withdraw: `id`, the sender's `ref`, the text's first 200 bytes, `voice`, `origin`.
 json Session::queueView() const
 {
     json out = json::array();
     for (const auto &p : queue_)
         if (p.id != 0 && !p.modelSwitch)
-            out.push_back({{"id", "q" + std::to_string(p.id)}, {"ref", p.ref}, {"text", cut(p.text, 200)}, {"voice", p.voice}});
+            out.push_back({{"id", "q" + std::to_string(p.id)}, {"ref", p.ref}, {"text", cut(p.text, 200)}, {"voice", p.voice},
+                           {"origin", p.origin.empty() ? json() : json(p.origin)}});
     return out;
 }
 
@@ -308,8 +309,10 @@ bool Session::deliver()
     return true;
 }
 
-void Session::promptVoice(const std::string &raw, const Prompt *typed)
+void Session::promptVoice(const std::string &raw, const Prompt *typed, bool keepOrigin)
 {
+    if (!keepOrigin)
+        turnOrigin_ = typed ? typed->origin : std::string();
     const std::string text = stripPasteFrame(raw);
     if (typed) {
         if (typed->voice)
@@ -347,13 +350,13 @@ void Session::say(const std::string &answer, bool exact)
     // A 🔊 line is written for the ear: it is spoken whether the turn counts
     // as spoken or not. Without one, the turn decides as before.
     const bool voice = voiceTurn_ || (!exact && !text.empty() && !speakLine(answer).empty());
-    host_.broadcast({{"type", "say"}, {"session", id_}, {"text", text}, {"voice", voice}});
+    host_.broadcast({{"type", "say"}, {"session", id_}, {"text", text}, {"voice", voice}, {"origin", turnOrigin()}});
     turnOver();
 }
 
 void Session::attention(const std::string &kind, const std::string &text)
 {
-    host_.broadcast({{"type", "attention"}, {"session", id_}, {"kind", kind}, {"text", text}});
+    host_.broadcast({{"type", "attention"}, {"session", id_}, {"kind", kind}, {"text", text}, {"origin", turnOrigin()}});
 }
 
 void Session::loginAttention(const std::string &text)
