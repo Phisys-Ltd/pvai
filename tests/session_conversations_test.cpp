@@ -117,6 +117,18 @@ int main(int argc, char **argv)
     a.send({{"type", "stop"}, {"ref", 22}, {"session", fresh2}});
     check(!a.next("sessions", [&](const json &m) { return sessionIn(m, fresh2).empty(); }, 5000).empty(), "and it still stops");
 
+    // A stop right after `started`, before the wrapper has registered: the
+    // stop wins. It is answered, and the late wrapper is told to end, so the
+    // session never shows up and Claude Code never runs.
+    fs::remove(bin + "/claude.args");
+    a.send({{"type", "start"}, {"ref", 23}, {"assistant", "claude"}, {"cwd", project}});
+    const std::string early = a.next("started", [](const json &m) { return m.value("ref", 0) == 23; }).value("session", "");
+    check(!early.empty(), "a session is started");
+    a.send({{"type", "stop"}, {"ref", 24}, {"session", early}});
+    check(a.next("stopping", [&](const json &m) { return m.value("ref", 0) == 24; }).value("session", "") == early, "a stop before the wrapper registered is answered");
+    check(a.next("sessions", [&](const json &m) { return !sessionIn(m, early).empty(); }, 3000).empty(), "the late wrapper does not bring the session back");
+    check(readFile(bin + "/claude.args").empty(), "and Claude Code never ran for it");
+
     // 0.5.61: a detached session under an older pvai run: the restart ends
     // that wrapper, and one of the installed pvai takes over the same id
     // and conversation.

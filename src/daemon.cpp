@@ -1998,11 +1998,12 @@ private:
             peer->conn->closeAfterFlush();
             return;
         }
-        if (!restoreWrapperRegistered(id)) { // the terminal came too late: the restore went detached
+        if (!restoreWrapperRegistered(id)) { // the terminal came too late, or `stop` came before this register
             peer->conn->send({{"type", "terminate"}});
             peer->conn->closeAfterFlush();
             return;
         }
+        starting_.erase(id);
         peer->kind = Kind::Wrapper;
         peer->sessionId = id;
         addSession(claude_->attach(*peer->conn, message));
@@ -2036,7 +2037,10 @@ private:
             return;
         }
         const auto serial = peer->serial;
-        chosen->start(request, [this, serial, ref](const std::string &id, const std::string &reason) {
+        const bool wrapped = chosen->name() == "claude"; // its `pvai run` registers after `started`
+        chosen->start(request, [this, serial, ref, wrapped](const std::string &id, const std::string &reason) {
+            if (wrapped && reason.empty())
+                starting_[id] = Clock::now();
             Peer *peer = peerBySerial(serial);
             if (!peer)
                 return;
@@ -2357,6 +2361,10 @@ private:
         const std::string id = message.value("session", "");
         const std::string who = peer->deviceName.empty() ? std::string("local client") : "\"" + peer->deviceName + "\"";
         Session *session = this->session(id);
+        if (!session && stopBeforeRegister(id)) {
+            peer->conn->send({{"type", "stopping"}, {"ref", ref}, {"session", id}, {"force", true}});
+            return;
+        }
         if (!session)
             return reject(peer, ref, id, "unknown-session");
         const auto target = session->processRef();
@@ -2439,6 +2447,10 @@ private:
         const json ref = member(message, "ref");
         const std::string id = message.value("session", "");
         Session *session = this->session(id);
+        if (!session && std::string(command.type) == "stop" && stopBeforeRegister(id)) {
+            peer->conn->send({{"type", command.okType}, {"ref", ref}, {"session", id}});
+            return;
+        }
         if (!session)
             return reject(peer, ref, id, "unknown-session");
         if (std::string(command.type) == "unqueue") {
@@ -3215,6 +3227,20 @@ private:
         logLine("restore: " + launch.restorable.record.assistant + " " + launch.restorable.token + " is session " + sessionId + " in " + launch.terminal);
         restoreItemDone(launch.job, launch.index,
                         {{"id", launch.restorable.token}, {"ok", true}, {"as", "terminal"}, {"session", sessionId}, {"terminal", launch.terminal}});
+    }
+
+    // `stop` for a session `start` answered and whose `pvai run` has not
+    // registered yet: the stop wins, the wrapper is told to terminate when it
+    // registers (see registerWrapper). false: no such pending start.
+    bool stopBeforeRegister(const std::string &id)
+    {
+        const auto now = Clock::now();
+        std::erase_if(starting_, [&](const auto &entry) { return now - entry.second > kStartingGrace; });
+        if (!starting_.erase(id))
+            return false;
+        abandoned_.insert(id);
+        logLine(id + ": stopped before its pvai run registered; it is told to end when it does");
+        return true;
     }
 
     // A wrapper registered: whether it is one a terminal was opened for. false: it was given up on.
@@ -4871,6 +4897,8 @@ private:
     std::set<std::string> deliberate_;             // sessions ended by the owner's `stop`
     std::vector<PendingLaunch> launches_;
     std::vector<PendingTake> takes_;
+    std::map<std::string, Clock::time_point> starting_; // started by `start`, wrapper not registered yet
+    static constexpr std::chrono::seconds kStartingGrace{120};
     std::set<std::string> abandoned_;              // wrapper ids of terminals that opened too late
     std::map<unsigned, RestoreJob> restoreJobs_;
     unsigned restoreJobSeq_ = 0;
