@@ -19,10 +19,26 @@
 
 namespace pvai {
 
-// The one file a shell command shows, such as `sed -n 1,40p src/a.cpp`, so
-// that an app can colour its output; empty when the command names none or
-// several.
+// The words of a shell command that look like files (a name with an
+// extension, such as src/a.cpp or README.md), each once, in the order
+// given, at most kMaxCommandFiles: what an app can colour the output by.
+constexpr std::size_t kMaxCommandFiles = 8;
+std::vector<std::string> commandFiles(const std::string &command);
+
+// The one file a shell command shows, such as `sed -n 1,40p src/a.cpp`;
+// empty when the command names none or several.
 std::string commandFile(const std::string &command);
+
+// A tool entry's `file` (exactly one) and `files` (when there are several).
+void setCommandFiles(json &entry, const std::string &command);
+
+// What an edit changed, as a unified diff an app shows in red and green;
+// empty when the record holds no change. Claude Code's Edit, MultiEdit and
+// Write keep it in the transcript line's `toolUseResult` (`structuredPatch`,
+// or `content` for a new file); Codex's fileChange item in `changes`
+// (`path`, `kind`, `diff`).
+std::string editDiff(const json &toolUseResult);
+std::string fileChangeDiff(const json &changes);
 
 // A prompt nobody typed: a user line Claude Code wrote itself (reminders,
 // task notifications, command echoes and output, ! shell input and output),

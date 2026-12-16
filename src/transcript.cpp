@@ -247,11 +247,11 @@ void forEachLine(const std::string &path, std::size_t maxBytes, std::size_t maxL
         line(current);
 }
 
-std::string commandFile(const std::string &command)
+std::vector<std::string> commandFiles(const std::string &command)
 {
-    std::string found;
+    std::vector<std::string> found;
     std::size_t at = 0;
-    while (at < command.size()) {
+    while (at < command.size() && found.size() < kMaxCommandFiles) {
         const std::size_t end = std::min(command.find_first_of(" \t\n|;&<>()", at), command.size());
         std::string word = command.substr(at, end - at);
         at = end + 1;
@@ -268,11 +268,96 @@ std::string commandFile(const std::string &command)
         if (!std::all_of(ext.begin(), ext.end(), [](unsigned char c) { return std::isalnum(c); })
             || std::all_of(ext.begin(), ext.end(), [](unsigned char c) { return std::isdigit(c); }))
             continue;
-        if (!found.empty() && found != word)
-            return {};
-        found = word;
+        if (std::find(found.begin(), found.end(), word) == found.end())
+            found.push_back(std::move(word));
     }
     return found;
+}
+
+std::string commandFile(const std::string &command)
+{
+    const std::vector<std::string> files = commandFiles(command);
+    return files.size() == 1 ? files.front() : std::string();
+}
+
+namespace {
+
+// Every line of `text` with `mark` in front, for a file added or deleted whole.
+std::string marked(const std::string &text, char mark)
+{
+    std::string out;
+    std::size_t at = 0;
+    while (at < text.size()) {
+        const std::size_t nl = std::min(text.find('\n', at), text.size());
+        out += mark;
+        out.append(text, at, nl - at);
+        out += '\n';
+        at = nl + 1;
+    }
+    return out;
+}
+
+std::string header(const std::string &from, const std::string &to)
+{
+    return "--- " + from + "\n+++ " + to + "\n";
+}
+
+} // namespace
+
+std::string editDiff(const json &result)
+{
+    if (!result.is_object())
+        return {};
+    const std::string path = str(result, "filePath");
+    std::string out;
+    if (const json patch = member(result, "structuredPatch"); patch.is_array())
+        for (const auto &hunk : patch) {
+            if (!hunk.is_object() || !hunk.contains("lines") || !hunk["lines"].is_array())
+                continue;
+            out += "@@ -" + std::to_string(hunk.value("oldStart", 0)) + "," + std::to_string(hunk.value("oldLines", 0)) + " +"
+                 + std::to_string(hunk.value("newStart", 0)) + "," + std::to_string(hunk.value("newLines", 0)) + " @@\n";
+            for (const auto &l : hunk["lines"])
+                if (l.is_string())
+                    out += l.get<std::string>() + "\n";
+        }
+    if (out.empty() && str(result, "type") == "create" && !str(result, "content").empty())
+        return header("/dev/null", path) + "@@ -0,0 +1 @@\n" + marked(str(result, "content"), '+');
+    return out.empty() ? out : header(path, path) + out;
+}
+
+std::string fileChangeDiff(const json &changes)
+{
+    std::string out;
+    if (!changes.is_array())
+        return out;
+    for (const auto &change : changes) {
+        if (!change.is_object())
+            continue;
+        const std::string path = str(change, "path"), diff = str(change, "diff");
+        if (diff.empty())
+            continue;
+        const std::string kind = str(member(change, "kind"), "type");
+        if (kind == "add")
+            out += header("/dev/null", path) + "@@ -0,0 +1 @@\n" + marked(diff, '+');
+        else if (kind == "delete")
+            out += header(path, "/dev/null") + "@@ -1 +0,0 @@\n" + marked(diff, '-');
+        else {
+            const std::string movedTo = str(member(change, "kind"), "move_path");
+            out += (diff.rfind("--- ", 0) == 0 ? "" : header(path, movedTo.empty() ? path : movedTo)) + diff;
+            if (out.back() != '\n')
+                out += '\n';
+        }
+    }
+    return out;
+}
+
+void setCommandFiles(json &entry, const std::string &command)
+{
+    const std::vector<std::string> files = commandFiles(command);
+    if (files.size() == 1)
+        entry["file"] = files.front();
+    else if (files.size() > 1)
+        entry["files"] = files;
 }
 
 namespace {
@@ -911,18 +996,18 @@ void TranscriptTail::take(const json &line, std::vector<json> &out)
             const json input = member(block, "input");
             json entry = {{"kind", "tool"}, {"tool", name}, {"text", toolSummary(input)}};
             // The file whose content the result shows.
-            const std::string file = !input.is_object() ? std::string()
-                                     : name == "Read" ? str(input, "file_path")
-                                     : name == "Bash" ? commandFile(str(input, "command"))
-                                                      : std::string();
-            if (!file.empty())
-                entry["file"] = file;
+            if (input.is_object() && name == "Read" && !str(input, "file_path").empty())
+                entry["file"] = str(input, "file_path");
+            else if (input.is_object() && name == "Bash")
+                setCommandFiles(entry, str(input, "command"));
             emit(std::move(entry));
         } else if (type == "user" && kind == "tool_result") {
             const auto it = toolNames_.find(str(block, "tool_use_id"));
-            emit({{"kind", "result"}, {"tool", it == toolNames_.end() ? "" : it->second},
-                  {"error", flag(block, "is_error")},
-                  {"text", cut(resultText(member(block, "content")), kMaxResult)}});
+            const bool error = flag(block, "is_error");
+            // An edit shows what it changed rather than "The file … has been updated".
+            const std::string diff = error ? std::string() : editDiff(member(line, "toolUseResult"));
+            emit({{"kind", "result"}, {"tool", it == toolNames_.end() ? "" : it->second}, {"error", error},
+                  {"text", cut(diff.empty() ? resultText(member(block, "content")) : diff, kMaxResult)}});
         }
     }
 }

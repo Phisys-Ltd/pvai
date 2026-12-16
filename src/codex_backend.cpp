@@ -815,10 +815,11 @@ std::vector<json> CodexSession::entries(const json &item, long long ms)
             entry["id"] = id + suffix;
         out.push_back(std::move(entry));
     };
-    auto tool = [&](const std::string &name, const std::string &text, const std::string &file = {}) {
+    // A shell command also names the files its output shows (setCommandFiles).
+    auto tool = [&](const std::string &name, const std::string &text, const std::string &command = {}) {
         json entry = {{"kind", "tool"}, {"tool", name}, {"text", cut(text, 300)}};
-        if (!file.empty())
-            entry["file"] = file;
+        if (!command.empty())
+            setCommandFiles(entry, command);
         emit(std::move(entry));
     };
     auto result = [&](const std::string &name, const std::string &text, bool error) {
@@ -845,7 +846,7 @@ std::vector<json> CodexSession::entries(const json &item, long long ms)
         if (item.contains("commandActions") && item["commandActions"].is_array() && item["commandActions"].size() == 1)
             if (const std::string action = str(item["commandActions"][0], "command"); !action.empty())
                 command = action;
-        tool("shell", command, commandFile(command));
+        tool("shell", command, command);
         std::string output = str(item, "aggregatedOutput");
         if (const auto it = outputs_.find(id); it != outputs_.end()) {
             if (output.empty())
@@ -864,6 +865,8 @@ std::vector<json> CodexSession::entries(const json &item, long long ms)
         const std::string status = str(item, "status");
         if (status == "failed" || status == "declined")
             result("edit", status, true);
+        else if (status == "completed")
+            result("edit", fileChangeDiff(member(item, "changes")), false);
     } else if (type == "mcpToolCall" || type == "dynamicToolCall") {
         const std::string name = type == "mcpToolCall" ? str(item, "server") + "." + str(item, "tool") : str(item, "tool");
         tool(name, member(item, "arguments").dump());

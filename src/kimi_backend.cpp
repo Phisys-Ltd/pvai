@@ -273,8 +273,7 @@ void KimiSession::onUpdate(const json &update)
         const std::string text = toolText(update);
         json entry = {{"kind", "tool"}, {"tool", name}, {"text", cut(text, 300)}, {"id", id}, {"time", updateTime(update, replaying_)}};
         if (name == "shell")
-            if (const std::string file = commandFile(text); !file.empty())
-                entry["file"] = file;
+            setCommandFiles(entry, text);
         pushEntries({std::move(entry)});
         const std::string status = str(update, "status");
         if (status == "completed" || status == "failed")

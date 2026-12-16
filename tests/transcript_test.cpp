@@ -7,6 +7,7 @@
 #include <fstream>
 #include <string>
 #include <unistd.h>
+#include <vector>
 
 namespace {
 
@@ -22,6 +23,43 @@ std::string userLine(int n, const std::string &text)
 
 int main()
 {
+    // The files a shell command shows, for the app's colours.
+    using pvai::commandFiles;
+    check(commandFiles("sed -n 1,40p src/a.cpp") == std::vector<std::string>{"src/a.cpp"}, "one file");
+    check(commandFiles("sed -n 1,9p src/a.cpp; grep -n x src/b.h | head; cat src/a.cpp")
+              == std::vector<std::string>{"src/a.cpp", "src/b.h"},
+          "several files, each once, in order");
+    check(commandFiles("ls -la *.cpp $HOME/x.txt --out=a.md 1.5 .bashrc v2.") .empty(), "patterns, variables, options, numbers");
+    check(pvai::commandFile("sed -n 1,9p a.cpp; cat b.cpp").empty() && pvai::commandFile("cat 'notes.md'") == "notes.md",
+          "commandFile only for exactly one");
+    {
+        pvai::json one, two;
+        pvai::setCommandFiles(one, "nl -ba src/a.cpp");
+        pvai::setCommandFiles(two, "sed -n 1,9p a.cpp; cat CMakeLists.txt");
+        check(one.value("file", "") == "src/a.cpp" && !one.contains("files"), "one file goes in file");
+        check(!two.contains("file") && two["files"] == pvai::json({"a.cpp", "CMakeLists.txt"}), "several go in files");
+    }
+
+    // What an edit changed, as a diff.
+    {
+        const pvai::json edit = {{"filePath", "/w/a.cpp"},
+                                 {"structuredPatch", {{{"oldStart", 5}, {"oldLines", 2}, {"newStart", 5}, {"newLines", 2},
+                                                       {"lines", {" keep", "-old", "+new"}}}}}};
+        check(pvai::editDiff(edit) == "--- /w/a.cpp\n+++ /w/a.cpp\n@@ -5,2 +5,2 @@\n keep\n-old\n+new\n", "Edit's hunks");
+        check(pvai::editDiff({{"type", "create"}, {"filePath", "/w/n.md"}, {"content", "# T\nx"}, {"structuredPatch", pvai::json::array()}})
+                  == "--- /dev/null\n+++ /w/n.md\n@@ -0,0 +1 @@\n+# T\n+x\n",
+              "Write of a new file");
+        check(pvai::editDiff({{"stdout", "x"}}).empty() && pvai::editDiff(pvai::json()).empty(), "no edit, no diff");
+        const pvai::json changes = {{{"path", "/w/a.cpp"}, {"kind", {{"type", "update"}, {"move_path", nullptr}}}, {"diff", "@@ -1 +1 @@\n-a\n+b"}},
+                                    {{"path", "/w/n.txt"}, {"kind", {{"type", "add"}}}, {"diff", "hi\n"}},
+                                    {{"path", "/w/old.txt"}, {"kind", {{"type", "delete"}}}, {"diff", "bye\n"}}};
+        check(pvai::fileChangeDiff(changes)
+                  == "--- /w/a.cpp\n+++ /w/a.cpp\n@@ -1 +1 @@\n-a\n+b\n"
+                     "--- /dev/null\n+++ /w/n.txt\n@@ -0,0 +1 @@\n+hi\n"
+                     "--- /w/old.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-bye\n",
+              "Codex's update, add and delete");
+    }
+
     using pvai::isMachinePrompt;
     check(isMachinePrompt("<system-reminder>\nx</system-reminder>"), "a reminder is the machine's");
     check(isMachinePrompt("<task-notification>\n<task-id>a</task-id>"), "a task notification is the machine's");
