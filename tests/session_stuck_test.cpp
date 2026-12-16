@@ -285,7 +285,8 @@ int main(int argc, char **argv)
         check(a.next("delivered", [](const json &m) { return m.value("ref", 0) == 86; }, 300).empty(), "and it is not taken as delivered");
         sw.send({{"type", "snapshot"}, {"screen", "vier"}});
         check(!sw.next("clear", {}, 2000).empty(), "the box is emptied: typed again, the prompt is not added to its copy");
-        check(!waitSession(a, "wstuck", [](const json &s) { return s.value("dialog", json()) == "screen"; }).empty(), "the owner sees the screen");
+        check(!waitSession(a, "wstuck", [](const json &s) { return s.value("dialog", json()) == "undelivered"; }).empty(),
+              "no dialog on the screen: the vanished prompt is undelivered, not a screen dialog");
         // The owner presses Return in the terminal on a box that held the
         // copy twice (before the clear above): it went out, not typed again
         hook("wstuck", {{"hook_event_name", "UserPromptSubmit"}, {"session_id", "stuck-1"}, {"prompt", vierText + vierText}});

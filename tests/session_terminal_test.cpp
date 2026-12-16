@@ -430,13 +430,14 @@ int main(int argc, char **argv)
         ver.send({{"type", "typed"}, {"ok", true}});
         check(!ver.next("snapshot", {}, 27000).empty(), "no UserPromptSubmit in time: the daemon asks for the screen");
         ver.send({{"type", "snapshot"}, {"screen", "zwei\nNot logged in"}});
-        blocked = waitSession(a, "wver", [](const json &s) { return s.value("dialog", json()) == "screen"; });
-        check(sub(blocked, "dialogInfo").value("text", "") == "zwei\nNot logged in" && blocked.value("queued", 0) == 1,
-              "the owner sees the screen, the prompt waits: " + blocked.dump());
+        // No dialog on the screen (the footer is no dialog): the vanished prompt
+        // is undelivered, the owner can send it again.
+        blocked = waitSession(a, "wver", [](const json &s) { return s.value("dialog", json()) == "undelivered"; });
+        check(sub(blocked, "dialogInfo").value("reason", "") == "return-ignored" && blocked.value("queued", 0) == 1,
+              "undelivered, the prompt waits: " + blocked.dump());
         ver.send({{"type", "screen"}, {"dialog", nullptr}, {"prompt", true}});
         check(ver.next("type", {}, 800).empty(), "a free prompt alone does not type it again");
-        a.send({{"type", "answer"}, {"ref", 32}, {"session", "wver"}, {"choice", "key:esc"}});
-        check(ver.next("keys").value("data", "") == "\x1b", "the owner answers");
+        a.send({{"type", "answer"}, {"ref", 32}, {"session", "wver"}, {"choice", "allow"}});
         typing = ver.next("type");
         check(typing.value("text", "") == "zwei" && typing.value("verify", false), "then it goes in again");
         ver.send({{"type", "screen"}, {"dialog", "?"}, {"prompt", false}});

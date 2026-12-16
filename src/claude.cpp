@@ -1658,7 +1658,13 @@ void ClaudeSession::onSnapshot(const std::string &screen)
     // The owner sees the screen as it was.
     if (canClear_)
         wrapper_.send({{"type", "clear"}});
-    notDelivered(screen, false);
+    // Nothing on the screen is a dialog: the prompt was typed, the Return
+    // went, and it vanished without a turn. That is an undelivered prompt the
+    // owner can send again, not a dialog nobody can see.
+    if (screenText_.empty())
+        notDeliveredByReturn(screen, "");
+    else
+        notDelivered(screen, false);
 }
 
 // A prompt Claude Code took after the check had said no (a screen read
