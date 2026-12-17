@@ -1,3 +1,13 @@
+pvai (0.12.1-1) trixie; urgency=medium
+
+  * The app sees who sent the prompt of a turn: say, attention and queue entries carry its origin; a guest sees only its own queued prompts; the app can take a queued prompt back (unqueue).
+  * History: a shell command names every file it touches, edits (also Kimi's) come as unified diffs with correct hunk headers, subagent reports and diffs are kept up to 32 KiB, Codex subagents show.
+  * An agent message is delivered once per release; a device that pairs again is told it is already paired.
+  * A prompt that vanished after its Return with no dialog on the screen counts as undelivered; a stop that comes before the wrapper registered ends the session for good.
+  * Windows: the MSI replaces the programs even when an older pvai.exe looks modified.
+
+ -- Marius Schumacher <marius.schumacher@phisys.com>  Thu, 17 Dec 2026 12:00:00 +0100
+
 pvai (0.12.0-1) trixie; urgency=medium
 
   * After a reboot the app (owner devices) is offered the sessions that were running and can resume them; pvai run in a terminal asks which restorable session to continue, and --new (pvai run, pvai codex) starts a fresh one instead.

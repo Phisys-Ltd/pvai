@@ -5,7 +5,7 @@
 # %%{_docdir}/pvai/contrib (docs/INSTALL.md says how to use them).
 
 Name:           pvai
-Version:        0.12.0
+Version:        0.12.1
 Release:        1%{?dist}
 Summary:        Claude Code and Codex sessions reachable by voice (PhiVoice AI host side)
 License:        Apache-2.0 AND MIT
@@ -59,6 +59,9 @@ cp -a contrib/firewalld contrib/fail2ban contrib/ufw %{buildroot}%{_docdir}/%{na
 %{_bindir}/pvai
 
 %changelog
+* Thu Dec 17 2026 Marius Schumacher <marius.schumacher@phisys.com> - 0.12.1-1
+- New upstream release 0.12.1
+
 * Tue Dec 15 2026 Marius Schumacher <marius.schumacher@phisys.com> - 0.12.0-1
 - New upstream release 0.12.0
 
