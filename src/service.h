@@ -28,8 +28,13 @@ bool startServiceDaemon();
 // The unit or plist `text` with the program path replaced by `exe`, nullopt
 // when it holds that path already (or is not recognised). *old: the path in it.
 std::optional<std::string> retargetService(const std::string &text, bool plist, const std::string &exe, std::string *old = nullptr);
+// A LaunchAgent plist pvai wrote before 0.12.2, with the app association
+// (AssociatedBundleIdentifiers) added after its Label; nullopt when it has one
+// already or is not pvai's.
+std::optional<std::string> associateAppInPlist(const std::string &text);
 // When an installed service file names another binary than stableExe() (a
 // Homebrew upgrade moved it), rewrites that one path and prints one line.
+// On macOS an older plist also gets the app association (associateAppInPlist).
 // Nothing is reloaded or restarted: it takes effect at the next daemon restart.
 void refreshServiceBinary();
 // Windows: the logon task also runs every minute to bring a crashed daemon

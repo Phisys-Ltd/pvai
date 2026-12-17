@@ -213,6 +213,18 @@ int main(int, char **argv)
         const std::string plist = launchAgentPlist("/old/pvai", "/Users/me", "/tmp/log");
         const auto moved = retargetService(plist, true, "/new/pvai");
         check(moved && *moved == launchAgentPlist("/new/pvai", "/Users/me", "/tmp/log"), "the plist's program is replaced");
+
+        // A plist from before the app association gets it after its Label, once.
+        check(plist.find("<string>com.phisys.PhiVoiceAI</string>") != std::string::npos, "the plist names the app");
+        check(!associateAppInPlist(plist), "a current plist is left alone");
+        const std::string assoc = "    <key>AssociatedBundleIdentifiers</key>\n    <array>\n"
+                                  "        <string>com.phisys.PhiVoiceAI</string>\n    </array>\n";
+        std::string older = plist;
+        older.erase(older.find(assoc), assoc.size());
+        const auto associated = associateAppInPlist(older);
+        check(associated && *associated == plist, "an older plist gets the association after its Label");
+        check(!associateAppInPlist("<plist><dict><key>Label</key><string>com.phisys.pvai</string>\n</dict></plist>"),
+              "a plist pvai did not write is left alone");
     }
 
     // ---- install-hooks: quoted command, older entries (bare path, other path) replaced, not doubled.

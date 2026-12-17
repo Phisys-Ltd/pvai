@@ -23,6 +23,14 @@
 namespace pvai {
 
 constexpr const char *kLaunchLabel = "com.phisys.pvai";
+// Login Items in System Settings shows a bare program as its signer with an
+// empty icon; with the PhiVoice AI app (same team) installed it shows that
+// app's name and icon instead (macOS 13+).
+constexpr const char *kAppAssociation =
+    "    <key>AssociatedBundleIdentifiers</key>\n"
+    "    <array>\n"
+    "        <string>com.phisys.PhiVoiceAI</string>\n"
+    "    </array>\n";
 #ifdef _WIN32
 constexpr const char *kTaskName = "pvai"; // the Task Scheduler task
 #endif
@@ -135,6 +143,7 @@ std::string launchAgentPlist(const std::string &exe, const std::string &home, co
         "<dict>\n"
         "    <key>Label</key>\n"
         "    <string>" + std::string(kLaunchLabel) + "</string>\n"
+        + std::string(kAppAssociation) +
         "    <key>ProgramArguments</key>\n"
         "    <array>\n"
         "        <string>" + esc(exe) + "</string>\n"
@@ -573,6 +582,19 @@ std::optional<std::string> retargetService(const std::string &text, bool plist, 
     return text.substr(0, at) + unitValue(exe) + text.substr(end);
 }
 
+std::optional<std::string> associateAppInPlist(const std::string &text)
+{
+    if (text.find("Written by pvai install-service") == std::string::npos
+        || text.find("<key>AssociatedBundleIdentifiers</key>") != std::string::npos)
+        return std::nullopt;
+    const std::string label = std::string("<string>") + kLaunchLabel + "</string>\n";
+    const auto at = text.find(label, text.find("<key>Label</key>"));
+    if (at == std::string::npos)
+        return std::nullopt;
+    const auto after = at + label.size();
+    return text.substr(0, after) + kAppAssociation + text.substr(after);
+}
+
 void refreshServiceBinary()
 {
 #ifdef _WIN32
@@ -588,24 +610,34 @@ void refreshServiceBinary()
     std::string text;
     if (!readWholeFile(path, text))
         return;
+    bool associated = false;
+    if (plist)
+        if (auto added = associateAppInPlist(text)) {
+            text = std::move(*added);
+            associated = true;
+        }
     const std::string self = selfExe();
     const std::string stable = stableExe(self);
     std::string old;
-    const auto fresh = retargetService(text, plist, stable, &old);
-    if (!fresh)
-        return;
-    // A build run from somewhere else (a work tree) must not take the service
-    // over: only a program that is installed (it has a stable link), or a
-    // service whose binary is gone, or is this very file, is followed.
-    struct stat oldStat, selfStat;
-    const bool oldThere = ::stat(old.c_str(), &oldStat) == 0;
-    const bool same = oldThere && ::stat(self.c_str(), &selfStat) == 0 && oldStat.st_dev == selfStat.st_dev && oldStat.st_ino == selfStat.st_ino;
-    if (stable == self && oldThere && !same)
+    auto fresh = retargetService(text, plist, stable, &old);
+    if (fresh) {
+        // A build run from somewhere else (a work tree) must not take the service
+        // over: only a program that is installed (it has a stable link), or a
+        // service whose binary is gone, or is this very file, is followed.
+        struct stat oldStat, selfStat;
+        const bool oldThere = ::stat(old.c_str(), &oldStat) == 0;
+        const bool same = oldThere && ::stat(self.c_str(), &selfStat) == 0 && oldStat.st_dev == selfStat.st_dev && oldStat.st_ino == selfStat.st_ino;
+        if (stable == self && oldThere && !same)
+            fresh.reset();
+    }
+    if (!fresh && !associated)
         return;
     AtomicOptions options;
     options.mode = 0644;
-    if (writeAtomically(path, *fresh, options) != Written::Ok)
+    if (writeAtomically(path, fresh ? *fresh : text, options) != Written::Ok)
         return;
+    if (!fresh)
+        return; // the association shows in System Settings after the agent's next load (login)
     std::fprintf(stderr, "pvai: %s now starts %s (was %s); it takes effect at the next daemon restart\n", path.c_str(), stable.c_str(), old.c_str());
 }
 
