@@ -58,9 +58,9 @@ int main()
             longOld += std::to_string(i) + "\n";
             longNew += (i == 2 ? "two" : i == 19 ? "nineteen" : std::to_string(i)) + "\n";
         }
-        const std::string far = pvai::unifiedDiff("f", longOld, longNew);
-        check(far == "--- f\n+++ f\n@@ -1,5 +1,5 @@\n 1\n-2\n+two\n 3\n 4\n 5\n@@ -16,5 +16,5 @@\n 16\n 17\n 18\n-19\n+nineteen\n 20\n",
-              "unifiedDiff: two hunks: " + far);
+        const std::string twoHunks = pvai::unifiedDiff("f", longOld, longNew);
+        check(twoHunks == "--- f\n+++ f\n@@ -1,5 +1,5 @@\n 1\n-2\n+two\n 3\n 4\n 5\n@@ -16,5 +16,5 @@\n 16\n 17\n 18\n-19\n+nineteen\n 20\n",
+              "unifiedDiff: two hunks: " + twoHunks);
         check(pvai::unifiedDiff("/w/n", "", "a\nb\n") == "--- /w/n\n+++ /w/n\n@@ -0,0 +1,2 @@\n+a\n+b\n", "unifiedDiff: a new file");
         check(pvai::unifiedDiff("/w/n", "a\n", "") == "--- /w/n\n+++ /w/n\n@@ -1,1 +0,0 @@\n-a\n", "unifiedDiff: an emptied file");
         check(pvai::unifiedDiff("/w/n", "a\nb\n", "a\nb\n").empty(), "unifiedDiff: equal texts, no diff");
