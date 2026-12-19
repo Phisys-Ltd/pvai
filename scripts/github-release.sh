@@ -10,6 +10,7 @@
 #   pvai_X.Y.Z-1_{amd64,arm64}.deb              (trixie; dbgsym excluded)
 #   pvai_X.Y.Z-1~noble1_{amd64,arm64}.deb       (noble, local name)
 #   pvai-X.Y.Z-linux-{amd64,arm64}.tar.gz   (scripts/linux-static.sh)
+#   pvai-X.Y.Z.pkg and pvai-X.Y.Z-x64.msi[.sha256]
 # plus a SHA256SUMS over them. GitHub renames "~" to "." in asset names, so
 # the noble debs are uploaded as pvai_X.Y.Z-1.noble1_ARCH.deb and SHA256SUMS
 # lists those names (the files in DIR are left alone). Re-running replaces
@@ -27,10 +28,11 @@ Usage: GITHUB_TOKEN=... scripts/github-release.sh --tag vX.Y.Z --artifacts DIR [
 
   --tag vX.Y.Z      the tag (must exist on GitHub, or be created by the
                     release from the default branch's head when it does not)
-  --artifacts DIR   directory with the .deb files and linux tarballs (also found one
-                    folder down, e.g. build-artifacts/pvai-X-noble/raw)
+  --artifacts DIR   directory with .deb files, Linux tarballs, macOS package,
+                    Windows installer and checksum sidecar (also found one folder
+                    down, e.g. build-artifacts/pvai-X-noble/raw)
   --draft           create the release as a draft (an existing one is kept as is)
-  --dry-run         list what would be uploaded, touch nothing
+  --dry-run         preview assets, SHA256SUMS and notes; do not upload
 USAGE
 }
 
@@ -53,12 +55,15 @@ $DRY || [[ -n "${GITHUB_TOKEN:-}" ]] || { echo "Set GITHUB_TOKEN in the environm
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-# Assets: the debs of this version (no dbgsym, which is .ddeb) and the static
-# tarballs, found in DIR or one folder below it (raw/ of a build artifacts dir).
+# Assets: versioned debs (no dbgsym, which is .ddeb), static tarballs, macOS
+# package, Windows installer and its checksum sidecar, found in DIR or one
+# folder below it (raw/ of a build artifacts dir).
 ASSETS=()
 while IFS= read -r f; do ASSETS+=("$f"); done < <(
-    find "$DIR" -maxdepth 2 -type f \( -name "pvai_$VERSION-*.deb" \
-        -o -name "pvai-$VERSION-linux-amd64.tar.gz" -o -name "pvai-$VERSION-linux-arm64.tar.gz" \) | sort)
+    find "$DIR" -maxdepth 2 -type f ! -name '*dbgsym*.deb' \( -name "pvai_$VERSION-*.deb" \
+        -o -name "pvai-$VERSION-linux-amd64.tar.gz" -o -name "pvai-$VERSION-linux-arm64.tar.gz" \
+        -o -name "pvai-$VERSION.pkg" -o -name "pvai-$VERSION-x64.msi" \
+        -o -name "pvai-$VERSION-x64.msi.sha256" \) | sort)
 [[ ${#ASSETS[@]} -gt 0 ]] || { echo "No assets for $VERSION in $DIR" >&2; exit 1; }
 # The name GitHub keeps for an asset: it turns "~" into ".".
 ghname() { local n; n="$(basename "$1")"; printf '%s\n' "${n//\~/.}"; }
@@ -78,6 +83,7 @@ NOTES="$(awk -v v="($VERSION-" '
 # SHA256SUMS over the assets under their GitHub names (checked with
 # sha256sum -c next to the downloaded assets).
 WORKTMP="$(mktemp -d)"
+trap 'rm -rf "${WORKTMP:-}" /tmp/pvai-release.$$' EXIT
 SUMS="$WORKTMP/SHA256SUMS"
 for f in "${ASSETS[@]}"; do
     read -r sum _ < <(sha256sum "$f")
@@ -87,7 +93,7 @@ ASSETS+=("$SUMS")
 
 echo "Release $TAG of $REPO_SLUG, assets:"
 for f in "${ASSETS[@]}"; do printf '  %s\n' "$(ghname "$f")"; done
-if $DRY; then echo "--- notes ---"; echo "$NOTES"; exit 0; fi
+if $DRY; then echo "--- SHA256SUMS ---"; cat "$SUMS"; echo "--- notes ---"; echo "$NOTES"; exit 0; fi
 
 # The token goes in a curl config on stdin, not on the command line.
 gh_curl() { curl -fsS -K <(printf 'header = "Authorization: Bearer %s"\n' "$GITHUB_TOKEN") \
@@ -98,7 +104,6 @@ body() { jq -n --arg tag "$TAG" --arg name "pvai $VERSION" --arg notes "$NOTES" 
 
 # Existing release for the tag? (404 is the normal "no" answer.)
 code="$(gh_curl -o /tmp/pvai-release.$$ -w '%{http_code}' --fail-with-body "$API/releases/tags/$TAG" 2>/dev/null || true)"
-trap 'rm -rf /tmp/pvai-release.$$ "$WORKTMP"' EXIT
 if [[ "$code" == 200 ]]; then
     id="$(jq -r .id /tmp/pvai-release.$$)"
     echo "Updating release $id"
