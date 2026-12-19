@@ -118,6 +118,14 @@ bool screenUnnumbered(const std::string &text);
 // False when the screen shows none.
 bool promptBox(const Screen &screen, std::string &text, bool *shell = nullptr, int *topRule = nullptr, int *bottomRule = nullptr);
 
+// An overlay with an "esc to close" footer that took the prompt box's place
+// and shows what was submitted: Claude Code's /btw side question (the slash
+// line, then "Answering..." and later the answer, both with the footer). The
+// Return did take; the text is no draft in the box. `text` is the submitted
+// prompt: its start in a row above the footer counts, as does an
+// "Answering..." row without it.
+bool sideOverlayShown(const Screen &screen, const std::string &text = std::string());
+
 // How many conversation lines above the prompt box show `text` as a
 // submitted prompt ("❯ " and the start of its first line). Claude Code
 // draws a prompt it took that way, the box below then free again. 0 when

@@ -638,6 +638,26 @@ int main()
         feed(typed, "\x1b[2J\x1b[H" + rule + "\r\n>\xC2\xA0hallo welt\r\n" + rule + "\r\n  ? for shortcuts");
         check(pvai::promptStands(typed, "hallo welt"), "Windows: the typed prompt stands in the > box");
     }
+    // /btw opens a side-question overlay in the prompt box's place: the
+    // question line, "Answering..." (later the answer), "esc to close".
+    // The Return took; a text that really stays in the box is still no overlay.
+    {
+        const std::string r6 = "\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80";
+        const std::string q = "/btw wie analysierst du eigentlich images, die ich dir schicke?";
+        pvai::Screen ov(12, 80);
+        feed(ov, "\x1b[2J\x1b[Hearlier answer\r\n\r\n/btw wie analysierst du eigentlich images, die\r\n\r\n* Answering...\r\n\r\n  esc to close");
+        check(pvai::sideOverlayShown(ov, q), "overlay answering: the Return took");
+        check(pvai::sideOverlayShown(ov), "overlay answering, no text: the Answering line says it");
+        feed(ov, "\x1b[2J\x1b[H/btw wie analysierst du eigentlich images, die\r\n\r\nIch lese sie als Bild.\r\n\r\n  esc to close");
+        check(pvai::sideOverlayShown(ov, q), "overlay answered: the question line and the footer");
+        check(!pvai::sideOverlayShown(ov, "something else"), "another text is not shown by it");
+        pvai::Screen stay(12, 80);
+        feed(stay, "\x1b[2J\x1b[Hearlier\r\n\r\n" + r6 + "\r\n\xE2\x9D\xAF " + q + "\r\n" + r6 + "\r\n  ? for shortcuts");
+        check(!pvai::sideOverlayShown(stay, q), "the text that stayed in the box is no overlay");
+        pvai::Screen quoted(12, 80);
+        feed(quoted, "\x1b[2J\x1b[HIt says esc to close somewhere\r\n\r\n" + r6 + "\r\n\xE2\x9D\xAF " + q + "\r\n" + r6 + "\r\n  ? for shortcuts");
+        check(!pvai::sideOverlayShown(quoted, q), "an old footer line in the conversation is no overlay");
+    }
 #endif
     return pvai::test::finish();
 }

@@ -1385,6 +1385,16 @@ int runWrapper(const WrapperOptions &options)
                 typed(shown, shown ? (noReturn ? "pasted" : "shown") : "", "paste-not-shown", &box, &pastedText, shown && noReturn);
             }
         }
+        // A side-question overlay (/btw) shows the text as its top line and
+        // is no dialog the Return missed: it took. The daemon waits for the
+        // overlay to close; nothing is cleared or typed again.
+        if (submitCheck && Clock::now() >= submitCheck->at && !returnAt && sideOverlayShown(screen, submitCheck->text)) {
+            trace.mark("Return check done: a side overlay stands");
+            submitCheck.reset();
+            leftover = false;
+            if (daemon)
+                daemon->send({{"type", "submitted"}, {"ok", true}, {"why", "overlay"}});
+        }
         if (submitCheck && Clock::now() >= submitCheck->at && !returnAt && dialogStands()) {
             trace.mark("Return check dropped: a dialog stands");
             submitCheck.reset();

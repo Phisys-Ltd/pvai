@@ -744,7 +744,12 @@ daemon knows every live one on its host.
   presses Return again (twice at most, 1.5 s apart); if the box still holds
   the text after that, it empties the box (`draft` dirty until done) and
   sends `{"type": "submitted", "ok": false}`; a Return that took sends
-  `{"type": "submitted", "ok": true}` (the daemon ignores it); `ok: false`
+  `{"type": "submitted", "ok": true}` (the daemon ignores it; since next
+  version also `"why": "overlay"` when Claude Code's `/btw` side-question
+  overlay stands instead of the box: the question line, "Answering..." or the
+  answer, and an "esc to close" footer; the Return took, nothing is cleared or
+  typed again, the session waits on the overlay as a screen dialog and an Esc
+  or deny from the app only closes it); `ok: false`
   also carries `screen`, the wrapper's snapshot of the screen as the box
   showed it, from which the daemon logs the prompt box and footer
   (about 300 characters, for a slash or shell command only). On `ok: false`

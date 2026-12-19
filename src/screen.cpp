@@ -1115,6 +1115,55 @@ bool promptBox(const Screen &screen, std::string &text, bool *shell, int *topRul
     return false;
 }
 
+bool sideOverlayShown(const Screen &screen, const std::string &text)
+{
+    // The overlay's footer ("esc to close") is one of the last two rows with
+    // text; further up the words are something said in the conversation.
+    auto lower = [](std::string row) {
+        for (char &c : row)
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return row;
+    };
+    int footer = -1, seen = 0;
+    for (int r = screen.rows() - 1; r >= 0 && seen < 2; --r) {
+        const std::string row = screen.row(r);
+        if (trim(row, " ").empty())
+            continue;
+        ++seen;
+        if (lower(row).find("esc to close") != std::string::npos) {
+            footer = r;
+            break;
+        }
+    }
+    if (footer < 0)
+        return false;
+    // The submitted text, as far as the overlay's top line shows it (it
+    // cuts a long one), or the "Answering..." line of a side question.
+    std::string head = spaceNbsp(trim(text.substr(0, text.find('\n')), " "));
+    if (head.size() > 24)
+        head.resize(utf8Boundary(head, 24));
+    // Rows of a prompt box that still stands do not count: that is the text
+    // staying in the box.
+    int top = -1, bottom = -1;
+    std::string box;
+    if (!promptBox(screen, box, nullptr, &top, &bottom))
+        top = bottom = -1;
+    int looked = 0;
+    for (int r = footer - 1; r >= 0 && looked < 12; --r) {
+        if (r >= top && r <= bottom && top >= 0)
+            continue;
+        const std::string row = spaceNbsp(screen.row(r));
+        if (trim(row, " ").empty())
+            continue;
+        ++looked;
+        if (row.find("Answering") != std::string::npos)
+            return true;
+        if (!head.empty() && row.find(head) != std::string::npos)
+            return true;
+    }
+    return false;
+}
+
 int promptLinesShown(const Screen &screen, const std::string &text)
 {
     std::string box;
