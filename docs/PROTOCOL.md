@@ -312,7 +312,7 @@ daemon knows every live one on its host.
     ended in an API error: a rate limit, an overload, a login that ran out;
     it comes instead of `Stop`, and the error line the transcript gets
     before it ends the turn too, for a Claude Code without that hook; since
-    next version), or when the owner interrupts it with Esc
+    0.10.2), or when the owner interrupts it with Esc
     (seen in the transcript within about half a second). A typed prompt
     that Claude Code does not confirm with `UserPromptSubmit` within 25 s
     (it answers "Not logged in" without a hook, for one) ends the turn
@@ -431,7 +431,7 @@ daemon knows every live one on its host.
   `dialogInfo.reason` is `update-installed` and `restart` is accepted from
   that dialog; the queued prompt goes in after the restart. `answer` `send` types the first queued prompt without the free-box check
   (the owner sees that the prompt is free and the box was not recognised).
-  Since next version a prompt that gives up (the last failed typed check, or
+  Since 0.9.7 a prompt that gives up (the last failed typed check, or
   the first failed Return) puts the session in `waiting` with `dialog`
   `undelivered` instead of `screen`, and raises attention `undelivered`
   instead of `screen` and `stuck`, unless the screen shows a real dialog at
@@ -882,7 +882,7 @@ App to daemon:
 | `logout` | `ref`, `assistant` | (since 0.5.39) log an assistant out on this host (see "Install and login") |
 | `answer` | `ref`, `session`, `choice` | answer the session's dialog: `allow` (the first choice of a permission or question, "Yes, I trust this folder" for trust; Return for `screen`) or `deny` (Esc: the tool is refused and the turn ends; for trust, Claude Code exits; for `screen` it closes the dialog). Since 0.5.13 also `key:NAME`, one key into any dialog but `trust`: `up`, `down`, `left`, `right`, `enter`, `esc`, `tab`, `space`, or a digit or lower-case letter (an option's number, a shortcut such as `s`), or two digits (an option 10 and up: the cursor is moved there with the arrow keys and Return pressed, `bad-choice` when the dialog shows no such option or no cursor); the dialog stays open until the screen or a hook says otherwise. `send`: see "Delivery" under the session fields. Kimi: also `always` and `option:<id>`, see "Kimi sessions". Codex questions: `option:<n>` and `text:<words>`, see "Codex sessions" |
 | `interrupt` | `ref`, `session` | stop the running turn, like Esc in the terminal (into a dialog: deny); nothing happens while `idle`, `starting` or on the trust dialog. From the command line: `pvai interrupt SESSION` (since 0.5.81; the same session forms as `pvai stop`), which cancels the running turn or a hung request without ending the session |
-| `stop` | `ref`, `session`, `force` | end a `stoppable` session. Since 0.12.1 a `stop` (also with `force`) for a session `start` answered with `started` whose `pvai run` has not registered yet (up to 2 minutes) is answered with `stopping` and wins: the wrapper is told to terminate when it registers, and the session never shows up in `sessions` (before, `unknown-session`, and the session started anyway). Since next version, `force: true` ends the session's process instead, on any `killable` session, including a Claude Code session in a terminal (see "Force stop"); a `force` that is not `true` is a plain `stop`. Not for guests (`guest-denied`) |
+| `stop` | `ref`, `session`, `force` | end a `stoppable` session. Since 0.12.1 a `stop` (also with `force`) for a session `start` answered with `started` whose `pvai run` has not registered yet (up to 2 minutes) is answered with `stopping` and wins: the wrapper is told to terminate when it registers, and the session never shows up in `sessions` (before, `unknown-session`, and the session started anyway). Since 0.10.0, `force: true` ends the session's process instead, on any `killable` session, including a Claude Code session in a terminal (see "Force stop"); a `force` that is not `true` is a plain `stop`. Not for guests (`guest-denied`) |
 | `rename` | `ref`, `session`, `label` | (since 0.5.74, `welcome.rename`) give a running session a new label, see "Renaming a session" |
 | `clearInput` | `ref`, `session` | empty the session's prompt box, wherever its cursor is, and leave shell mode (Ctrl+K and Ctrl+U to each line, then Backspace; Esc does not empty it); queued prompts go on once the box is free. Only while `inputClearable`. Not Claude Code's `/clear`, which starts a new conversation |
 | `unqueue` | `ref`, `session`, `prompt` | (since 0.12.1, `welcome.unqueue`) take a queued prompt back before it is typed: `prompt` is its `queue[].id`; answered with `unqueued`, or `rejected` with `unknown-session` or `not-queued` (typed already, also one typed once and queued again because Claude Code did not take it, dropped, or no such prompt). Every app sees the shorter `queue` in `sessions`; the app that sent the prompt gets no `dropped` for it |
@@ -909,7 +909,7 @@ Daemon to app:
 
 | type | fields | meaning |
 |---|---|---|
-| `welcome` | `host`, `user`, `version`, `assistants`, `installed`, `conversations` | answer to a good `hello`; `host` is the short hostname; `user` (since 0.5.35) the login name the daemon runs as, which every session runs as too; `assistants` what `start` can start on this host, see "Assistants"; `installed` the version of each, see "Versions and updates"; `conversations: true`: the daemon answers `conversations` and `start.resume`; `peers: true`: it takes `peers`; `forget: true`: it takes `forget`; `logout: true` (since 0.5.39): it takes `logout`; `rename: true` (since 0.5.74): it takes `rename`, an older daemon ignores the request without an answer; `tokenLogin: true`: it takes `login` with `method: "token"` and `set-token`; `effort: true` (since 0.5.82): it takes `effort`, an older daemon ignores the request without an answer; `usageReset: true` (since 0.11.0): it takes `usageReset` (see "Reset credits"); `unqueue: true` (since 0.12.1): sessions list `queue` and the daemon takes `unqueue`; `restore: true` (since 0.12.0, owner devices only): it sends `restorable` and takes `restore` and `restoreDismiss` (see "Restoring sessions after a reboot"); `upload: {maxFile, maxSession}` (since 0.5.83): it takes `upload` (see "Files"), `maxFile` and `maxSession` are the limits in bytes (52428800 and 104857600); `upload.maxProposal` and `upload.maxOutbox` (since 0.6.0, 104857600 and 209715200): the limits for the files of one proposal and of all open proposals together; `proposalFiles: true` (since 0.6.0): `propose` takes `files`, proposals carry `files` and the daemon takes `download` (see "Agent messages" and "Files"); `fetch: {maxFile}` (since 0.6.2): it takes `fetch` (see "Files"), `maxFile` the largest file in bytes (52428800); `demo: true` (since next version): this is a demo host, see "Demo host"; `share: true` (since 0.7.0, owner devices, loopback, the app socket and the CLI only): it takes the `share` requests (see "Sharing a session"); `guest` (since 0.7.0, a guest's welcome only): `{session, assistant, rights, dialogs, expires, state}`, what the share allows |
+| `welcome` | `host`, `user`, `version`, `assistants`, `installed`, `conversations` | answer to a good `hello`; `host` is the short hostname; `user` (since 0.5.35) the login name the daemon runs as, which every session runs as too; `assistants` what `start` can start on this host, see "Assistants"; `installed` the version of each, see "Versions and updates"; `conversations: true`: the daemon answers `conversations` and `start.resume`; `peers: true`: it takes `peers`; `forget: true`: it takes `forget`; `logout: true` (since 0.5.39): it takes `logout`; `rename: true` (since 0.5.74): it takes `rename`, an older daemon ignores the request without an answer; `tokenLogin: true`: it takes `login` with `method: "token"` and `set-token`; `effort: true` (since 0.5.82): it takes `effort`, an older daemon ignores the request without an answer; `usageReset: true` (since 0.11.0): it takes `usageReset` (see "Reset credits"); `unqueue: true` (since 0.12.1): sessions list `queue` and the daemon takes `unqueue`; `restore: true` (since 0.12.0, owner devices only): it sends `restorable` and takes `restore` and `restoreDismiss` (see "Restoring sessions after a reboot"); `upload: {maxFile, maxSession}` (since 0.5.83): it takes `upload` (see "Files"), `maxFile` and `maxSession` are the limits in bytes (52428800 and 104857600); `upload.maxProposal` and `upload.maxOutbox` (since 0.6.0, 104857600 and 209715200): the limits for the files of one proposal and of all open proposals together; `proposalFiles: true` (since 0.6.0): `propose` takes `files`, proposals carry `files` and the daemon takes `download` (see "Agent messages" and "Files"); `fetch: {maxFile}` (since 0.6.2): it takes `fetch` (see "Files"), `maxFile` the largest file in bytes (52428800); `demo: true` (since 0.13.0): this is a demo host, see "Demo host"; `share: true` (since 0.7.0, owner devices, loopback, the app socket and the CLI only): it takes the `share` requests (see "Sharing a session"); `guest` (since 0.7.0, a guest's welcome only): `{session, assistant, rights, dialogs, expires, state}`, what the share allows |
 | `sessions` | `sessions: [Session]` | the full list, sent after `welcome` and after every change of any session (state, queue, label, start, end) |
 | `accepted` | `ref`, `session`, `delivery` | `delivery` is `typed` (went in now) or `queued`; under a `pvai run` of 0.5.15 or later always `queued`, and `delivered` follows once Claude Code has the prompt |
 | `uploaded` | `ref`, `session`, `path`, `name`, `size` | (since 0.5.83) a file is in the session's inbox: `path` absolute, `name` the stored file name; sent on the upload connection and to every app on its main connection (see "Files") |
@@ -922,11 +922,11 @@ Daemon to app:
 | `unqueued` | `ref`, `session`, `prompt`, `text` | (since 0.12.1) to `unqueue`: the prompt is out of the queue and will not be typed; `text` is its whole text, for the app to put back into its input |
 | `interrupting` | `ref`, `session` | the Esc went in; the session turns `idle` when the transcript shows the interrupt, or after about 4 s anyway, then with its queue dropped (a hung session, such as one without a login). The prompt that was interrupted counts as cancelled and is never typed again; the prompt box is emptied first when Claude Code put the prompt back into it (`clearIf`, see `register`) |
 | `restarting` | `ref`, `session` | the session is ending for a restart; it goes `starting`, then `idle` again with the same `id` |
-| `stopping` | `ref`, `session` | the session is told to end; it leaves `sessions` when it has. Since next version for `stop` with `force`: also `force: true`, the process is being ended in stages (see "Force stop"); the session leaves `sessions` when its process has ended |
+| `stopping` | `ref`, `session` | the session is told to end; it leaves `sessions` when it has. Since 0.10.0 for `stop` with `force`: also `force: true`, the process is being ended in stages (see "Force stop"); the session leaves `sessions` when its process has ended |
 | `projects` | `dirs: [path]` | most recently used first |
 | `browse` | `path`, `dirs: [name]`, `ok` | sorted, hidden ones left out; `ok: false` when `path` cannot be read |
 | `say` | `session`, `text`, `voice`, `origin` | a turn ended; `text` is what to speak; `voice` tells whether the turn counts as spoken, or its answer has a 🔊 line (see "What gets spoken"). `origin` (since 0.12.1): who sent the prompt that started the turn, so that the app can decide where to speak: the device fingerprint as given in `paired` (`fingerprint`) and in `devices.json` (a guest's too), `"owner"` for a prompt from this host's own clients (the CLI, the app socket, loopback), or `null` for a turn no app's prompt started (typed in the terminal, a hand-back or task, a Codex subagent continuation, a restored session; also a prompt of a `pvai run` wrapper too old to verify its typing, which cannot say which prompt a turn belongs to). An agent message the owner released has the origin of the app that released it. The app that sees `null` speaks as before, on every device. A guest hears its own fingerprint, `"owner"` or `null`; the fingerprint of any other device appears as `"other"`. The origin ends with the turn: it never carries over into the next one |
-| `attention` | `session`, `kind`, `text`, `origin` | the session started waiting on a dialog; `origin` (since 0.12.1) as for `say`, of the turn that is running (`null` when none is); `kind` as `dialog`; `text` is Claude Code's notification message (for `trust`: the folder; for `screen`: the last lines above the prompt box, or the dialog's first lines). Also `kind: "login"` (the assistant's login is gone or no longer works, for Claude Code, Codex and Kimi; see "Login problems"; `text` is a fixed sentence such as "Codex is not logged in.") and, since 0.5.18, `kind: "ended"`: a Claude Code session the app started ended within 90 s or with an error, not by `stop`; `text` is the last lines its screen showed (up to 10, such as "command not found" or "Not logged in"), or the exit status; the session leaves `sessions` as usual. Since 0.5.34 also `kind: "model"`: the assistant changed the model on its own (see "Models"); since 0.5.50 `kind: "limited"`: a Claude Code session hit its usage limit, `text` is Claude Code's message (see "Usage limit"); since 0.5.63 `kind: "stuck"`: sent when the wrapper reports that Claude Code did not act on the Return (`submitted` with `ok: false`, see `register`): for a slash or shell command (before next version; now it is typed once more and then waits like a prompt) the box was emptied and the session is idle again; for a prompt the first failure leaves it at the front of the queue behind the `undelivered` dialog (since 0.11.0, with attention `undelivered` instead of `stuck`; the `screen` dialog and `stuck` when a real dialog shows), and the second failure of the same prompt (since 0.5.80) drops it (`dropped`) and leaves the session `idle`; `text` is the first 40 characters. Since next version also `kind: "undelivered"`: a prompt did not go in and gave up, the session waits on the `undelivered` dialog (see "Delivery"); `text` is the prompt cut to 40 bytes (with `…` appended when cut). Since 0.12.0 also `kind: "restore"` without a session (`session: null`), `count` the number of restorable sessions, sent to an owner's app after its `hello` while there are any: the app asks "resume N sessions?" (see "Restoring sessions after a reboot") |
+| `attention` | `session`, `kind`, `text`, `origin` | the session started waiting on a dialog; `origin` (since 0.12.1) as for `say`, of the turn that is running (`null` when none is); `kind` as `dialog`; `text` is Claude Code's notification message (for `trust`: the folder; for `screen`: the last lines above the prompt box, or the dialog's first lines). Also `kind: "login"` (the assistant's login is gone or no longer works, for Claude Code, Codex and Kimi; see "Login problems"; `text` is a fixed sentence such as "Codex is not logged in.") and, since 0.5.18, `kind: "ended"`: a Claude Code session the app started ended within 90 s or with an error, not by `stop`; `text` is the last lines its screen showed (up to 10, such as "command not found" or "Not logged in"), or the exit status; the session leaves `sessions` as usual. Since 0.5.34 also `kind: "model"`: the assistant changed the model on its own (see "Models"); since 0.5.50 `kind: "limited"`: a Claude Code session hit its usage limit, `text` is Claude Code's message (see "Usage limit"); since 0.5.63 `kind: "stuck"`: sent when the wrapper reports that Claude Code did not act on the Return (`submitted` with `ok: false`, see `register`): for a slash or shell command (before 0.9.7; now it is typed once more and then waits like a prompt) the box was emptied and the session is idle again; for a prompt the first failure leaves it at the front of the queue behind the `undelivered` dialog (since 0.11.0, with attention `undelivered` instead of `stuck`; the `screen` dialog and `stuck` when a real dialog shows), and the second failure of the same prompt (since 0.5.80) drops it (`dropped`) and leaves the session `idle`; `text` is the first 40 characters. Since 0.10.0 also `kind: "undelivered"`: a prompt did not go in and gave up, the session waits on the `undelivered` dialog (see "Delivery"); `text` is the prompt cut to 40 bytes (with `…` appended when cut). Since 0.12.0 also `kind: "restore"` without a session (`session: null`), `count` the number of restorable sessions, sent to an owner's app after its `hello` while there are any: the app asks "resume N sessions?" (see "Restoring sessions after a reboot") |
 | `history` | `session`, `entries: [Entry]` | answer to `subscribe`, oldest first; sent again, to every subscriber, when the session moves to another transcript (`/clear`): the view starts over |
 | `usage` | `session`, `usage` | the session's `usage` changed (not sent for a change of `costUsd` alone) |
 | `conversations` | `assistant`, `cwd`, `conversations: [Conversation]` | answer to `conversations` |
@@ -1348,7 +1348,7 @@ for Claude Code; the differences:
 
 ## Force stop
 
-Since next version. `stop` ends what the daemon started and lets go of what
+Since 0.10.0. `stop` ends what the daemon started and lets go of what
 nobody holds; a session in a terminal is the owner's (`not-detached`). With
 `force` the app can end it anyway, and end a hung one:
 
@@ -1788,7 +1788,7 @@ a `sessions` update when it changes.
 
 ## Reset credits
 
-Since next version (`welcome.usageReset`) a Codex session's `usage.resets`
+Since 0.11.0 (`welcome.usageReset`) a Codex session's `usage.resets`
 shows the reset credits the account holds (Codex grants them now and then;
 each resets the five-hour and the weekly window once and expires):
 
@@ -2041,7 +2041,7 @@ share at any time.
 > the owner's rights: its prompts run as the owner's user, and the agent can
 > run any command. Share only with people you would trust with your account.
 
-**Invitation.** `pvai share SESSION [--name NAME] [--host HOST] [--port PORT] [--ttl DURATION|none] [--dialogs] [--link] [--json]` (`--json` since next version, see "Demo host")
+**Invitation.** `pvai share SESSION [--name NAME] [--host HOST] [--port PORT] [--ttl DURATION|none] [--dialogs] [--link] [--json]` (`--json` since 0.13.0, see "Demo host")
 (local only; `SESSION` is a session id, or a label that only one session
 has) or, from an owner's app (`welcome.share`), the request
 
@@ -2169,7 +2169,7 @@ cannot use (`conversations`, `peers`, `forget`, `model`, `effort`, `usageReset`,
           "dialogs": false, "expires": 1795000000, "state": "active"}
 ```
 
-`rights` has `answer` too when `dialogs` is true. On a demo host (since next version, `welcome.demo`) it has no `upload` and no `fetch` (both are refused with `guest-denied`, and `welcome.upload` and `welcome.fetch` are left out) but `answer`, `start` and `stop`, see "Demo host". Allowed, for its session
+`rights` has `answer` too when `dialogs` is true. On a demo host (since 0.13.0, `welcome.demo`) it has no `upload` and no `fetch` (both are refused with `guest-denied`, and `welcome.upload` and `welcome.fetch` are left out) but `answer`, `start` and `stop`, see "Demo host". Allowed, for its session
 only: `hello`, `ping` (always), `subscribe` and `unsubscribe` (the `history`
 and the `entry` events), `prompt` (also with `files`; not a slash or shell
 command, `/...` and `!...` are refused: they would do what the guest may not
@@ -2227,7 +2227,7 @@ lifetime), a guest paired, a share confirmed, moved, revoked, expired, ended or
 number of files, never the text), every answer with `answeredBy`, and every
 refusal with its reason.
 
-## Demo host (since next version)
+## Demo host (since 0.13.0)
 
 `pvai daemon --demo` (or `PVAI_DEMO=1` in the daemon's environment) is the
 public host for App Review and for customers who test a connection. It
@@ -2455,7 +2455,7 @@ requests below.
   when the basename of the command is `claude` or the command is the
   program `PVAI_CLAUDE` / the search finds; `pvai run -- COMMAND` with
   another command never gets the token.
-- Since next version: the wrapper also sets `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false`
+- Since 0.10.0: the wrapper also sets `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false`
   for Claude Code unless its own environment already has that variable.
 - Precedence: a `CLAUDE_CODE_OAUTH_TOKEN` that is already in a process's
   environment (the daemon's or the wrapper's shell) is left alone and the
@@ -2631,7 +2631,7 @@ a second.
 | `answer` | `text`, `answeredBy` | since 0.7.0, the daemon's own entry, not from the transcript: a dialog was answered through pvai; `text` is the choice (cut at 200 bytes), `answeredBy` who (see "Sharing a session"); an app that does not know the kind skips it |
 | `output` | `text` | what such a command printed (for `!`: stdout, then stderr), terminal colours removed, cut at 4 KiB (empty output is not passed on); since 0.11.0, the `output` that follows a `/compact` `command` (manual or started by Claude Code) is the compaction summary, cut at 64 KiB (see below) |
 
-- Since next version a compaction's summary follows its `/compact` `command`
+- Since 0.9.7 a compaction's summary follows its `/compact` `command`
   entry as an `output` entry (command first, then output; the output's `id` is
   the id of the summary line in the transcript, so it is stable across
   history reloads). Its text is the summary without Claude Code's wrapper (the

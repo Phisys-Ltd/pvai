@@ -1,3 +1,14 @@
+pvai (0.13.0-1) trixie; urgency=medium
+
+  * Demo host: pvai daemon --demo [--listen ADDR] runs the built-in demo assistant (pvai demo-agent) only; pvai share --new demo [--json] gives each visitor a fresh session and link; demo guests start and stop up to three sessions of their own, no files.
+  * An expired guest is removed from the device list, and the sessions of its share stop.
+  * A device with two connections no longer loses the second when one ends without a TLS close (OpenSSL error queue).
+  * Claude Code's /btw side question: the Return took, the question is no longer cleared and typed again.
+  * macOS: the LaunchAgent names the PhiVoice AI app, so Login Items shows its icon.
+  * The skill puts links to open inline; the release script includes the macOS package and the Windows installer.
+
+ -- Marius Schumacher <marius.schumacher@phisys.com>  Sat, 19 Dec 2026 12:00:00 +0100
+
 pvai (0.12.1-1) trixie; urgency=medium
 
   * The app sees who sent the prompt of a turn: say, attention and queue entries carry its origin; a guest sees only its own queued prompts; the app can take a queued prompt back (unqueue).
