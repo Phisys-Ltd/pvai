@@ -148,12 +148,14 @@ TlsStream::~TlsStream()
 {
     SSL_shutdown(ssl_); // a close_notify if it fits; no waiting for the answer
     SSL_free(ssl_);
+    ERR_clear_error(); // a failed shutdown leaves entries in the thread's queue: not for the next connection to read
     sys::close(fd_);
 }
 
 long TlsStream::read(char *buffer, std::size_t size)
 {
     std::size_t n = 0;
+    ERR_clear_error(); // SSL_get_error reads the thread's whole queue: stale entries of another connection would be this one's
     if (SSL_read_ex(ssl_, buffer, size, &n) == 1)
         return static_cast<long>(n);
     switch (SSL_get_error(ssl_, 0)) {
@@ -171,6 +173,7 @@ long TlsStream::read(char *buffer, std::size_t size)
 long TlsStream::write(const char *data, std::size_t size)
 {
     std::size_t n = 0;
+    ERR_clear_error();
     if (SSL_write_ex(ssl_, data, size, &n) == 1)
         return static_cast<long>(n);
     switch (SSL_get_error(ssl_, 0)) {
