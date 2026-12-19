@@ -2229,7 +2229,7 @@ refusal with its reason.
 
 ## Demo host (since 0.13.0)
 
-`pvai daemon --demo` (or `PVAI_DEMO=1` in the daemon's environment) is the
+`pvai daemon --demo` (or `PVAI_DEMO=1` in the daemon's environment; Linux and macOS, refused on Windows) is the
 public host for App Review and for customers who test a connection. It
 has nothing of an owner's: `welcome.demo` is `true`, and `welcome.assistants`
 and `installed` list only the assistant **`demo`**. Claude Code, Codex and Kimi

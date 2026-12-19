@@ -1846,6 +1846,12 @@ int main(int argc, char **argv)
                 else if (args[i] != "--task")
                     break; // (as before, what is not understood is no reason to stay down)
             }
+#ifdef _WIN32
+            if (demo) { // the demo agent's stdio is a socket, which a Windows console program cannot read
+                std::fprintf(stderr, "pvai daemon: --demo runs on Linux and macOS only\n");
+                return 2;
+            }
+#endif
             return runDaemon(port, demo, listen);
         }
         if (verb == "demo-agent" && args.size() == 1)

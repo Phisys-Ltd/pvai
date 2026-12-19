@@ -997,6 +997,7 @@ int main(int argc, char **argv)
     }
 #endif
 
+#ifndef _WIN32 // the demo host is Linux and macOS: no demo agent on Windows
     // ---- The demo host (`PVAI_DEMO=1`): its one assistant, share --new, guests that start sessions of their own.
     daemon.stop();
     startSession("unused", proj, "c-unused", home + "/tr-wgone.jsonl"); // (a fake wrapper: gone with the first daemon, never listed here)
@@ -1183,6 +1184,7 @@ int main(int argc, char **argv)
         check(left == 0, "the sessions' working folders are removed: " + std::to_string(left));
     }
     (void)dg3;
+#endif
 
     daemon.stop();
     return finish();
