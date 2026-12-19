@@ -7,6 +7,7 @@
 #include "restore.h"
 #include "run.h"
 #include "service.h"
+#include "demo_agent.h"
 #include "share.h"
 #include "skill.h"
 #include "text.h"
@@ -31,7 +32,8 @@
 #include <thread>
 
 namespace pvai {
-int runDaemon(int port);
+int runDaemon(int port, bool demo, const std::string &listen);
+int runDemoAgent();
 int runHook();
 int runStatusline(const std::string &chain);
 } // namespace pvai
@@ -48,7 +50,9 @@ const char *kUsage =
     "                                                  Claude Code (default: claude) reachable by voice; continues a\n"
     "                                                  session restored after a reboot in this folder, unless --new\n"
     "       pvai codex [--new] [ARGS...]               the Codex TUI on Codex's shared app server, reachable by voice\n"
-    "       pvai daemon [--port N]                     the host's sessions (started by run on demand)\n"
+    "       pvai daemon [--port N] [--demo [--listen ADDR[:PORT]]]  the host's sessions (started by run on demand); --demo (or PVAI_DEMO=1):\n"
+    "                                                  the public demo host, whose one assistant is `demo`\n"
+    "       pvai demo-agent                            the harmless agent of the demo host (ACP on stdin and stdout)\n"
     "       pvai daemon stop|restart [--force]         stop or restart it; refused while prompts are queued\n"
     "       pvai listen [ADDR[:PORT] | off] [--no-announce | --announce]\n"
     "                                                  direct access without ssh (TLS, port 7471), or show it;\n"
@@ -60,6 +64,10 @@ const char *kUsage =
     "       pvai revoke NAME|FINGERPRINT               remove a paired device and close its connections\n"
     "       pvai share SESSION [--name N] [--host H] [--port N] [--ttl DURATION|none] [--dialogs] [--link]\n"
     "                                                  invite a guest to one session (link and QR code); default 7 days\n"
+    "       pvai share --new demo [--ttl D] [--dialogs] [--host H] [--port N] [--name N] [--json]\n"
+    "                                                  demo host: start a demo session and invite a guest to it; the session\n"
+    "                                                  ends with the share. --json (also for SESSION): one JSON line\n"
+    "                                                  {id, session, link, code, host, port, fp, expires}, or {error, text}\n"
     "       pvai share list                            guests and open invitations\n"
     "       pvai share revoke NAME|ID                  end a guest's share (or cancel an invitation) at once\n"
     "       pvai share confirm NAME                    let a guest on after its conversation moved (/clear, /resume)\n"
@@ -1056,8 +1064,16 @@ int runShare(const std::vector<std::string> &args)
     if (args.empty())
         return usage();
     json request;
-    bool linkOnly = false;
+    bool linkOnly = false, jsonOut = false;
     const std::string &verb = args[0];
+    // With --json every failure is one JSON line on stdout too (a program reads it), and the exit status is 1.
+    auto fail = [&](const std::string &error, const std::string &text, int status = 1) {
+        if (jsonOut)
+            std::printf("%s\n", json({{"error", error}, {"text", text}}).dump().c_str());
+        else
+            std::fprintf(stderr, "pvai: %s\n", text.c_str());
+        return jsonOut ? 1 : status;
+    };
     if (verb == "list" && args.size() == 1) {
         request = {{"type", "shares"}, {"ref", "cli"}};
     } else if (verb == "revoke" && args.size() == 2) {
@@ -1066,13 +1082,20 @@ int runShare(const std::vector<std::string> &args)
         request = {{"type", "share-confirm"}, {"ref", "cli"}, {"name", args[1]}};
     } else if (verb == "move" && args.size() == 3) {
         request = {{"type", "share-move"}, {"ref", "cli"}, {"name", args[1]}, {"session", args[2]}};
-    } else if (verb.rfind("--", 0) != 0) {
-        request = {{"type", "share"}, {"ref", "cli"}, {"session", verb}};
-        for (std::size_t i = 1; i < args.size(); ++i) {
+    } else {
+        request = {{"type", "share"}, {"ref", "cli"}};
+        std::string session, assistant;
+        for (std::size_t i = 0; i < args.size(); ++i) // (--json first: it decides how the rest fails)
+            jsonOut = jsonOut || args[i] == "--json";
+        for (std::size_t i = 0; i < args.size(); ++i) {
             if (args[i] == "--link") {
                 linkOnly = true;
+            } else if (args[i] == "--json") {
+                // (read above)
             } else if (args[i] == "--dialogs") {
                 request["dialogs"] = true;
+            } else if (args[i] == "--new" && i + 1 < args.size()) {
+                assistant = args[++i];
             } else if (args[i] == "--name" && i + 1 < args.size()) {
                 request["name"] = args[++i];
             } else if (args[i] == "--host" && i + 1 < args.size()) {
@@ -1080,26 +1103,47 @@ int runShare(const std::vector<std::string> &args)
             } else if (args[i] == "--port" && i + 1 < args.size()) {
                 const int port = parsePortArg(args[++i]);
                 if (port < 0)
-                    return 2;
+                    return fail("bad-port", "--port takes a port number from 1 to 65535", 2);
                 request["port"] = port;
             } else if (args[i] == "--ttl" && i + 1 < args.size()) {
                 const std::string ttl = args[++i];
-                if (ttl != "none" && !parseDuration(ttl)) {
-                    std::fprintf(stderr, "pvai: --ttl takes a duration such as 90m, 12h, 7d, 2w, or none\n");
-                    return 2;
-                }
+                if (ttl != "none" && !parseDuration(ttl))
+                    return fail("bad-ttl", "--ttl takes a duration such as 90m, 12h, 7d, 2w, or none", 2);
                 request["ttl"] = ttl;
+            } else if (args[i].rfind("--", 0) != 0 && session.empty()) {
+                session = args[i];
             } else {
-                return usage();
+                return jsonOut ? fail("bad-usage", "see pvai share in the usage text", 2) : usage();
             }
         }
-    } else {
-        return usage();
+        if (session.empty() == assistant.empty()) // exactly one: a session, or --new
+            return jsonOut ? fail("bad-usage", "give a session, or --new ASSISTANT", 2) : usage();
+        if (!assistant.empty())
+            request["new"] = assistant;
+        else
+            request["session"] = session;
+        // Where the link points when the flags do not say: the demo host's public address (also the daemon's own default).
+        if (!request.contains("host"))
+            if (const char *env = std::getenv("PVAI_PUBLIC_HOST"); env && *env)
+                request["host"] = env;
+        if (!request.contains("port"))
+            if (const char *env = std::getenv("PVAI_PUBLIC_PORT"); env && *env) {
+                const int port = parsePortArg(env);
+                if (port < 0)
+                    return fail("bad-port", "PVAI_PUBLIC_PORT is no port number from 1 to 65535", 2);
+                request["port"] = port;
+            }
     }
     int result = 1;
     const int status = adminRequest(request, false, [&](const json &answer) {
         const std::string type = answer.value("type", "");
-        if (type == "shared") {
+        if (type == "shared" && jsonOut) {
+            std::printf("%s\n", json({{"id", answer.value("id", "")}, {"session", answer.value("session", "")}, {"link", answer.value("link", "")},
+                                      {"code", answer.value("code", "")}, {"host", answer.value("host", "")}, {"port", answer.value("port", 0)},
+                                      {"fp", answer.value("fp", "")}, {"expires", member(answer, "expires")}})
+                                    .dump().c_str());
+            result = 0;
+        } else if (type == "shared") {
             const std::string link = answer.value("link", "");
             if (linkOnly) {
                 std::printf("%s\n", link.c_str());
@@ -1144,7 +1188,10 @@ int runShare(const std::vector<std::string> &args)
         } else if (type == "rejected") {
             const std::string reason = answer.value("reason", "");
             const std::string text = answer.value("text", "");
-            std::fprintf(stderr, "pvai: %s\n", (text.empty() ? reason : text + " (" + reason + ")").c_str());
+            if (jsonOut)
+                std::printf("%s\n", json({{"error", reason}, {"text", text.empty() ? reason : text}}).dump().c_str());
+            else
+                std::fprintf(stderr, "pvai: %s\n", (text.empty() ? reason : text + " (" + reason + ")").c_str());
         } else {
             return false; // anything else is not an answer
         }
@@ -1165,8 +1212,7 @@ int runShare(const std::vector<std::string> &args)
                 std::printf("no shares\n");
             return 0;
         }
-        std::fprintf(stderr, "pvai: no daemon; pvai listen first\n");
-        return 1;
+        return fail("no-daemon", "no daemon; pvai listen first");
     }
     return status == 0 ? result : 1;
 }
@@ -1785,12 +1831,25 @@ int main(int argc, char **argv)
             }
 #endif
             int port = kDefaultPort;
-            if (args.size() == 3 && args[1] == "--port")
-                port = std::atoi(args[2].c_str());
-            else if (const char *env = std::getenv("PVAI_PORT"))
+            if (const char *env = std::getenv("PVAI_PORT"))
                 port = std::atoi(env);
-            return runDaemon(port);
+            const char *demoEnv = std::getenv("PVAI_DEMO");
+            bool demo = demoEnv && std::string(demoEnv) == "1";
+            std::string listen;
+            for (std::size_t i = 1; i < args.size(); ++i) {
+                if (args[i] == "--port" && i + 1 < args.size())
+                    port = std::atoi(args[++i].c_str());
+                else if (args[i] == "--demo")
+                    demo = true;
+                else if (args[i] == "--listen" && i + 1 < args.size())
+                    listen = args[++i];
+                else if (args[i] != "--task")
+                    break; // (as before, what is not understood is no reason to stay down)
+            }
+            return runDaemon(port, demo, listen);
         }
+        if (verb == "demo-agent" && args.size() == 1)
+            return runDemoAgent();
         if (verb == "trust-inbox" && args.size() == 1)
             return runTrustInbox();
         if (verb == "hook")

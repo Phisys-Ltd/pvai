@@ -10,6 +10,7 @@
 #include "session.h"
 
 #include <chrono>
+#include <functional>
 #include <map>
 #include <memory>
 #include "sys.h"
@@ -20,14 +21,16 @@ namespace pvai {
 
 class KimiBackend;
 
-// `kimi acp` on a socket pair: its stdin and stdout are one end, the daemon
-// holds the other. Its stderr goes to kimi.log beside the daemon's log.
+// An ACP agent program on a socket pair (`kimi acp`, or `pvai demo-agent`): its
+// stdin and stdout are one end, the daemon holds the other. Its stderr goes to
+// a log beside the daemon's log (kimi.log).
 class KimiLink : public Link {
 public:
     KimiLink() = default;
     ~KimiLink() override;
 
-    bool open(const std::string &program);
+    // `logName`: the file in the runtime directory that gets the agent's stderr.
+    bool open(const std::string &program, const std::vector<std::string> &args, const std::string &logName);
     void close() override;
     bool isOpen() const override { return conn_ != nullptr; }
     int fd() const override { return conn_ ? conn_->fd() : -1; }
@@ -60,8 +63,10 @@ class KimiSession : public BufferedSession {
 public:
     KimiSession(Host &host, KimiBackend &backend, const std::string &id, const std::string &cwd);
 
-    std::string assistant() const override { return "kimi"; }
+    std::string assistant() const override;
     bool detached() const override { return true; }
+    // The demo's sessions are never offered again after a reboot.
+    bool restorable() const override;
 
     std::string answer(const std::string &choice) override;
     std::string setMode(const std::string &mode, const json &ref) override;
@@ -102,12 +107,26 @@ private:
     std::string promptId_; // the entry id of the turn's prompt
 };
 
+// Which ACP agent a KimiBackend drives: Kimi Code, or the demo agent of the
+// demo host (`pvai daemon --demo`), which speaks the same subset.
+struct AcpAgent {
+    std::string name, title, logName;
+    std::function<std::string()> locate; // the program, empty when it is not there
+    std::vector<std::string> args;       // after the program
+    bool restorable = true;
+    bool loggedIn = false;               // known to be logged in from the start (no login to ask about)
+};
+
 class KimiBackend : public RpcBackend {
 public:
     explicit KimiBackend(Host &host);
+    KimiBackend(Host &host, AcpAgent agent);
+    // `pvai demo-agent` (since next version): assistant `demo`.
+    static AcpAgent demoAgent();
 
-    std::string name() const override { return "kimi"; }
-    std::string title() const override { return "Kimi Code"; }
+    std::string name() const override { return agent_.name; }
+    std::string title() const override { return agent_.title; }
+    bool restorable() const { return agent_.restorable; }
     json models() const override { return models_; }
     json modes() const override { return modes_; }
     void update(std::function<void(const UpdateResult &)> done) override;
@@ -137,7 +156,7 @@ protected:
     Link &link() override { return link_; }
     const Link &link() const override { return link_; }
     std::string locate() const override;
-    std::string endedText() const override { return "Kimi Code ended"; }
+    std::string endedText() const override { return agent_.title + " ended"; }
     void onLost() override;
     void initializeFailed(const json &error) override;
     void initialized(const json &result) override;
@@ -148,6 +167,7 @@ private:
     void setModels(const json &result);
     void setModes(const json &result);
 
+    AcpAgent agent_;
     KimiLink link_;
     json models_ = json::array();
     // Kimi's modes until a session tells better (modes.ts in kimi-code).

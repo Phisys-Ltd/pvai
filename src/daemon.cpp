@@ -508,23 +508,32 @@ public:
         skill_ = {{"name", "pvai"}, {"summary", kSkillSummary}, {"targets", targets}};
     }
 
-    Daemon(int unixFd, int appFd, int tcpFd, int port)
+    Daemon(int unixFd, int appFd, int tcpFd, int port, bool demo)
         : unixFd_(unixFd)
         , appFd_(appFd)
         , tcpFd_(tcpFd)
         , port_(port)
+        , demo_(demo)
     {
         loadLabels();
         devicesFile_ = devicesPath();
         prompts_ = std::make_unique<GuestPrompts>(configDir() + "/guest-prompts.json");
         refreshGuests(true);
-        // The assistants this daemon knows, in the order the app lists them.
-        auto claude = std::make_unique<ClaudeBackend>(*this);
-        claude_ = claude.get();
-        backends_.push_back(std::move(claude));
-        backends_.push_back(std::make_unique<CodexBackend>(*this));
-        backends_.push_back(std::make_unique<KimiBackend>(*this));
-        loadRestore(); // needs the assistants
+        if (demo_) {
+            // The demo host (since next version) has the one assistant `demo`, and nothing of
+            // the owner's: no Claude Code, Codex or Kimi, no restore after a reboot.
+            backends_.push_back(std::make_unique<KimiBackend>(*this, KimiBackend::demoAgent()));
+            std::error_code ec;
+            std::filesystem::remove_all(demoDir(), ec); // the folders of sessions of an earlier run
+        } else {
+            // The assistants this daemon knows, in the order the app lists them.
+            auto claude = std::make_unique<ClaudeBackend>(*this);
+            claude_ = claude.get();
+            backends_.push_back(std::move(claude));
+            backends_.push_back(std::make_unique<CodexBackend>(*this));
+            backends_.push_back(std::make_unique<KimiBackend>(*this));
+            loadRestore(); // needs the assistants
+        }
         setup_ = std::make_unique<Setup>([this](const json &event) { broadcast(event); },
                                          [this](const std::string &name, const std::string &kind, bool ok) { setupFinished(name, kind, ok); });
         loadListen();
@@ -1408,7 +1417,7 @@ private:
                     }
                     sessions_.erase(found);
                     sessionsDirty_ = true;
-                    if (again) // a restart that replaces the wrapper
+                    if (again && claude_) // a restart that replaces the wrapper
                         claude_->start(*again, [id = again->id](const std::string &, const std::string &reason) {
                             logLine(id + (reason.empty() ? ": a new pvai run takes over" : ": no new pvai run: " + reason));
                         });
@@ -1429,6 +1438,14 @@ private:
         discardDir(inboxDir(id));
         daemonEntries_.erase(id);
         sessionEndedForShares(id);
+        shareOwned_.erase(id);
+        guestSessions_.erase(id);
+        if (const auto dir = demoDirs_.find(id); dir != demoDirs_.end()) {
+            std::error_code ec;
+            fs::remove_all(dir->second, ec);
+            demoDirs_.erase(dir);
+            prompts_->forget(id); // a demo conversation is its session's id, nothing to keep for
+        }
     }
 
     void sweepSessions()
@@ -1751,11 +1768,23 @@ private:
                 {"proposalFiles", true}, {"fetch", {{"maxFile", kMaxUploadFile}}}, {"skill", skill_}};
     }
 
+    // welcomeMessage() on the demo host: the daemon says so, and has no skill of the owner's to offer.
+    json welcomeBase() const
+    {
+        json welcome = welcomeMessage();
+        if (demo_) {
+            welcome["demo"] = true;
+            if (welcome["skill"].is_null())
+                welcome.erase("skill");
+        }
+        return welcome;
+    }
+
     // What this peer is told as `welcome`: an owner's feature flag for sharing,
     // or a guest's rights (and none of the owner's accounts or other features).
     json welcomeFor(const Peer &peer)
     {
-        json welcome = welcomeMessage();
+        json welcome = welcomeBase();
         if (!peer.guest) {
             welcome["share"] = true;
             return welcome;
@@ -1767,9 +1796,13 @@ private:
         welcome.erase("skill"); // the owner's home paths
         welcome.erase("user");      // the owner's login name
         welcome.erase("installed"); // the owner's installed assistant versions
+        if (demo_) { // a demo guest has no files to send or fetch
+            welcome.erase("upload");
+            welcome.erase("fetch");
+        }
         if (const Device *device = guestDevice(peer)) {
             const Guest &g = *device->guest;
-            welcome["guest"] = {{"session", g.session}, {"assistant", g.assistant}, {"rights", guestRights(g.dialogs)},
+            welcome["guest"] = {{"session", g.session}, {"assistant", g.assistant}, {"rights", guestRights(g.dialogs, demo_)},
                                 {"dialogs", g.dialogs}, {"expires", g.expires > 0 ? json(g.expires) : json()}, {"state", g.state}};
         }
         return welcome;
@@ -1994,7 +2027,7 @@ private:
     void registerWrapper(Peer *peer, const json &message)
     {
         const std::string id = message.value("id", "");
-        if (id.empty() || sessions_.count(id)) {
+        if (id.empty() || sessions_.count(id) || !claude_) { // (no Claude Code on the demo host)
             peer->conn->closeAfterFlush();
             return;
         }
@@ -2014,6 +2047,8 @@ private:
     void onStart(Peer *peer, const json &message)
     {
         const json ref = member(message, "ref");
+        if (peer->guest) // (guestAllows lets only a guest of the demo host get here)
+            return onGuestStart(peer, message);
         StartRequest request;
         request.cwd = message.value("cwd", "");
         request.label = message.value("label", "");
@@ -2912,7 +2947,7 @@ private:
     // takes out of the restorables.
     void restoreSync()
     {
-        if (stopping_)
+        if (stopping_ || demo_)
             return;
         const long long now = unixNow();
         std::set<std::string> running;
@@ -2950,7 +2985,7 @@ private:
     // owner or the assistant ended it, else it stays for a reboot to find.
     void restoreSessionEnded(Session &session)
     {
-        if (stopping_)
+        if (stopping_ || demo_)
             return;
         const std::string id = session.id();
         const bool deliberate = deliberate_.erase(id) > 0 || session.endedDeliberately();
@@ -3558,7 +3593,7 @@ private:
     {
         const ListenSetting setting = readListenSetting(configDir() + "/listen");
         const std::string &spec = setting.spec;
-        announce_ = setting.announce;
+        announce_ = setting.announce && !demo_; // the demo host is never announced on the network
         if (spec == listenSpec_ && (spec.empty() || direct_.fd >= 0)) {
             announceNow(); // only the announce flag may have changed
             return;
@@ -4137,14 +4172,18 @@ private:
 
     // pvai revoke: drops the device and its connections. Local only.
     // A removed device: its connections end, and its share is no longer remembered as expired.
-    void dropDevice(const std::string &fingerprint)
+    void dropDevice(const Device &device)
     {
         for (auto &other : peers_)
-            if (other->device == fingerprint) {
+            if (other->device == device.fingerprint) {
                 other->conn->closeAfterFlush();
                 dead_.push_back(other.get());
             }
-        expiredSeen_.erase(fingerprint);
+        expiredSeen_.erase(device.fingerprint);
+        if (device.guest) { // what the share started goes with it
+            stopGuestSessions(device.fingerprint);
+            releaseOwned(device.guest->session);
+        }
     }
 
     void onRevoke(Peer *peer, const json &message)
@@ -4161,7 +4200,7 @@ private:
         for (const auto &device : removed) {
             names.push_back(device.name);
             logLine("revoked \"" + device.name + "\" " + device.fingerprint + (device.guest ? " (guest of " + device.guest->session + ")" : std::string()));
-            dropDevice(device.fingerprint);
+            dropDevice(device);
         }
         refreshGuests(true);
         peer->conn->send({{"type", "revoked"}, {"devices", names}});
@@ -4171,6 +4210,150 @@ private:
     // ---- Sharing a session (PROTOCOL.md, "Sharing a session") ----
 
     static bool expiredShare(const Guest &g) { return g.expires > 0 && unixNow() >= g.expires; }
+
+    // ---- The demo host (PROTOCOL.md, "Demo mode") ----
+
+    // The empty folders the demo's sessions run in (an agent needs a working directory; this one has no files).
+    static std::string demoDir() { return configDir() + "/demo"; }
+    // How many sessions the host holds at most; an open invitation counts through its session.
+    static std::size_t demoMax()
+    {
+        static const std::size_t max = [] {
+            const char *text = std::getenv("PVAI_DEMO_MAX");
+            const long n = text ? std::atol(text) : 0;
+            return static_cast<std::size_t>(n > 0 ? n : 20);
+        }();
+        return max;
+    }
+    static constexpr std::size_t kGuestDemoSessions = 3; // live sessions one guest may have started
+
+    // Demo mode raises the cap on open invitations to the cap on sessions.
+    std::size_t maxInvites() const { return demo_ ? std::max(kMaxInvites, demoMax()) : kMaxInvites; }
+
+    // The sessions that exist or are being started.
+    std::size_t demoLoad() const
+    {
+        std::size_t n = demoStarting_;
+        for (const auto &[id, live] : sessions_)
+            if (!live->ended())
+                ++n;
+        return n;
+    }
+
+    // Starts a session of the demo assistant in a folder of its own; `done` as for Backend::start.
+    void startDemo(const std::string &label, std::function<void(const std::string &session, const std::string &reason)> done)
+    {
+        Backend *demo = backend("demo");
+        if (!demo)
+            return done({}, "unknown-assistant");
+        if (demoLoad() >= demoMax())
+            return done({}, "too-many");
+        const std::string cwd = demoDir() + "/" + randomHex(6);
+        std::error_code ec;
+        fs::create_directories(cwd, ec);
+        if (ec)
+            return done({}, "bad-cwd");
+        StartRequest request;
+        request.cwd = cwd;
+        request.label = label.empty() ? "Demo" : label;
+        ++demoStarting_;
+        demo->start(request, [this, cwd, done](const std::string &id, const std::string &reason) {
+            --demoStarting_;
+            if (!reason.empty()) {
+                std::error_code gone;
+                fs::remove_all(cwd, gone);
+                return done({}, reason);
+            }
+            demoDirs_[id] = cwd;
+            done(id, {});
+        });
+    }
+
+    // A session the guest started itself.
+    bool ownsSession(const Device &device, const std::string &id) const
+    {
+        const auto it = guestSessions_.find(id);
+        return it != guestSessions_.end() && it->second == device.fingerprint;
+    }
+
+    // The sessions a guest may see and work with: the shared one and the ones it started.
+    bool guestSees(const Device &device, const std::string &id) const
+    {
+        return id == device.guest->session || ownsSession(device, id);
+    }
+
+    // Dialogs of the shared session are the owner's to allow; a session the guest started is its own.
+    static bool dialogsFor(const Device &device, const std::string &id) { return id != device.guest->session || device.guest->dialogs; }
+
+    // The sessions a guest started end with its share.
+    void stopGuestSessions(const std::string &fingerprint)
+    {
+        for (const auto &[id, owner] : guestSessions_)
+            if (owner == fingerprint)
+                if (Session *live = session(id))
+                    live->stop();
+    }
+
+    // A session that `share --new` started goes when nothing holds it any more: no open invitation,
+    // no guest of it (a guest's entry is deleted when it expires or is revoked).
+    void releaseOwned(const std::string &id)
+    {
+        if (!shareOwned_.count(id))
+            return;
+        refreshGuests(true);
+        const auto now = Clock::now();
+        for (const Invite &invite : invites_)
+            if (invite.session == id && !(invite.until && now >= *invite.until))
+                return;
+        for (const auto &[fingerprint, device] : guests_)
+            if (device.guest->session == id && device.guest->state != "ended")
+                return;
+        shareOwned_.erase(id);
+        if (Session *live = session(id)) {
+            logLine(id + ": stopped, its share is over");
+            live->stop();
+        }
+    }
+
+    // `start` of a guest on the demo host: a session of the demo assistant, in a folder of its own
+    // (the request's `cwd` does not count), at most kGuestDemoSessions live ones per guest.
+    void onGuestStart(Peer *peer, const json &message)
+    {
+        const json ref = member(message, "ref");
+        if (str(message, "assistant") != "demo")
+            return rejectWith(peer, ref, "unknown-assistant");
+        const std::string fingerprint = peer->device;
+        std::size_t mine = static_cast<std::size_t>(guestStarting_[fingerprint]);
+        for (const auto &[id, owner] : guestSessions_)
+            if (owner == fingerprint)
+                ++mine;
+        if (mine >= kGuestDemoSessions) {
+            logLine("guest \"" + peer->deviceName + "\": start refused: too-many");
+            return rejectWith(peer, ref, "too-many");
+        }
+        const auto serial = peer->serial;
+        ++guestStarting_[fingerprint];
+        startDemo(oneLine(str(message, "label"), 64), [this, serial, ref, fingerprint](const std::string &id, const std::string &reason) {
+            if (--guestStarting_[fingerprint] == 0)
+                guestStarting_.erase(fingerprint);
+            Peer *asker = peerBySerial(serial);
+            refreshGuests(true);
+            if (reason.empty() && !guests_.count(fingerprint)) { // its share ended meanwhile
+                if (Session *live = session(id))
+                    live->stop();
+                return;
+            }
+            if (reason.empty())
+                guestSessions_[id] = fingerprint;
+            if (!asker)
+                return;
+            if (!reason.empty())
+                return rejectWith(asker, ref, reason);
+            logLine("guest \"" + asker->deviceName + "\" started the demo session " + id);
+            sessionsDirty_ = true;
+            asker->conn->send({{"type", "started"}, {"ref", ref}, {"session", id}});
+        });
+    }
 
     FileSig devicesSig() const
     {
@@ -4262,8 +4445,10 @@ private:
         if (device.guest->state == state)
             return;
         device.guest->state = state;
-        if (state == "ended")
+        if (state == "ended") {
             missing_.erase(device.guest->session); // nothing left to wait for
+            stopGuestSessions(device.fingerprint);
+        }
         persistGuest(device);
         sessionsDirty_ = true;
         logLine("share of \"" + device.name + "\" (" + device.guest->session + "): " + state + " (" + why + ")");
@@ -4308,10 +4493,10 @@ private:
             json list = json::array();
             if (open && message.contains("sessions"))
                 for (const json &entry : message["sessions"])
-                    if (str(entry, "id") == g.session) {
+                    if (guestSees(*device, str(entry, "id"))) {
                         json copy = entry;
                         copy.erase("cwd"); // the owner's directories
-                        if (!g.dialogs) { // the dialog is the owner's to see unless the share has dialogs on
+                        if (!dialogsFor(*device, str(entry, "id"))) { // the dialog is the owner's to see unless the share has dialogs on
                             copy["dialog"] = nullptr;
                             copy["dialogInfo"] = nullptr;
                         }
@@ -4331,7 +4516,7 @@ private:
         if (type == "dropped") {
             json mine = json::array();
             for (const json &prompt : message["prompts"])
-                if (str(prompt, "session") == g.session)
+                if (guestSees(*device, str(prompt, "session")))
                     mine.push_back(prompt);
             if (mine.empty())
                 return std::nullopt;
@@ -4339,9 +4524,9 @@ private:
         }
         static const std::set<std::string> events = {"history", "entry", "say", "attention", "usage", "delivered", "uploaded",
                                                      "model", "effort", "mode", "dialog-answered"};
-        if (!events.count(type) || str(message, "session") != g.session)
+        if (!events.count(type) || !guestSees(*device, str(message, "session")))
             return std::nullopt;
-        if (type == "attention" && !g.dialogs && dialogKind(str(message, "kind")))
+        if (type == "attention" && !dialogsFor(*device, str(message, "session")) && dialogKind(str(message, "kind")))
             return std::nullopt;
         if ((type == "say" || type == "attention") && message.contains("origin") && message["origin"].is_string()) {
             // Another device's fingerprint is not the guest's to know: it hears "other".
@@ -4384,13 +4569,18 @@ private:
         if (g.state != "active")
             return refuse(g.state);
         static const std::set<std::string> allowed = {"hello", "subscribe", "unsubscribe", "prompt", "interrupt", "upload", "fetch", "answer"};
-        if (!allowed.count(type))
+        // The demo host: no files either way, and the guest runs sessions of its own.
+        static const std::set<std::string> demoAllowed = {"hello", "subscribe", "unsubscribe", "prompt", "interrupt", "answer", "start", "stop"};
+        if (!(demo_ ? demoAllowed : allowed).count(type))
             return refuse("guest-denied");
-        if (type == "hello")
+        if (type == "hello" || type == "start") // (onGuestStart decides)
             return true;
-        if (!sessionField.is_string() || sessionField.get<std::string>() != g.session)
+        if (!sessionField.is_string() || !guestSees(*device, sessionField.get<std::string>()))
             return refuse("guest-denied");
-        if (type == "answer" && !g.dialogs)
+        const std::string target = sessionField.get<std::string>();
+        if (type == "stop" && (!ownsSession(*device, target) || message.value("force", false)))
+            return refuse("guest-denied"); // only its own sessions, and no signal to a process
+        if (type == "answer" && !dialogsFor(*device, target))
             return refuse("guest-denied");
         return true;
     }
@@ -4434,13 +4624,22 @@ private:
         logLine("guest \"" + peer->deviceName + "\" prompt to " + target.id() + ": " + std::to_string(text.size()) + " bytes"
                 + (files.empty() ? "" : ", " + std::to_string(files.size()) + " file(s)"));
         const long long now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-        prompts_->record(device->guest->conversation, text, files.empty() ? std::string() : withFiles(text, files), now, peer->deviceName);
+        const std::string conversation = target.id() == device->guest->session ? device->guest->conversation : conversationOf(target);
+        prompts_->record(conversation, text, files.empty() ? std::string() : withFiles(text, files), now, peer->deviceName);
     }
 
     bool invitesOpen()
     {
         const auto now = Clock::now();
-        std::erase_if(invites_, [&](const Invite &i) { return i.until && now >= *i.until; });
+        std::vector<std::string> ran; // sessions of invitations that ran out unused
+        std::erase_if(invites_, [&](const Invite &i) {
+            if (!i.until || now < *i.until)
+                return false;
+            ran.push_back(i.session);
+            return true;
+        });
+        for (const std::string &id : ran)
+            releaseOwned(id);
         return !invites_.empty();
     }
 
@@ -4518,6 +4717,93 @@ private:
                 {"expired", expiredShare(g)}, {"dialogs", g.dialogs}, {"state", g.state}};
     }
 
+    // What a `share` request asks for, as parsed.
+    struct ShareOpts {
+        long long ttl = kShareDefaultSeconds; // 0: never
+        bool dialogs = false;
+        int port = 0;
+        std::string host, name;
+    };
+
+    // Reads the options of a `share` request (and, for the link, PVAI_PUBLIC_HOST / PVAI_PUBLIC_PORT of this
+    // daemon where the request names none); the reason for a `rejected` and its `text`, or empty.
+    std::string parseShareOpts(const json &message, ShareOpts &opts, std::string &text)
+    {
+        if (message.contains("ttl") && !message["ttl"].is_null()) {
+            const json &value = message["ttl"];
+            if (value.is_string() && value.get<std::string>() == "none") {
+                opts.ttl = 0;
+            } else if (value.is_string()) {
+                const auto parsed = parseDuration(value.get<std::string>());
+                if (!parsed)
+                    return "bad-ttl";
+                opts.ttl = *parsed;
+            } else if (value.is_number_integer() && value.get<long long>() >= 1 && value.get<long long>() <= kShareMaxSeconds) {
+                opts.ttl = value.get<long long>();
+            } else {
+                return "bad-ttl";
+            }
+        }
+        if (message.contains("dialogs") && !message["dialogs"].is_null() && !message["dialogs"].is_boolean())
+            return "bad-request";
+        opts.dialogs = message.value("dialogs", false);
+        opts.port = direct_.port;
+        if (!linkPortOf(message, opts.port)) {
+            text = "port must be an integer from 1 to 65535";
+            return "bad-request";
+        }
+        if (!message.contains("port") || message["port"].is_null())
+            if (const char *env = std::getenv("PVAI_PUBLIC_PORT"); env && *env) {
+                const long port = std::atol(env);
+                if (port >= 1 && port <= 65535)
+                    opts.port = static_cast<int>(port);
+            }
+        opts.host = str(message, "host");
+        if (opts.host.empty())
+            if (const char *env = std::getenv("PVAI_PUBLIC_HOST"); env && *env)
+                opts.host = env;
+        if (opts.host.empty())
+            opts.host = linkHost();
+        opts.name = str(message, "name").empty() ? hostName() : oneLine(str(message, "name"), kDeviceNameMax);
+        return {};
+    }
+
+    void shareAnswer(Peer *peer, const json &reply)
+    {
+        peer->conn->send(reply);
+        if (peer->kind == Kind::Unknown)
+            peer->conn->closeAfterFlush();
+    }
+
+    // The invitation to `target`; `owned`: its session was started for it (`share --new`) and is
+    // stopped when the share is over (the invitation ran out or was cancelled, the guest's entry is gone).
+    void makeInvite(Peer *peer, const json &ref, Session &target, const ShareOpts &opts, bool owned)
+    {
+        Invite invite;
+        invite.id = "i" + randomHex(3);
+        invite.code = pairCode();
+        invite.session = target.id();
+        invite.assistant = target.assistant();
+        invite.conversation = conversationOf(target);
+        invite.dialogs = opts.dialogs;
+        if (opts.ttl > 0) {
+            invite.expires = unixNow() + opts.ttl;
+            invite.until = Clock::now() + std::chrono::seconds(opts.ttl);
+        }
+        const std::string link = shareLink(opts.host, opts.port, tls_->fingerprint(), invite.code, opts.name, invite.session);
+        invites_.push_back(invite);
+        logLine("share created: session " + invite.session + " (" + invite.assistant + "), invitation " + invite.id
+                + (invite.dialogs ? ", dialogs on" : "") + (opts.ttl > 0 ? ", " + std::to_string(opts.ttl) + " s" : ", no expiry")
+                + (owned ? ", session started for it" : ""));
+        json reply = {{"type", "shared"}, {"ref", ref}, {"id", invite.id}, {"link", link}, {"session", invite.session},
+                      {"assistant", invite.assistant}, {"label", target.label()}, {"dialogs", invite.dialogs},
+                      {"expires", invite.expires > 0 ? json(invite.expires) : json()}, {"warning", kShareWarning},
+                      {"host", opts.host}, {"port", opts.port}, {"fp", tls_->fingerprint()}, {"code", invite.code}};
+        if (owned)
+            reply["owned"] = true;
+        shareAnswer(peer, reply);
+    }
+
     // The requests of the owner (share, shares, share-revoke, share-confirm,
     // share-move): from the CLI on the daemon's socket, or from an app that
     // is not a guest (a guest never gets this far).
@@ -4553,61 +4839,60 @@ private:
             return answer({{"type", "shares"}, {"ref", ref}, {"shares", list}, {"invites", open}});
         }
         if (type == "share") {
+            // `share --new` (since next version): a session of the demo assistant is started for this
+            // invitation and goes with it.
+            if (message.contains("new") && !message["new"].is_null()) {
+                if (!message["new"].is_string() || message["new"].get<std::string>() != "demo" || !demo_)
+                    return reject("unknown-assistant", "share --new takes the assistant demo, which a daemon started with --demo has");
+                if (direct_.fd < 0 || !tls_)
+                    return reject("not-listening", "direct access is off; turn it on with pvai listen ADDR");
+                ShareOpts opts;
+                std::string text;
+                if (const std::string reason = parseShareOpts(message, opts, text); !reason.empty())
+                    return reject(reason, text);
+                invitesOpen();
+                if (invites_.size() >= maxInvites() || demoLoad() >= demoMax())
+                    return reject("too-many");
+                const auto serial = peer->serial;
+                startDemo({}, [this, serial, ref, opts](const std::string &id, const std::string &reason) {
+                    Peer *asker = peerBySerial(serial);
+                    Session *started = reason.empty() ? session(id) : nullptr;
+                    auto refuse = [&](const std::string &why) {
+                        logLine("share refused: " + why);
+                        if (asker)
+                            shareAnswer(asker, rejection(ref, why, json::object()));
+                        if (started)
+                            started->stop();
+                    };
+                    if (!reason.empty() || !started)
+                        return refuse(reason.empty() ? "bad-start" : reason);
+                    if (conversationOf(*started).empty())
+                        return refuse("not-ready");
+                    if (!asker) { // nobody to give the link to
+                        started->stop();
+                        return;
+                    }
+                    shareOwned_.insert(id);
+                    makeInvite(asker, ref, *started, opts, true);
+                });
+                return;
+            }
             const std::string key = field("session");
             Session *target = key.empty() ? nullptr : sessionFor(key);
             if (!target)
                 return reject("unknown-session");
             if (direct_.fd < 0 || !tls_)
                 return reject("not-listening", "direct access is off; turn it on with pvai listen ADDR");
-            long long ttl = kShareDefaultSeconds; // 0: never
-            if (message.contains("ttl") && !message["ttl"].is_null()) {
-                const json &value = message["ttl"];
-                if (value.is_string() && value.get<std::string>() == "none") {
-                    ttl = 0;
-                } else if (value.is_string()) {
-                    const auto parsed = parseDuration(value.get<std::string>());
-                    if (!parsed)
-                        return reject("bad-ttl");
-                    ttl = *parsed;
-                } else if (value.is_number_integer() && value.get<long long>() >= 1 && value.get<long long>() <= kShareMaxSeconds) {
-                    ttl = value.get<long long>();
-                } else {
-                    return reject("bad-ttl");
-                }
-            }
-            if (message.contains("dialogs") && !message["dialogs"].is_null() && !message["dialogs"].is_boolean())
-                return reject("bad-request");
-            const std::string conversation = conversationOf(*target);
-            if (conversation.empty())
+            ShareOpts opts;
+            std::string text;
+            if (const std::string reason = parseShareOpts(message, opts, text); !reason.empty())
+                return reject(reason, text);
+            if (conversationOf(*target).empty())
                 return reject("not-ready", "the session has not reported its conversation yet");
             invitesOpen();
-            if (invites_.size() >= kMaxInvites)
+            if (invites_.size() >= maxInvites())
                 return reject("too-many");
-            Invite invite;
-            invite.id = "i" + randomHex(3);
-            invite.code = pairCode();
-            invite.session = target->id();
-            invite.assistant = target->assistant();
-            invite.conversation = conversation;
-            invite.dialogs = message.value("dialogs", false);
-            if (ttl > 0) {
-                invite.expires = unixNow() + ttl;
-                invite.until = Clock::now() + std::chrono::seconds(ttl);
-            }
-            int linkPort = direct_.port;
-            if (!linkPortOf(message, linkPort))
-                return reject("bad-request", "port must be an integer from 1 to 65535");
-            std::string host = field("host");
-            if (host.empty())
-                host = linkHost();
-            const std::string name = field("name").empty() ? hostName() : oneLine(field("name"), kDeviceNameMax);
-            const std::string link = shareLink(host, linkPort, tls_->fingerprint(), invite.code, name, invite.session);
-            invites_.push_back(invite);
-            logLine("share created: session " + invite.session + " (" + invite.assistant + "), invitation " + invite.id
-                    + (invite.dialogs ? ", dialogs on" : "") + (ttl > 0 ? ", " + std::to_string(ttl) + " s" : ", no expiry"));
-            return answer({{"type", "shared"}, {"ref", ref}, {"id", invite.id}, {"link", link}, {"session", invite.session},
-                           {"assistant", invite.assistant}, {"label", target->label()}, {"dialogs", invite.dialogs},
-                           {"expires", invite.expires > 0 ? json(invite.expires) : json()}, {"warning", kShareWarning}});
+            return makeInvite(peer, ref, *target, opts, false);
         }
         const std::string key = field("name");
         if (type == "share-revoke") {
@@ -4621,14 +4906,16 @@ private:
             for (const Device &device : removed) {
                 names.push_back(device.name);
                 logLine("share revoked: \"" + device.name + "\" " + device.fingerprint + " (" + device.guest->session + ")");
-                dropDevice(device.fingerprint);
+                dropDevice(device);
             }
             refreshGuests(true);
             for (auto it = invites_.begin(); it != invites_.end();) {
                 if (it->id == key) {
                     cancelled.push_back(it->id);
                     logLine("share invitation cancelled: " + it->id + " (" + it->session + ")");
+                    const std::string session = it->session;
                     it = invites_.erase(it);
+                    releaseOwned(session);
                 } else {
                     ++it;
                 }
@@ -4692,17 +4979,16 @@ private:
     {
         invitesOpen();
         const auto now = Clock::now();
+        std::vector<Device> expired; // their entries go (since next version)
         for (auto &[fingerprint, device] : guests_) {
             Guest &g = *device.guest;
             if (expiredShare(g)) {
                 if (expiredSeen_.insert(fingerprint).second)
-                    logLine("share of \"" + device.name + "\" (" + g.session + ") expired");
+                    logLine("share of \"" + device.name + "\" (" + g.session + ") expired, the guest is removed");
                 for (auto &peer : peers_)
-                    if (peer->guest && peer->kind == Kind::App && peer->device == fingerprint && !peer->conn->closing()) {
+                    if (peer->guest && peer->kind == Kind::App && peer->device == fingerprint && !peer->conn->closing())
                         peer->conn->send({{"type", "share-state"}, {"state", "expired"}, {"session", g.session}});
-                        peer->conn->closeAfterFlush();
-                        dead_.push_back(peer.get());
-                    }
+                expired.push_back(device);
                 continue;
             }
             if (g.state == "ended")
@@ -4716,6 +5002,21 @@ private:
                 setGuestState(device, "ended", "the session did not come back");
             }
         }
+        for (const Device &device : expired) {
+            bool saved = true;
+            Devices(devicesPath()).removeGuests(device.fingerprint, &saved);
+            if (!saved) { // the entry stays and is tried again; the guest is out meanwhile
+                for (auto &peer : peers_)
+                    if (peer->guest && peer->device == device.fingerprint && !peer->conn->closing()) {
+                        peer->conn->closeAfterFlush();
+                        dead_.push_back(peer.get());
+                    }
+                continue;
+            }
+            dropDevice(device);
+        }
+        if (!expired.empty())
+            refreshGuests(true);
     }
 
     // When shareTick is due: the next expiry of a connected guest, the end of
@@ -4875,12 +5176,20 @@ private:
     std::map<int, Clock::time_point> fdPaused_; // listeners that hit the descriptor limit, until
     std::map<std::string, Clock::time_point> missing_;      // a share's session that is not there, since
     std::set<std::string> expiredSeen_;                     // guests whose expiry was logged
+    // The demo host: sessions started for a share (`share --new`), sessions a guest started and by whom
+    // (fingerprint), those being started, and the folder of each session.
+    std::set<std::string> shareOwned_;
+    std::map<std::string, std::string> guestSessions_;
+    std::map<std::string, int> guestStarting_;
+    std::size_t demoStarting_ = 0;
+    std::map<std::string, std::string> demoDirs_;
     static constexpr std::size_t kMaxDaemonEntries = 100;
 
     // Agent messages
     std::vector<Proposal> proposals_;
     json otherHosts_ = json::array(); // sessions on other hosts, from the app's last `peers`
     bool stopping_ = false;           // `shutdown` accepted: the loop ends after this round
+    const bool demo_;                 // the demo host: see "Demo mode" in PROTOCOL.md
     std::unique_ptr<Setup> setup_;
     std::string peersSelf_;      // the app's name for this host
     long long peersAt_ = 0;      // when it came, Unix time
@@ -4907,7 +5216,7 @@ private:
 
 } // namespace
 
-int runDaemon(int port)
+int runDaemon(int port, bool demo, const std::string &listen)
 {
 #ifndef _WIN32
     ::openlog("pvai", LOG_PID, LOG_AUTH);
@@ -4947,10 +5256,22 @@ int runDaemon(int port)
     if (tcpFd >= 0)
         std::fprintf(stderr, ", 127.0.0.1:%d", port);
     std::fprintf(stderr, "\n");
-    const std::vector<SkillResult> skills = installSkills(homeDir());
+    if (!listen.empty()) {
+        // `--listen` (since next version) is `pvai listen ADDR[:PORT] --no-announce` made by the daemon itself, so a
+        // container needs no second command: the key is made when missing, the setting is kept for the next start.
+        ListenSetting setting;
+        setting.spec = listen.find(':') == std::string::npos ? listen + ":7471" : listen;
+        setting.announce = false;
+        if (serverIdentity().fingerprint.empty() || !writeListenSetting(configDir() + "/listen", setting)) {
+            std::fprintf(stderr, "pvai daemon: cannot make the server key or write the listen setting in %s\n", configDir().c_str());
+            return 1;
+        }
+    }
+    // The demo host has nothing of the owner's to teach: no skill goes into any home folder.
+    const std::vector<SkillResult> skills = demo ? std::vector<SkillResult>() : installSkills(homeDir());
     for (const SkillResult &r : skills)
         std::fprintf(stderr, "pvai daemon: %s\n", skillLogLine(r).c_str());
-    Daemon daemon(unixFd, appFd, tcpFd, port);
+    Daemon daemon(unixFd, appFd, tcpFd, port, demo);
     daemon.setSkills(skills);
     daemon.setAppSocket(appFd >= 0 ? appPath : std::string());
     return daemon.run();

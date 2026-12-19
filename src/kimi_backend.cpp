@@ -32,6 +32,11 @@ std::string kimiBinary()
     return binaryFromEnv("PVAI_KIMI", "kimi"); // an empty value: none
 }
 
+AcpAgent kimiAgent()
+{
+    return {"kimi", "Kimi Code", "kimi.log", kimiBinary, {"acp"}, true, false};
+}
+
 // ACP's updatedAt: an ISO 8601 string (or, to be safe, Unix seconds or ms).
 long long unixTimeOf(const json &value)
 {
@@ -143,6 +148,16 @@ KimiSession::KimiSession(Host &host, KimiBackend &backend, const std::string &id
               {"version", backend.agentVersion().empty() ? json() : json(backend.agentVersion())}};
 }
 
+std::string KimiSession::assistant() const
+{
+    return backend_.name();
+}
+
+bool KimiSession::restorable() const
+{
+    return backend_.restorable();
+}
+
 bool KimiSession::canSubmit() const
 {
     return backend_.ready();
@@ -183,7 +198,7 @@ void KimiSession::turnEnded(const json &result, const json &error)
         reply({});
     backend_.noteAuth(error);
     if (!error.is_null()) {
-        failure("Kimi Code", str(error, "message"), integer(error, "code") == kAuthRequired);
+        failure(backend_.title(), str(error, "message"), integer(error, "code") == kAuthRequired);
     } else if (str(result, "stopReason") == "cancelled") {
         // Stable: the turn's prompt entry names it (ACP has no turn id).
         pushEntries({{{"kind", "interrupted"}, {"id", promptId_ + ":interrupted"}, {"time", nowIso()}}});
@@ -435,17 +450,18 @@ void KimiSession::loaded()
 
 // ---- KimiLink ----
 
-bool KimiLink::open(const std::string &program)
+bool KimiLink::open(const std::string &program, const std::vector<std::string> &args, const std::string &logName)
 {
     int pair[2];
     if (sys::socketPair(pair) != 0) // SOCK_CLOEXEC is Linux only
         return false;
     setCloseOnExec(pair[0]);
     setCloseOnExec(pair[1]);
-    const std::string log = runtimeDir() + "/kimi.log";
+    const std::string log = runtimeDir() + "/" + logName;
     rotateLog(log);
     ChildOptions options;
-    options.argv = {program, "acp"};
+    options.argv = {program};
+    options.argv.insert(options.argv.end(), args.begin(), args.end());
     options.newSession = true;
     options.cwd = homeDir();
     options.in = options.out = Stdio::descriptor(pair[1]);
@@ -541,14 +557,28 @@ bool KimiLink::read(std::vector<json> &messages)
 // ---- KimiBackend ----
 
 KimiBackend::KimiBackend(Host &host)
-    : RpcBackend(host)
+    : KimiBackend(host, kimiAgent())
 {
-    bin_ = kimiBinary();
+}
+
+KimiBackend::KimiBackend(Host &host, AcpAgent agent)
+    : RpcBackend(host)
+    , agent_(std::move(agent))
+{
+    bin_ = agent_.locate();
+    if (agent_.loggedIn)
+        loggedIn_ = true;
+}
+
+// Our own program run as the agent: it is never missing and has no login.
+AcpAgent KimiBackend::demoAgent()
+{
+    return {"demo", "pvai demo", "demo-agent.log", selfExe, {"demo-agent"}, false, true};
 }
 
 std::string KimiBackend::locate() const
 {
-    return kimiBinary();
+    return agent_.locate();
 }
 
 // Installed with npm, which pvai leaves alone: an update changes nothing.
@@ -579,7 +609,7 @@ void KimiBackend::tick(Clock::time_point now)
     }
     if (!retryDue(now))
         return;
-    if (!link_.open(bin_))
+    if (!link_.open(bin_, agent_.args, agent_.logName))
         return;
     ready_ = false;
     initialize({{"protocolVersion", 1},

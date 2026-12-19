@@ -22,8 +22,10 @@ extern const char *const kShareWarning;
 // or a value below 1 s or above kShareMaxSeconds.
 std::optional<long long> parseDuration(const std::string &text);
 
-// The requests a guest may make, as `welcome.guest.rights` names them.
-json guestRights(bool dialogs);
+// The requests a guest may make, as `welcome.guest.rights` names them. On the
+// demo host (`demo`, since next version) there is no upload and no fetch, a
+// guest may start and stop sessions of its own, and answers their dialogs.
+json guestRights(bool dialogs, bool demo = false);
 
 // A prompt's text as the guest typed it and the transcript shows it: Claude
 // Code's paste frame and the voice mark gone, trimmed.

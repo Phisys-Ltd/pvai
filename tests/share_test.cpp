@@ -869,13 +869,12 @@ int main(int argc, char **argv)
         check(guestC.atEnd(), "and is closed");
     }
     {
+        // The entry goes with the share (since next version): the device is unknown after the expiry.
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        check(deviceNamed("Cara").empty(), "after the expiry the guest's entry is deleted from devices.json");
         Tls guestC(devC, 12);
-        json sessions;
-        const json welcome = guestC.hello(&sessions);
-        check(welcome.value("type", "") == "welcome" && sessions["sessions"].empty(), "logging in after expiry: a welcome and no sessions: " + sessions.dump());
-        check(guestC.next("share-state", [](const json &m) { return m.value("state", "") == "expired"; }, 2000).value("state", "") == "expired",
-              "then share-state expired");
-        check(guestC.atEnd(), "and the connection is closed");
+        const json welcome = guestC.hello();
+        check(welcome.value("type", "") != "welcome", "logging in after expiry is no login any more: " + welcome.dump().substr(0, 80));
     }
     link = parseLink(pvaiRun("share wb --ttl 1s --link"));
     std::this_thread::sleep_for(std::chrono::milliseconds(2300));
@@ -997,6 +996,193 @@ int main(int argc, char **argv)
         check(used < 30, "an ended share does not keep the daemon busy: " + std::to_string(used) + " ticks in 1.5 s");
     }
 #endif
+
+    // ---- The demo host (`PVAI_DEMO=1`): its one assistant, share --new, guests that start sessions of their own.
+    daemon.stop();
+    startSession("unused", proj, "c-unused", home + "/tr-wgone.jsonl"); // (a fake wrapper: gone with the first daemon, never listed here)
+    for (auto *&w : g_wrappers) {
+        delete w;
+        w = nullptr;
+    }
+    g_wrappers.clear();
+    daemon.start(g_pvai, g_port + 1, 500, true,
+                 {{"PVAI_CODEX", ""}, {"PVAI_DEMO", "1"}, {"PVAI_DEMO_MAX", "5"}, {"PVAI_SHARE_GRACE", "4"},
+                  {"PVAI_PUBLIC_HOST", "pvai-demo.example"}, {"PVAI_PUBLIC_PORT", "7444"}});
+    {
+        LineClient owner;
+        owner.send({{"type", "hello"}, {"client", "demo-owner"}, {"version", "0"}});
+        const json w = owner.next("welcome");
+        check(w.value("demo", false) && w["assistants"].size() == 1 && w["assistants"][0].value("name", "") == "demo"
+                  && w.value("installed", json::object()).size() == 1,
+              "demo mode: welcome.demo and the one assistant demo: " + w.value("assistants", json()).dump());
+        owner.send({{"type", "start"}, {"ref", 1}, {"assistant", "claude"}, {"cwd", proj}});
+        check(reasonOf(owner.next("rejected")) == "unknown-assistant", "start claude is refused on the demo host");
+        owner.send({{"type", "start"}, {"ref", 2}, {"cwd", proj}});
+        check(reasonOf(owner.next("rejected")) == "unknown-assistant", "and so is a start without an assistant (claude is the default)");
+    }
+    auto shareNew = [&](const std::string &args, int *status = nullptr) {
+        return json::parse(pvaiRun("share --new demo --json " + args, status), nullptr, false);
+    };
+    auto sessionIds = [&] {
+        LineClient c;
+        c.send({{"type", "hello"}, {"client", "demo-owner"}, {"version", "0"}});
+        c.next("welcome");
+        std::set<std::string> ids;
+        const json list = c.next("sessions");
+        if (list.contains("sessions"))
+            for (const auto &x : list["sessions"])
+                ids.insert(x.value("id", ""));
+        return ids;
+    };
+    auto waitIdsGone = [&](const std::string &id, int ms = 8000) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        while (std::chrono::steady_clock::now() < until) {
+            if (!sessionIds().count(id))
+                return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        return false;
+    };
+    {
+        int status = 0;
+        const json bad = json::parse(pvaiRun("share --new claude --json", &status), nullptr, false);
+        check(status == 1 && bad.value("error", "") == "unknown-assistant" && bad.contains("text"), "share --new claude: one JSON error line, exit 1: " + bad.dump());
+        const json none = json::parse(pvaiRun("share nosuch --json", &status), nullptr, false);
+        check(status == 1 && none.value("error", "") == "unknown-session", "share SESSION --json fails as JSON too: " + none.dump());
+    }
+    // An invitation that is never used: its session goes with it.
+    {
+        int status = 0;
+        const json made = shareNew("--ttl 2s", &status);
+        check(status == 0 && made.is_object() && made.size() == 8 && made.value("host", "") == "pvai-demo.example" && made.value("port", 0) == 7444
+                  && made.value("fp", "").size() > 40 && made.value("code", "").size() == 26 && made["expires"].is_number()
+                  && made.value("link", "").find("pvai://share?host=pvai-demo.example&port=7444") == 0 && made.value("id", "") != ""
+                  && made.value("session", "").rfind("demo-", 0) == 0,
+              "share --new --json: {id, session, link, code, host, port, fp, expires} with the public host and port: " + made.dump());
+        const std::string id = made.value("session", "");
+        check(sessionIds().count(id) > 0, "the demo session exists");
+        check(waitIdsGone(id, 6000), "an invitation that ran out unused stops its session");
+        const json cancelled = shareNew("--ttl 30m");
+        check(sessionIds().count(cancelled.value("session", "")) > 0, "another one");
+        pvaiRun("share revoke " + cancelled.value("id", ""));
+        check(waitIdsGone(cancelled.value("session", ""), 4000), "a cancelled invitation stops its session");
+    }
+    const TestDevice dg1 = newDevice("demo-guest-1"), dg2 = newDevice("demo-guest-2"), dg3 = newDevice("demo-guest-3");
+    const json shared1 = shareNew("--ttl 300s --dialogs");
+    const std::string s1 = shared1.value("session", "");
+    {
+        Tls guest(dg1, 20);
+        check(guest.pair(parseLink(shared1.value("link", "")).code, "Demo One") == "paired", "a guest pairs with the --new link");
+    }
+    Tls g1(dg1, 21);
+    json sessions1;
+    const json w1 = g1.hello(&sessions1);
+    const json rights = w1.value("guest", json()).value("rights", json::array());
+    auto has = [&](const char *r) { return std::find(rights.begin(), rights.end(), json(r)) != rights.end(); };
+    check(has("start") && has("stop") && has("prompt") && has("answer") && !has("upload") && !has("fetch") && !w1.contains("upload")
+              && !w1.contains("fetch") && w1.value("demo", false),
+          "demo guest: rights have start and stop, no upload or fetch: " + rights.dump());
+    g1.send({{"type", "upload"}, {"ref", 1}, {"session", s1}, {"name", "x.txt"}, {"size", 1}, {"sha256", std::string(64, '0')}});
+    check(reasonOf(g1.next("rejected")) == "guest-denied", "upload is refused for a demo guest");
+    check(g1.atEnd(), "and closes that connection");
+    Tls g1b(dg1, 22);
+    g1b.hello();
+    g1b.send({{"type", "fetch"}, {"ref", 2}, {"session", s1}, {"path", "/etc/hostname"}});
+    check(reasonOf(g1b.next("rejected")) == "guest-denied", "fetch too");
+    // Three prompts: the third asks first; the guest has dialogs on and answers.
+    Tls g1c(dg1, 23);
+    g1c.hello();
+    g1c.send({{"type", "subscribe"}, {"session", s1}, {"limit", 50}});
+    g1c.next("history");
+    auto turn = [&](int ref, const std::string &text) {
+        g1c.send({{"type", "prompt"}, {"ref", ref}, {"session", s1}, {"text", text}});
+        g1c.next("accepted");
+    };
+    turn(10, "Hello there");
+    json said = g1c.next("say", {}, 9000);
+    check(said.value("text", "").find("demo") != std::string::npos && said.value("voice", false), "a turn ends with a 🔊 line that is said: " + said.dump());
+    turn(11, "Wie spaet ist es?");
+    said = g1c.next("say", {}, 9000);
+    check(said.value("text", "").find("Verbindung") != std::string::npos, "a German prompt gets a German spoken line: " + said.dump());
+    turn(12, "third");
+    const json asked = g1c.next("attention", [](const json &m) { return m.value("kind", "") == "permission"; }, 9000);
+    check(!asked.empty() && asked.value("text", "").find("echo hello") != std::string::npos, "the third prompt asks for a permission: " + asked.dump());
+    g1c.send({{"type", "answer"}, {"ref", 13}, {"session", s1}, {"choice", "allow"}});
+    check(!g1c.next("say", {}, 9000).empty(), "after the answer the turn ends");
+    // A second turn that is cancelled.
+    turn(14, "cancel me");
+    g1c.send({{"type", "interrupt"}, {"ref", 15}, {"session", s1}});
+    check(!g1c.next("entry", [](const json &m) { return m["entry"].value("kind", "") == "interrupted"; }, 6000).empty(), "an interrupted turn ends cleanly");
+
+    // The guest starts sessions of its own: three, the fourth is too many.
+    std::vector<std::string> own;
+    for (int i = 0; i < 3; ++i) {
+        g1c.send({{"type", "start"}, {"ref", 20 + i}, {"assistant", "demo"}, {"cwd", "/etc"}});
+        const json started = g1c.next("started", {}, 6000);
+        check(started.value("ref", 0) == 20 + i && !started.value("session", "").empty(), "the guest starts a demo session: " + started.dump());
+        own.push_back(started.value("session", ""));
+    }
+    g1c.send({{"type", "start"}, {"ref", 30}, {"assistant", "demo"}, {"cwd", proj}});
+    check(reasonOf(g1c.next("rejected")) == "too-many", "the fourth live session of a guest is too-many");
+    g1c.send({{"type", "start"}, {"ref", 31}, {"assistant", "claude"}, {"cwd", proj}});
+    check(reasonOf(g1c.next("rejected")) == "unknown-assistant", "a guest starts only demo sessions");
+    {
+        Tls g1d(dg1, 26);
+        json list;
+        g1d.hello(&list);
+        check(list["sessions"].size() == 4 && !sessionIn(list, own[0]).empty() && !sessionIn(list, s1).empty() && !list["sessions"][0].contains("cwd"),
+              "the guest's sessions: the shared one and its own, without folders: " + list.dump().substr(0, 150));
+        // Another guest sees only its own shared session.
+        const json shared2 = shareNew("--ttl 4s");
+        {
+            Tls guest(dg2, 24);
+            check(guest.pair(parseLink(shared2.value("link", "")).code, "Demo Two") == "paired", "the second guest pairs");
+        }
+        Tls g2(dg2, 25);
+        json sessions2;
+        g2.hello(&sessions2);
+        check(sessions2["sessions"].size() == 1 && sessions2["sessions"][0].value("id", "") == shared2.value("session", ""),
+              "the other guest sees its one session only: " + sessions2.dump().substr(0, 120));
+        g2.send({{"type", "prompt"}, {"ref", 40}, {"session", own[0]}, {"text", "hi"}});
+        check(reasonOf(g2.next("rejected")) == "guest-denied", "and may not write to another guest's session");
+        g2.send({{"type", "subscribe"}, {"ref", 41}, {"session", own[0]}});
+        check(reasonOf(g2.next("rejected")) == "guest-denied", "nor subscribe to it");
+        // Five sessions now: the host is full.
+        int status = 0;
+        const json full = shareNew("--ttl 30m", &status);
+        check(status == 1 && full.value("error", "") == "too-many", "PVAI_DEMO_MAX reached: share --new is too-many: " + full.dump());
+        // Its share runs out: the entry and the session go, and it is logged out.
+        check(g2.next("share-state", [](const json &m) { return m.value("state", "") == "expired"; }, 6000).value("session", "") == shared2.value("session", ""),
+              "the share of the second guest expires");
+        check(g2.atEnd(), "its connection is closed");
+        check(deviceNamed("Demo Two").empty(), "and its devices.json entry is gone");
+        check(waitIdsGone(shared2.value("session", ""), 6000), "and the demo session of the share is stopped");
+    }
+    // Two connections of one guest: one closing (g1d, at the end of the block above, without a close_notify)
+    // leaves the other alone.
+    g1c.send({{"type", "ping"}, {"ref", 49}});
+    check(!g1c.next("pong").empty() && !g1c.atEnd(), "a guest's other connection stays when one of its connections closes");
+    // The guest stops one of its own, and may not stop the shared one.
+    g1c.send({{"type", "stop"}, {"ref", 50}, {"session", own[2]}});
+    check(!g1c.next("stopping").empty(), "a guest stops a session it started");
+    check(waitIdsGone(own[2], 6000), "which is gone");
+    g1c.send({{"type", "stop"}, {"ref", 51}, {"session", s1}});
+    check(reasonOf(g1c.next("rejected")) == "guest-denied", "the shared session is not the guest's to stop");
+    g1c.send({{"type", "stop"}, {"ref", 52}, {"session", own[0]}, {"force", true}});
+    check(reasonOf(g1c.next("rejected")) == "guest-denied", "and no force stop");
+    // Revoke: the shared session and what the guest started go with it.
+    pvaiRun("share revoke \"Demo One\"");
+    check(waitIdsGone(s1, 6000) && waitIdsGone(own[0], 6000) && waitIdsGone(own[1], 6000), "revoking the guest stops its shared and its own sessions");
+    check(sessionIds().empty(), "nothing is left on the host");
+    {
+        // the folders of the sessions are gone too
+        std::error_code ec;
+        std::size_t left = 0;
+        for (fs::directory_iterator it(configDir() + "/demo", ec), end; !ec && it != end; it.increment(ec))
+            ++left;
+        check(left == 0, "the sessions' working folders are removed: " + std::to_string(left));
+    }
+    (void)dg3;
 
     daemon.stop();
     return finish();

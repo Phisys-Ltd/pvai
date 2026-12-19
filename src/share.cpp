@@ -40,11 +40,19 @@ std::optional<long long> parseDuration(const std::string &text)
     return number * unit;
 }
 
-json guestRights(bool dialogs)
+json guestRights(bool dialogs, bool demo)
 {
-    json rights = {"sessions", "subscribe", "history", "prompt", "interrupt", "upload", "fetch"};
-    if (dialogs)
+    json rights = {"sessions", "subscribe", "history", "prompt", "interrupt"};
+    if (!demo) {
+        rights.push_back("upload");
+        rights.push_back("fetch");
+    }
+    if (dialogs || demo)
         rights.push_back("answer");
+    if (demo) {
+        rights.push_back("start");
+        rights.push_back("stop");
+    }
     return rights;
 }
 

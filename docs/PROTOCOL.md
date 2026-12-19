@@ -909,12 +909,12 @@ Daemon to app:
 
 | type | fields | meaning |
 |---|---|---|
-| `welcome` | `host`, `user`, `version`, `assistants`, `installed`, `conversations` | answer to a good `hello`; `host` is the short hostname; `user` (since 0.5.35) the login name the daemon runs as, which every session runs as too; `assistants` what `start` can start on this host, see "Assistants"; `installed` the version of each, see "Versions and updates"; `conversations: true`: the daemon answers `conversations` and `start.resume`; `peers: true`: it takes `peers`; `forget: true`: it takes `forget`; `logout: true` (since 0.5.39): it takes `logout`; `rename: true` (since 0.5.74): it takes `rename`, an older daemon ignores the request without an answer; `tokenLogin: true`: it takes `login` with `method: "token"` and `set-token`; `effort: true` (since 0.5.82): it takes `effort`, an older daemon ignores the request without an answer; `usageReset: true` (since 0.11.0): it takes `usageReset` (see "Reset credits"); `unqueue: true` (since 0.12.1): sessions list `queue` and the daemon takes `unqueue`; `restore: true` (since 0.12.0, owner devices only): it sends `restorable` and takes `restore` and `restoreDismiss` (see "Restoring sessions after a reboot"); `upload: {maxFile, maxSession}` (since 0.5.83): it takes `upload` (see "Files"), `maxFile` and `maxSession` are the limits in bytes (52428800 and 104857600); `upload.maxProposal` and `upload.maxOutbox` (since 0.6.0, 104857600 and 209715200): the limits for the files of one proposal and of all open proposals together; `proposalFiles: true` (since 0.6.0): `propose` takes `files`, proposals carry `files` and the daemon takes `download` (see "Agent messages" and "Files"); `fetch: {maxFile}` (since 0.6.2): it takes `fetch` (see "Files"), `maxFile` the largest file in bytes (52428800); `share: true` (since 0.7.0, owner devices, loopback, the app socket and the CLI only): it takes the `share` requests (see "Sharing a session"); `guest` (since 0.7.0, a guest's welcome only): `{session, assistant, rights, dialogs, expires, state}`, what the share allows |
+| `welcome` | `host`, `user`, `version`, `assistants`, `installed`, `conversations` | answer to a good `hello`; `host` is the short hostname; `user` (since 0.5.35) the login name the daemon runs as, which every session runs as too; `assistants` what `start` can start on this host, see "Assistants"; `installed` the version of each, see "Versions and updates"; `conversations: true`: the daemon answers `conversations` and `start.resume`; `peers: true`: it takes `peers`; `forget: true`: it takes `forget`; `logout: true` (since 0.5.39): it takes `logout`; `rename: true` (since 0.5.74): it takes `rename`, an older daemon ignores the request without an answer; `tokenLogin: true`: it takes `login` with `method: "token"` and `set-token`; `effort: true` (since 0.5.82): it takes `effort`, an older daemon ignores the request without an answer; `usageReset: true` (since 0.11.0): it takes `usageReset` (see "Reset credits"); `unqueue: true` (since 0.12.1): sessions list `queue` and the daemon takes `unqueue`; `restore: true` (since 0.12.0, owner devices only): it sends `restorable` and takes `restore` and `restoreDismiss` (see "Restoring sessions after a reboot"); `upload: {maxFile, maxSession}` (since 0.5.83): it takes `upload` (see "Files"), `maxFile` and `maxSession` are the limits in bytes (52428800 and 104857600); `upload.maxProposal` and `upload.maxOutbox` (since 0.6.0, 104857600 and 209715200): the limits for the files of one proposal and of all open proposals together; `proposalFiles: true` (since 0.6.0): `propose` takes `files`, proposals carry `files` and the daemon takes `download` (see "Agent messages" and "Files"); `fetch: {maxFile}` (since 0.6.2): it takes `fetch` (see "Files"), `maxFile` the largest file in bytes (52428800); `demo: true` (since next version): this is a demo host, see "Demo host"; `share: true` (since 0.7.0, owner devices, loopback, the app socket and the CLI only): it takes the `share` requests (see "Sharing a session"); `guest` (since 0.7.0, a guest's welcome only): `{session, assistant, rights, dialogs, expires, state}`, what the share allows |
 | `sessions` | `sessions: [Session]` | the full list, sent after `welcome` and after every change of any session (state, queue, label, start, end) |
 | `accepted` | `ref`, `session`, `delivery` | `delivery` is `typed` (went in now) or `queued`; under a `pvai run` of 0.5.15 or later always `queued`, and `delivered` follows once Claude Code has the prompt |
 | `uploaded` | `ref`, `session`, `path`, `name`, `size` | (since 0.5.83) a file is in the session's inbox: `path` absolute, `name` the stored file name; sent on the upload connection and to every app on its main connection (see "Files") |
 | `delivered` | `session`, `ref` | (since 0.5.15) a prompt is Claude Code's: `UserPromptSubmit` confirmed it, or for a slash command the wrapper saw it in the prompt box; `ref` the one of its `prompt`; to every app |
-| `rejected` | `ref`, `session`, `reason` | to `prompt`: `unknown-session`, `empty`, `too-long` (over 32 KiB); to `start`: `bad-cwd`, `unknown-assistant`, `no-assistant` (Codex's app server or `kimi acp` is not reachable, yet), `bad-start` (the assistant refused), `not-logged-in` (no login on the host, see "Login problems"), `not-installed` (the assistant's program is not on this host, see "Assistants"), to `pair` and `pair-request` of a device that is paired already `already-paired` (since 0.12.1), `unknown-conversation` (no such `resume` id); to `restore` and `restoreDismiss` (since 0.12.0): `bad-request` (`sessions` is no list, is empty for `restore`, has more than 64 entries, an entry names no id or an `as` that is not `terminal` or `detached`), and `guest-denied`; the failures of one session are in `restored.results[].reason`; to `answer`: `unknown-session`, `no-dialog`, `bad-choice`; to `stop`: `unknown-session`, `not-detached` (not `stoppable`: a Claude Code session in a terminal, a Codex thread a `pvai codex` TUI holds; the app can offer `force` there when `killable`; `not-detached` stays what it was), and for `force` (since 0.11.0) `not-supported` (the session is not `killable`, or its process is one that is shared: Codex's app server, Kimi's `kimi acp`, the daemon itself), `gone` (the process no longer exists: no signal, and the session is dropped from `sessions`), `not-verified` (the pid exists but is not the recorded process any more, another start time or another program: no signal is sent and the session stays); to `interrupt`: `unknown-session`; to `restart`: `unknown-session`, `not-restartable`, `busy` (only from `idle` without a `draft`); to `effort`: `unknown-session`, `bad-effort` (not in the assistant's `efforts`), `not-supported` (the assistant has no `efforts`), `busy` (another effort switch is pending); to `usageReset`: `unknown-session`, `not-supported` (not a Codex session), `not-ready` (Codex's app server is not connected); to `answer`, `clearInput`, `mode`, `model`, `effort` and `restart` (also): `stale-wrapper` (since 0.5.52, the session's `pvai run` reports a version older than 0.5.44, see `Session.stale`); to `rename`: `unknown-session`, `bad-label`, `taken` (see "Renaming a session"); to `clearInput`: `unknown-session`, `not-supported` (not Claude Code, or a `pvai run` older than 0.5.30), `busy` (not `inputClearable` now); to `propose`: `empty` (no text and no files), `too-long`, `bad-target`, `no-session` (a host alone), `ambiguous-target`, `bad-reply`, `too-many`, and since 0.6.0 `bad-file` (`files` is no array of at most 32 strings, or a path is not absolute, missing, no regular file after following links, unreadable, or its copy failed), `too-large` (a file over 50 MiB, or the files together over `welcome.upload.maxProposal`), `quota` (the open proposals together would hold more than `welcome.upload.maxOutbox`); to `download` (since 0.6.0, on its own connection, with `ref`, `proposal` and `file` as sent): `busy` (since 0.9.3: the device already has 4 downloads or fetches open), `unknown-proposal`, `unknown-file`, `bad-request` (`proposal` or `file` is missing or no string), `read-failed` (the copy cannot be opened); to `fetch` (since 0.6.2, on its own connection, with `ref` and `session` as sent, `session` `null` when it was no string), checked in this order: `busy` (since 0.9.3, as for `download`), `unknown-session` (no running session with that id), `bad-request` (a field is missing or no string, or `path` is not absolute), `not-found` (the path cannot be resolved), `not-a-file` (not a regular file after resolving links), `not-allowed` (a protected file, or outside the session's reach, see "Files"), `too-large` (over `welcome.fetch.maxFile`), `read-failed`; to `prompt` also `self-message` (its `from` is the target session itself), since 0.12.1 `already-sent` (an agent message this daemon took before: the same sender host and `proposal`, see "Agent messages") and, since 0.5.83, `bad-file` (a `files` entry is not a regular file in this session's inbox, or `files` is no array of at most 32 paths); to `upload` (since 0.5.83, on its own connection, with `ref` and `session` as sent): `unknown-session`, `bad-request` (a field is missing or of the wrong type, `sha256` is no 64 hex digits), `too-large` (`size` over `welcome.upload.maxFile`), `quota` (the session's inbox would hold more than `welcome.upload.maxSession`), `checksum`, `bad-name` (nothing is left of `name` after sanitising), `short` (the connection ended, or sent nothing for 60 s, before `size` bytes came), `write-failed` (the disk refused); to a guest's request (since 0.7.0, see "Sharing a session"), checked in this order: `expired` (the share's time is over), `ended`, `scope-moved` (the share's state), then `guest-denied` (a request or a session a guest may not use, or an answer while `dialogs` is off); to `share`: `unknown-session`, `not-listening` (direct access is off, with `text`), `bad-ttl`, `bad-request`, `not-ready` (the session has not reported its conversation yet), `too-many` (16 open invitations); to `share-revoke`, `share-confirm` and `share-move`: `unknown-share`, `bad-request`, `save-failed`, and for `share-confirm` `not-scope-moved`, `unknown-session`, `not-ready`, for `share-move` `unknown-session`, `conversation-mismatch` |
+| `rejected` | `ref`, `session`, `reason` | to `prompt`: `unknown-session`, `empty`, `too-long` (over 32 KiB); to `start`: `bad-cwd`, `unknown-assistant`, `no-assistant` (Codex's app server or `kimi acp` is not reachable, yet), `bad-start` (the assistant refused), `not-logged-in` (no login on the host, see "Login problems"), `not-installed` (the assistant's program is not on this host, see "Assistants"), to `pair` and `pair-request` of a device that is paired already `already-paired` (since 0.12.1), `unknown-conversation` (no such `resume` id); to `restore` and `restoreDismiss` (since 0.12.0): `bad-request` (`sessions` is no list, is empty for `restore`, has more than 64 entries, an entry names no id or an `as` that is not `terminal` or `detached`), and `guest-denied`; the failures of one session are in `restored.results[].reason`; to `answer`: `unknown-session`, `no-dialog`, `bad-choice`; to `stop`: `unknown-session`, `not-detached` (not `stoppable`: a Claude Code session in a terminal, a Codex thread a `pvai codex` TUI holds; the app can offer `force` there when `killable`; `not-detached` stays what it was), and for `force` (since 0.11.0) `not-supported` (the session is not `killable`, or its process is one that is shared: Codex's app server, Kimi's `kimi acp`, the daemon itself), `gone` (the process no longer exists: no signal, and the session is dropped from `sessions`), `not-verified` (the pid exists but is not the recorded process any more, another start time or another program: no signal is sent and the session stays); to `interrupt`: `unknown-session`; to `restart`: `unknown-session`, `not-restartable`, `busy` (only from `idle` without a `draft`); to `effort`: `unknown-session`, `bad-effort` (not in the assistant's `efforts`), `not-supported` (the assistant has no `efforts`), `busy` (another effort switch is pending); to `usageReset`: `unknown-session`, `not-supported` (not a Codex session), `not-ready` (Codex's app server is not connected); to `answer`, `clearInput`, `mode`, `model`, `effort` and `restart` (also): `stale-wrapper` (since 0.5.52, the session's `pvai run` reports a version older than 0.5.44, see `Session.stale`); to `rename`: `unknown-session`, `bad-label`, `taken` (see "Renaming a session"); to `clearInput`: `unknown-session`, `not-supported` (not Claude Code, or a `pvai run` older than 0.5.30), `busy` (not `inputClearable` now); to `propose`: `empty` (no text and no files), `too-long`, `bad-target`, `no-session` (a host alone), `ambiguous-target`, `bad-reply`, `too-many`, and since 0.6.0 `bad-file` (`files` is no array of at most 32 strings, or a path is not absolute, missing, no regular file after following links, unreadable, or its copy failed), `too-large` (a file over 50 MiB, or the files together over `welcome.upload.maxProposal`), `quota` (the open proposals together would hold more than `welcome.upload.maxOutbox`); to `download` (since 0.6.0, on its own connection, with `ref`, `proposal` and `file` as sent): `busy` (since 0.9.3: the device already has 4 downloads or fetches open), `unknown-proposal`, `unknown-file`, `bad-request` (`proposal` or `file` is missing or no string), `read-failed` (the copy cannot be opened); to `fetch` (since 0.6.2, on its own connection, with `ref` and `session` as sent, `session` `null` when it was no string), checked in this order: `busy` (since 0.9.3, as for `download`), `unknown-session` (no running session with that id), `bad-request` (a field is missing or no string, or `path` is not absolute), `not-found` (the path cannot be resolved), `not-a-file` (not a regular file after resolving links), `not-allowed` (a protected file, or outside the session's reach, see "Files"), `too-large` (over `welcome.fetch.maxFile`), `read-failed`; to `prompt` also `self-message` (its `from` is the target session itself), since 0.12.1 `already-sent` (an agent message this daemon took before: the same sender host and `proposal`, see "Agent messages") and, since 0.5.83, `bad-file` (a `files` entry is not a regular file in this session's inbox, or `files` is no array of at most 32 paths); to `upload` (since 0.5.83, on its own connection, with `ref` and `session` as sent): `unknown-session`, `bad-request` (a field is missing or of the wrong type, `sha256` is no 64 hex digits), `too-large` (`size` over `welcome.upload.maxFile`), `quota` (the session's inbox would hold more than `welcome.upload.maxSession`), `checksum`, `bad-name` (nothing is left of `name` after sanitising), `short` (the connection ended, or sent nothing for 60 s, before `size` bytes came), `write-failed` (the disk refused); to a guest's request (since 0.7.0, see "Sharing a session"), checked in this order: `expired` (the share's time is over), `ended`, `scope-moved` (the share's state), then `guest-denied` (a request or a session a guest may not use, or an answer while `dialogs` is off); to `share`: `unknown-session`, `not-listening` (direct access is off, with `text`), `bad-ttl`, `bad-request`, `not-ready` (the session has not reported its conversation yet), `too-many` (16 open invitations; on a demo host more, and with `new` the cap of sessions, and for a guest's `start` 3 live sessions), `unknown-assistant` (`new` is not `demo`, or no demo host); to `share-revoke`, `share-confirm` and `share-move`: `unknown-share`, `bad-request`, `save-failed`, and for `share-confirm` `not-scope-moved`, `unknown-session`, `not-ready`, for `share-move` `unknown-session`, `conversation-mismatch` |
 | `started` | `ref`, `session` | the new session's id; it shows up in `sessions` when its wrapper is up (`starting`) |
 | `answered` | `ref`, `session` | the keys went in |
 | `renamed` | `ref`, `session`, `label` | the session carries `label` (trimmed) now; the `sessions` list follows |
@@ -2041,7 +2041,7 @@ share at any time.
 > the owner's rights: its prompts run as the owner's user, and the agent can
 > run any command. Share only with people you would trust with your account.
 
-**Invitation.** `pvai share SESSION [--name NAME] [--host HOST] [--port PORT] [--ttl DURATION|none] [--dialogs] [--link]`
+**Invitation.** `pvai share SESSION [--name NAME] [--host HOST] [--port PORT] [--ttl DURATION|none] [--dialogs] [--link] [--json]` (`--json` since next version, see "Demo host")
 (local only; `SESSION` is a session id, or a label that only one session
 has) or, from an owner's app (`welcome.share`), the request
 
@@ -2150,10 +2150,13 @@ that is not there yet is waited for, see `ended`).
   id as at grant** (a Claude `start.resume` of the conversation gives a new
   session id for it), else `conversation-mismatch`. The share becomes `active`.
 - Expiry: `expires` is checked on every request (`expired`), and a timer
-  closes the guest's live connections when it passes, after
-  `{"type": "share-state", "state": "expired", "session"}`. A guest that logs
-  in later gets its `welcome`, empty lists, that notice, and the connection
-  is closed. The entry stays until revoked.
+  sends `{"type": "share-state", "state": "expired", "session"}` to the
+  guest's live connections when it passes, closes them, and (since next
+  version) **deletes the guest's entry from `devices.json`**, as `pvai share
+  revoke` would; the device is unknown afterwards. (Before, the entry stayed
+  until it was revoked and a later login got that notice.) A share that
+  expired while the daemon was down is removed at its first tick. The sessions
+  that went with the share are stopped (see "Demo host").
 
 **What a guest may do.** After its TLS login a guest sends `hello` as any app
 and gets a `welcome` without the owner's accounts and without the features it
@@ -2166,7 +2169,7 @@ cannot use (`conversations`, `peers`, `forget`, `model`, `effort`, `usageReset`,
           "dialogs": false, "expires": 1795000000, "state": "active"}
 ```
 
-`rights` has `answer` too when `dialogs` is true. Allowed, for its session
+`rights` has `answer` too when `dialogs` is true. On a demo host (since next version, `welcome.demo`) it has no `upload` and no `fetch` (both are refused with `guest-denied`, and `welcome.upload` and `welcome.fetch` are left out) but `answer`, `start` and `stop`, see "Demo host". Allowed, for its session
 only: `hello`, `ping` (always), `subscribe` and `unsubscribe` (the `history`
 and the `entry` events), `prompt` (also with `files`; not a slash or shell
 command, `/...` and `!...` are refused: they would do what the guest may not
@@ -2176,7 +2179,7 @@ never gets the `[Message ...]` header), `interrupt`, `upload` into that
 session's inbox (the limits of "Files"), `fetch` (the rules of "Files" for that
 session, nothing more), and `answer` only when the share has `dialogs` on.
 Everything else, and any other session, is refused with `guest-denied`: `start`,
-`stop`, `restart`, `forget`, `rename`, `mode`, `model`, `effort`, `usageReset`, `clearInput`,
+`stop` (both are allowed on a demo host, see "Demo host"), `restart`, `forget`, `rename`, `mode`, `model`, `effort`, `usageReset`, `clearInput`,
 `install`, `login`, `logout`, `set-token`, `login-code`, `login-cancel`,
 `peers`, `propose`, `download`, `update`, `projects`, `browse`,
 `conversations`, `dismiss`, `pair`, `listen`, `revoke`, `share`,
@@ -2223,6 +2226,79 @@ lifetime), a guest paired, a share confirmed, moved, revoked, expired, ended or
 `scope-moved`, every guest prompt (the guest, the session, the size and the
 number of files, never the text), every answer with `answeredBy`, and every
 refusal with its reason.
+
+## Demo host (since next version)
+
+`pvai daemon --demo` (or `PVAI_DEMO=1` in the daemon's environment) is the
+public host for App Review and for customers who test a connection. It
+has nothing of an owner's: `welcome.demo` is `true`, and `welcome.assistants`
+and `installed` list only the assistant **`demo`**. Claude Code, Codex and Kimi
+are not there (`start` for them, or without `assistant`, is `rejected` with
+`unknown-assistant`), nothing is installed into the home folder, no session is
+restored after a reboot, and nothing is announced on the network (mDNS).
+Without `--demo` there is no assistant `demo`.
+
+**The demo agent.** `pvai demo-agent` is a harmless ACP agent (the same
+subset as `kimi acp`, see "Assistants") that the daemon starts by executing its
+own binary, never through a shell. It runs nothing, opens no network connection
+and reads and writes no file. Every prompt gets a canned answer in German when
+it has an umlaut or common German words, else English, streamed in pieces over
+3 to 5 seconds, explaining that this is the demo and quoting the start of the
+prompt; the last line is a `🔊` line, which is said. Every third prompt of a
+session first asks a permission (a pretended `echo hello`, options `allow` and
+`deny`) and goes on with a text that depends on the answer. `interrupt` ends a
+turn at once. The sessions are `detached`, run in an empty folder of their own
+under `~/.config/pvai/demo/` (removed with the session) and are not restorable.
+
+**Starting.** `pvai daemon --demo --listen ADDR[:PORT]` makes the server key
+when it is missing, stores the listen setting (as `pvai listen ADDR --no-announce`)
+and listens; it runs in the foreground, so it can be a container's first process,
+and `pvai listen` is never needed. The CLI never starts a daemon for `pvai
+share`: without one it fails with `no-daemon`. Writable: `$HOME`
+(`.config/pvai`: key, certificate, token, device list, listen setting, demo
+folders; `.cache/pvai/inbox`) and the runtime directory (`$XDG_RUNTIME_DIR/pvai`:
+the sockets, the lock, the logs). The device list and key survive a restart; if the key is
+deleted, every link made before names the old fingerprint and fails. The
+daemon makes no connection of its own accord (no update or version check, no
+login check; it only runs `pvai --version`); it listens on the one port, and a
+visitor's session needs no network on the host.
+
+**`pvai share --new demo [--ttl D] [--dialogs] [--host H] [--port N] [--name N] [--json]`**
+(the request `share` with `"new": "demo"` instead of `session`; owner only) starts a
+session of the demo assistant, waits until it can be shared and makes the
+invitation as `share` does; the answer is the same `shared`, with `"owned": true`
+and the link's parts `host`, `port`, `fp` (the daemon's fingerprint) and `code`
+(also with a plain `share`). `host` and `port` default to `PVAI_PUBLIC_HOST` and
+`PVAI_PUBLIC_PORT` (of the CLI, else of the daemon) before the listening address.
+Other assistants, and any daemon not started with `--demo`, are `rejected` with
+`unknown-assistant`. The session **belongs to the share**: it is stopped when the
+invitation runs out unused or is cancelled, and when the guest's entry is gone
+(its share expired or was revoked). With `--json` (also for `pvai share
+SESSION`) stdout is exactly one line,
+`{"id", "session", "link", "code", "host", "port", "fp", "expires"}` (`expires`
+in Unix seconds, `null` for `none`), and the exit status 0; a failure is one line
+`{"error": REASON, "text": MESSAGE}` and exit status 1 (`no-daemon` among the reasons).
+
+**Limits.** At most `PVAI_DEMO_MAX` (default 20) sessions exist, started for a
+share or by a guest (an open invitation counts through its session; the usual
+cap of 16 open invitations is raised to that number): beyond it `share --new` and
+a guest's `start` are `rejected` with `too-many`.
+
+**What a guest may do here.** As in "Sharing a session", but without `upload` and
+`fetch`, and with `start` and `stop` (`welcome.guest.rights` lists `start`,
+`stop` and `answer`):
+
+- `{"type": "start", "ref", "assistant": "demo", "label"?}` (`cwd` and everything else
+  is ignored) answers `{"type": "started", "ref", "session"}`; another assistant
+  is `unknown-assistant`, more than 3 live sessions started by this guest are
+  `too-many`, a full host `too-many` too.
+- `{"type": "stop", "ref", "session"}` (not with `force`) ends such a session
+  (`stopping`); the shared session, any other and a `force` stop are `guest-denied`.
+- The guest's `sessions` list has its shared session and its own, and it gets
+  the events of those (and of nothing else), under the rules for the shared
+  one; the dialogs of its own sessions are always its to see and `answer`.
+- The sessions it started are stopped when its share ends (`ended`, expired,
+  revoked).
 
 ## Usage limit
 
