@@ -103,7 +103,10 @@ body() { jq -n --arg tag "$TAG" --arg name "pvai $VERSION" --arg notes "$NOTES" 
     '{tag_name: $tag, name: $name, body: $notes, draft: $draft}'; }
 
 # Existing release for the tag? (404 is the normal "no" answer.)
-code="$(gh_curl -o /tmp/pvai-release.$$ -w '%{http_code}' --fail-with-body "$API/releases/tags/$TAG" 2>/dev/null || true)"
+# (Without -f: curl refuses -f together with --fail-with-body, and a 404 must not fail.)
+code="$(curl -sS -K <(printf 'header = "Authorization: Bearer %s"\n' "$GITHUB_TOKEN") \
+    -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" \
+    -o /tmp/pvai-release.$$ -w '%{http_code}' "$API/releases/tags/$TAG" 2>/dev/null || true)"
 if [[ "$code" == 200 ]]; then
     id="$(jq -r .id /tmp/pvai-release.$$)"
     echo "Updating release $id"
