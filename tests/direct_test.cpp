@@ -88,7 +88,7 @@ bool canBind(unsigned source)
 std::string run(const std::string &args) { return runPvai(g_pvai, args).out; }
 
 struct Link {
-    std::string fp, code;
+    std::string fp, fp2, code;
     int port = 0;
 };
 
@@ -103,6 +103,7 @@ Link parseLink(const std::string &link)
         return link.substr(at + key.size() + 1, end == std::string::npos ? std::string::npos : end - at - key.size() - 1);
     };
     out.fp = field("fp");
+    out.fp2 = field("fp2");
     out.code = field("code");
     out.port = std::atoi(field("port").c_str());
     return out;
@@ -112,10 +113,10 @@ struct TestDevice {
     std::string key, cert, fingerprint;
 };
 
-TestDevice newDevice(const std::string &name)
+TestDevice newDevice(const std::string &name, KeyType type = KeyType::Ed25519)
 {
     TestDevice d;
-    makeIdentity(name, d.key, d.cert);
+    makeIdentity(name, d.key, d.cert, type);
     BIO *bio = BIO_new_mem_buf(d.cert.data(), static_cast<int>(d.cert.size()));
     X509 *x = PEM_read_bio_X509(bio, nullptr, nullptr, nullptr);
     d.fingerprint = fingerprint(x);
@@ -133,7 +134,8 @@ struct Client {
     std::string serverFp;
     bool handshake = false;
 
-    Client(const TestDevice &device, int source)
+    // `sigalgs`: a signature_algorithms list to restrict the client to (a client that cannot do Ed25519).
+    Client(const TestDevice &device, int source, const char *sigalgs = nullptr)
     {
         ctx = SSL_CTX_new(TLS_client_method());
         SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION);
@@ -169,6 +171,8 @@ struct Client {
         sys::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
         ssl = SSL_new(ctx);
         SSL_set_fd(ssl, sys::sslFd(fd));
+        if (sigalgs)
+            SSL_set1_sigalgs_list(ssl, sigalgs);
         handshake = SSL_connect(ssl) == 1;
         if (handshake)
             serverFp = fingerprint(SSL_get0_peer_certificate(ssl));
@@ -355,6 +359,32 @@ int main(int argc, char **argv)
         in.close(); // Windows removes no file that is still open
         std::filesystem::remove(path);
     }
+    // An install from before the second key has only server.key and server.crt:
+    // the P-256 pair is made, and the Ed25519 fingerprint stays.
+    {
+        std::string key, cert;
+        makeIdentity("pvai old", key, cert);
+        check(!std::filesystem::exists(configDir() + "/server-p256.key"), "no P-256 pair before the first start");
+        {
+            std::ofstream(configDir() + "/server.key") << key;
+            std::ofstream(configDir() + "/server.crt") << cert;
+        }
+        BIO *bio = BIO_new_mem_buf(cert.data(), static_cast<int>(cert.size()));
+        X509 *x = PEM_read_bio_X509(bio, nullptr, nullptr, nullptr);
+        const std::string before = fingerprint(x);
+        X509_free(x);
+        BIO_free(bio);
+        const Identity identity = serverIdentity();
+        check(identity.fingerprint == before && !identity.fingerprint.empty(), "the Ed25519 fingerprint stays");
+        check(!identity.fingerprint2.empty() && identity.fingerprint2 != identity.fingerprint
+                  && std::filesystem::exists(configDir() + "/server-p256.key") && std::filesystem::exists(configDir() + "/server-p256.crt"),
+              "server-p256.key and .crt are made next to them");
+        check(serverIdentity().fingerprint2 == identity.fingerprint2, "and kept on the next start");
+#ifndef _WIN32
+        struct stat st;
+        check(::stat((configDir() + "/server-p256.key").c_str(), &st) == 0 && (st.st_mode & 0777) == 0600, "the P-256 key is 0600");
+#endif
+    }
     startDaemon();
 
     const std::string listen = run("listen 127.0.0.1:" + std::to_string(g_port));
@@ -412,6 +442,31 @@ int main(int argc, char **argv)
         Client client(a, 2);
         check(client.handshake && client.serverFp == link.fp, "the server's fingerprint is the link's");
         check(typeOf(client.pair(link.code, "Phone A")) == "paired", "pairing with the right proof");
+    }
+    // The second identity: Ed25519 for a client that offers it, P-256 for one that does not.
+    {
+        check(link.fp2.size() > 40 && link.fp2 != link.fp, "the pair link carries fp2 after fp: " + link.fp2);
+        Client plain(a, 2);
+        check(plain.handshake && plain.serverFp == link.fp, "a client offering ed25519 gets the Ed25519 certificate");
+        const TestDevice ec = newDevice("phone-ec", KeyType::P256);
+        Client defaultEc(ec, 2);
+        check(defaultEc.handshake && defaultEc.serverFp == link.fp, "a P-256 client certificate with default sigalgs still gets Ed25519");
+        Link second = parseLink(run("pair --link --name testhost"));
+        Client restricted(ec, 3, "ECDSA+SHA256:ECDSA+SHA384");
+        check(restricted.handshake && restricted.serverFp == link.fp2, "a client restricted to ECDSA gets the P-256 certificate");
+        check(typeOf(restricted.pair(second.code, "Phone EC")) == "paired", "the pairing proof works over the P-256 handshake");
+        const auto devices = Devices(devicesPath()).load();
+        bool seenEc = false;
+        for (const auto &device : devices)
+            seenEc = seenEc || device.fingerprint == ec.fingerprint;
+        check(seenEc, "the P-256 client certificate's fingerprint is what admit saw");
+        Client again(ec, 3, "ECDSA+SHA256:ECDSA+SHA384");
+        check(again.login(), "the paired P-256 device logs in over the P-256 handshake");
+        Client viaEd(ec, 3);
+        check(viaEd.login() && viaEd.serverFp == link.fp, "and over the Ed25519 one");
+        check(clientCompareCode(plain.ssl).size() == 6 && clientCompareCode(restricted.ssl).size() == 6
+                  && pairExporter(plain.ssl).size() == 32 && pairExporter(restricted.ssl).size() == 32,
+              "the exporters (pair and compare) work over both handshakes");
     }
     {
         Client client(a, 2);

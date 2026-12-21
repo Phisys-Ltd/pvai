@@ -1850,7 +1850,7 @@ private:
                     loadListen();
                     peer->conn->send({{"type", "listening"}, {"spec", listenSpec_}, {"ok", direct_.fd >= 0 || listenSpec_.empty()},
                                       {"error", listenSpec_.empty() || direct_.fd >= 0 ? "" : listenError_},
-                                      {"fingerprint", tls_ ? tls_->fingerprint() : ""}, {"announce", announce_}});
+                                      {"fingerprint", tls_ ? tls_->fingerprint() : ""}, {"fingerprint2", tls_ ? tls_->fingerprint2() : ""}, {"announce", announce_}});
                     peer->conn->closeAfterFlush();
                 }
                 return;
@@ -3640,7 +3640,7 @@ private:
         setNonBlocking(direct_.fd);
         direct_.address = address;
         direct_.port = port;
-        logLine("direct access on " + spec + ", fingerprint " + tls_->fingerprint());
+        logLine("direct access on " + spec + ", fingerprint " + tls_->fingerprint() + ", P-256 fingerprint " + (tls_->fingerprint2().empty() ? std::string("none") : tls_->fingerprint2()));
         announceNow();
     }
 
@@ -3656,7 +3656,7 @@ private:
             if (!mdns_.active())
                 logLine("announcing on the local network");
             announcedPair_ = pairAnnounced();
-            mdns_.start(mdns::makeService(hostName(), direct_.port, tls_->fingerprint(), kVersion, announcedPair_), direct_.address);
+            mdns_.start(mdns::makeService(hostName(), direct_.port, tls_->fingerprint(), tls_->fingerprint2(), kVersion, announcedPair_), direct_.address);
         }
     }
 
@@ -4107,7 +4107,7 @@ private:
         if (window_->waiter)
             peer->deadline.reset(); // the waiter stays as long as the window does, not just the pre-login time
         peer->conn->send({{"type", "pair-window"},
-                          {"link", pairLink(host, linkPort, tls_->fingerprint(), window_->code, name)},
+                          {"link", pairLink(host, linkPort, tls_->fingerprint(), tls_->fingerprint2(), window_->code, name)},
                           {"seconds", ttl}});
         if (!window_->waiter)
             peer->conn->closeAfterFlush();
@@ -4790,7 +4790,7 @@ private:
             invite.expires = unixNow() + opts.ttl;
             invite.until = Clock::now() + std::chrono::seconds(opts.ttl);
         }
-        const std::string link = shareLink(opts.host, opts.port, tls_->fingerprint(), invite.code, opts.name, invite.session);
+        const std::string link = shareLink(opts.host, opts.port, tls_->fingerprint(), tls_->fingerprint2(), invite.code, opts.name, invite.session);
         invites_.push_back(invite);
         logLine("share created: session " + invite.session + " (" + invite.assistant + "), invitation " + invite.id
                 + (invite.dialogs ? ", dialogs on" : "") + (opts.ttl > 0 ? ", " + std::to_string(opts.ttl) + " s" : ", no expiry")
@@ -4798,7 +4798,7 @@ private:
         json reply = {{"type", "shared"}, {"ref", ref}, {"id", invite.id}, {"link", link}, {"session", invite.session},
                       {"assistant", invite.assistant}, {"label", target.label()}, {"dialogs", invite.dialogs},
                       {"expires", invite.expires > 0 ? json(invite.expires) : json()}, {"warning", kShareWarning},
-                      {"host", opts.host}, {"port", opts.port}, {"fp", tls_->fingerprint()}, {"code", invite.code}};
+                      {"host", opts.host}, {"port", opts.port}, {"fp", tls_->fingerprint()}, {"fp2", tls_->fingerprint2()}, {"code", invite.code}};
         if (owned)
             reply["owned"] = true;
         shareAnswer(peer, reply);

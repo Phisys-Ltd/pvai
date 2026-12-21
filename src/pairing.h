@@ -42,14 +42,15 @@ std::optional<std::string> base32Decode(std::string_view text);
 // 128 random bits in base32: the pairing code.
 std::string pairCode();
 
-// pvai://pair?host=...&port=...&fp=...&code=...&name=...
-std::string pairLink(const std::string &host, int port, const std::string &fingerprint, const std::string &code,
-                     const std::string &name);
+// pvai://pair?host=...&port=...&fp=...&fp2=...&code=...&name=...
+// fp2 is the P-256 fingerprint, left out when empty; old clients ignore it.
+std::string pairLink(const std::string &host, int port, const std::string &fingerprint, const std::string &fingerprint2,
+                     const std::string &code, const std::string &name);
 
-// pvai://share?host=...&port=...&fp=...&code=...&name=...&session=...
+// pvai://share?host=...&port=...&fp=...&fp2=...&code=...&name=...&session=...
 // (since 0.7.0): the pair link of one invited guest, bound to one session.
-std::string shareLink(const std::string &host, int port, const std::string &fingerprint, const std::string &code,
-                      const std::string &name, const std::string &session);
+std::string shareLink(const std::string &host, int port, const std::string &fingerprint, const std::string &fingerprint2,
+                      const std::string &code, const std::string &name, const std::string &session);
 
 // Equal without telling where they differ.
 bool sameSecret(const std::string &a, const std::string &b);

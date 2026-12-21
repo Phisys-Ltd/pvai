@@ -125,18 +125,18 @@ std::string pairCode()
     return base32(bytes, sizeof bytes);
 }
 
-std::string pairLink(const std::string &host, int port, const std::string &fingerprint, const std::string &code,
-                     const std::string &name)
+std::string pairLink(const std::string &host, int port, const std::string &fingerprint, const std::string &fingerprint2,
+                     const std::string &code, const std::string &name)
 {
     return "pvai://pair?host=" + percentEncode(host) + "&port=" + std::to_string(port) + "&fp=" + fingerprint
-        + "&code=" + code + "&name=" + percentEncode(name);
+        + (fingerprint2.empty() ? "" : "&fp2=" + fingerprint2) + "&code=" + code + "&name=" + percentEncode(name);
 }
 
-std::string shareLink(const std::string &host, int port, const std::string &fingerprint, const std::string &code,
-                      const std::string &name, const std::string &session)
+std::string shareLink(const std::string &host, int port, const std::string &fingerprint, const std::string &fingerprint2,
+                      const std::string &code, const std::string &name, const std::string &session)
 {
     return "pvai://share?host=" + percentEncode(host) + "&port=" + std::to_string(port) + "&fp=" + fingerprint
-        + "&code=" + code + "&name=" + percentEncode(name) + "&session=" + percentEncode(session);
+        + (fingerprint2.empty() ? "" : "&fp2=" + fingerprint2) + "&code=" + code + "&name=" + percentEncode(name) + "&session=" + percentEncode(session);
 }
 
 bool sameSecret(const std::string &a, const std::string &b)

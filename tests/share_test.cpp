@@ -95,7 +95,7 @@ std::string pvaiRun(const std::string &args, int *status = nullptr)
 }
 
 struct Link {
-    std::string scheme, host, fp, code, name, session;
+    std::string scheme, host, fp, fp2, code, name, session;
     int port = 0;
 };
 
@@ -136,6 +136,7 @@ Link parseLink(const std::string &out)
     };
     link.host = field("host");
     link.fp = field("fp");
+    link.fp2 = field("fp2");
     link.code = field("code");
     link.name = field("name");
     link.session = field("session");
@@ -464,6 +465,8 @@ int main(int argc, char **argv)
               && link.name == "Hausbox" && link.session == "wa",
           "the link: pvai://share with host, port, fp, code, name, session: " + link.host + " " + std::to_string(link.port) + " " + link.name
               + " " + link.session);
+    check(link.fp2.size() > 40 && link.fp2 != link.fp,
+          "the share link carries fp2");
     {
         Link tunnel = parseLink(pvaiRun("share wa --link --host example.org --port 7481"));
         check(tunnel.host == "example.org" && tunnel.port == 7481, "share --host --port: the link carries both: " + tunnel.host + ":" + std::to_string(tunnel.port));
@@ -1055,11 +1058,11 @@ int main(int argc, char **argv)
     {
         int status = 0;
         const json made = shareNew("--ttl 2s", &status);
-        check(status == 0 && made.is_object() && made.size() == 8 && made.value("host", "") == "pvai-demo.example" && made.value("port", 0) == 7444
-                  && made.value("fp", "").size() > 40 && made.value("code", "").size() == 26 && made["expires"].is_number()
+        check(status == 0 && made.is_object() && made.size() == 9 && made.value("host", "") == "pvai-demo.example" && made.value("port", 0) == 7444
+                  && made.value("fp", "").size() > 40 && made.value("fp2", "").size() > 40 && made.value("code", "").size() == 26 && made["expires"].is_number()
                   && made.value("link", "").find("pvai://share?host=pvai-demo.example&port=7444") == 0 && made.value("id", "") != ""
                   && made.value("session", "").rfind("demo-", 0) == 0,
-              "share --new --json: {id, session, link, code, host, port, fp, expires} with the public host and port: " + made.dump());
+              "share --new --json: {id, session, link, code, host, port, fp, fp2, expires} with the public host and port: " + made.dump());
         const std::string id = made.value("session", "");
         check(sessionIds().count(id) > 0, "the demo session exists");
         check(waitIdsGone(id, 6000), "an invitation that ran out unused stops its session");

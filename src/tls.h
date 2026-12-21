@@ -13,6 +13,7 @@
 typedef struct ssl_st SSL;
 typedef struct ssl_ctx_st SSL_CTX;
 typedef struct x509_st X509;
+typedef struct evp_pkey_st EVP_PKEY;
 typedef struct x509_store_ctx_st X509_STORE_CTX;
 
 namespace pvai {
@@ -21,17 +22,25 @@ namespace pvai {
 std::string fingerprint(X509 *certificate);
 
 // The daemon's Ed25519 key and self-signed certificate in ~/.config/pvai,
-// made on first use. Empty fingerprint when they cannot be made.
+// made on first use, and next to them an ECDSA P-256 pair (server-p256.*) for
+// clients that cannot do Ed25519. Empty fingerprint when the Ed25519 pair
+// cannot be made; empty fingerprint2 when the P-256 pair cannot be.
 struct Identity {
     std::string keyPath;
     std::string certPath;
     std::string fingerprint;
+    std::string keyPath2;
+    std::string certPath2;
+    std::string fingerprint2;
 };
 Identity serverIdentity();
 
-// Makes a fresh Ed25519 key and self-signed certificate as PEM (for tests
-// and for the server identity).
-bool makeIdentity(const std::string &commonName, std::string &keyPem, std::string &certPem);
+enum class KeyType { Ed25519, P256 };
+
+// Makes a fresh key and self-signed certificate as PEM (for tests and for the
+// server identity).
+bool makeIdentity(const std::string &commonName, std::string &keyPem, std::string &certPem,
+                  KeyType type = KeyType::Ed25519);
 
 class TlsStream : public Stream {
 public:
@@ -82,13 +91,20 @@ public:
 
     bool ready() const { return context_ != nullptr; }
     const std::string &fingerprint() const { return identity_.fingerprint; }
+    // The P-256 identity's fingerprint; empty when that identity is not served.
+    const std::string &fingerprint2() const { return identity_.fingerprint2; }
     SSL_CTX *context() const { return context_; }
 
 private:
     static int verify(int ok, X509_STORE_CTX *store);
+    static int chooseCertificate(SSL *ssl, void *arg);
 
     Identity identity_;
     SSL_CTX *context_ = nullptr;
+    X509 *cert2_ = nullptr; // the P-256 pair, when served
+    EVP_PKEY *key2_ = nullptr;
+    X509 *cert1_ = nullptr; // the Ed25519 pair
+    EVP_PKEY *key1_ = nullptr;
     std::function<bool(const std::string &)> admit_;
 };
 

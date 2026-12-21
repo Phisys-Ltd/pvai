@@ -84,7 +84,8 @@ so this path must hold up like ssh.
   or `pvai announce off` (`pvai announce on`; `pvai announce` shows it). It is
   one setting with two ways to change it. `pvai listen ADDR` without either
   flag keeps the announce setting as it is; `pvai listen` shows it as a line
-  `announce on` or `announce off` after the address and fingerprint.
+  `announce on` or `announce off` after the address and fingerprint (since
+  0.14.0 a line `fingerprint2` follows the fingerprint).
 - The file `~/.config/pvai/listen` is one line, `SPEC [no-announce]`: `SPEC` is
   `ADDR:PORT` (IPv6 as `[ADDR]:PORT`) or the word `off`; `no-announce` is the
   only flag and its absence means announce. Examples: `0.0.0.0:7471`,
@@ -95,7 +96,7 @@ so this path must hold up like ssh.
   too, `pvai announce on` then removes the file. An unknown word is ignored.
 - The local CLI asks the daemon with `{"type": "listen"}` after every change
   (also `pvai announce`); the daemon reads the file again and answers
-  `{"type": "listening", "spec", "ok", "error", "fingerprint", "announce"}`:
+  `{"type": "listening", "spec", "ok", "error", "fingerprint", "fingerprint2", "announce"}`:
   `spec` is empty when direct access is off, `ok` false when it should listen
   but cannot, `announce` (since 0.9.3) the stored setting, true or false. The
   announcement starts or stops at once (the goodbye goes out); direct access
@@ -105,6 +106,18 @@ so this path must hold up like ssh.
   install has its own Ed25519 key and self-signed certificate (on the Mac in
   the keychain). A **fingerprint** is the SHA-256 of a certificate's
   SubjectPublicKeyInfo (DER), written in lowercase base32 without padding.
+- Second identity (since 0.14.0): next to the Ed25519 key the daemon has an
+  ECDSA P-256 key `~/.config/pvai/server-p256.key` (0600) with a
+  self-signed certificate `server-p256.crt`, made on the first start after an
+  upgrade. Its fingerprint is written `fp2` below. A client that offers
+  `ed25519` in its `signature_algorithms` gets the Ed25519 certificate, as
+  before: every paired client keeps working and nobody pairs again. A client
+  that does not offer it (Apple's Network.framework cannot do Ed25519) gets the
+  P-256 certificate and pins `fp2` instead of `fp`. The client certificate
+  may be of either type: the daemon checks only its fingerprint. The pairing
+  exporters work the same over both. A client that does not know `fp2`
+  ignores it. If the P-256 pair cannot be made or read, the daemon serves
+  Ed25519 only and leaves `fp2` out.
 - TLS 1.3 only, ALPN `pvai/1`, client certificate required. The daemon
   accepts a client whose fingerprint is in `~/.config/pvai/devices.json`
   (`[{"fingerprint", "name", "added", "lastSeen"}]`; since 0.7.0 an entry
@@ -121,7 +134,8 @@ so this path must hold up like ssh.
 
 1. On the host, `pvai pair [--name NAME] [--host HOST] [--port PORT]` opens a window of
    10 minutes for one device and prints a link (and a QR code of it):
-   `pvai://pair?host=<address>&port=<port>&fp=<daemon fingerprint>&code=<secret>&name=<hostname>`.
+   `pvai://pair?host=<address>&port=<port>&fp=<daemon fingerprint>&fp2=<P-256 fingerprint>&code=<secret>&name=<hostname>`
+   (`fp2` since 0.14.0, left out when the daemon has no P-256 identity).
    `code` is 128 random bits in lowercase base32 (26 characters). `host` is
    `--host`, else the listening address, else (listening on a wildcard) the
    host's first non-loopback IPv4 address; `name` is `--name`, else the
@@ -167,8 +181,8 @@ digits. The owner confirms on both. Link pairing is unchanged and works at
 the same time.
 
 1. The app connects to the announced `host:port`. It has no pinned
-   fingerprint yet; it may compare the TXT `fp` with the presented
-   certificate, but the comparison code is what authenticates. After the
+   fingerprint yet; it may compare the TXT `fp` (or `fp2`, when it
+   cannot do Ed25519) with the presented certificate, but the comparison code is what authenticates. After the
    handshake it sends one line:
    `{"type": "pair-request", "name": "<device name>"}` (`name` is cleaned as
    in `pair`: control characters removed, cut to 64 bytes).
@@ -256,7 +270,8 @@ the announcements; `listening.announce` tells which it is.
   the packet goes out on (IPv6 link-local addresses are left out, they are
   unusable without a scope).
 - TXT: `txtvers=1`, `fp=` the TLS fingerprint exactly as pairing shows it
-  (base32), `host=` the host name, `v=` the daemon's version.
+  (base32), since 0.14.0 `fp2=` the P-256 fingerprint (left out when there is
+  none; `txtvers` stays 1, a client ignores keys it does not know), `host=` the host name, `v=` the daemon's version.
   Since 0.9.6, `pair=1` is added while a pairing window is open and a
   terminal `pvai pair` (not `--link`) waits in it, and removed when the window
   closes, is replaced or is used; the announcement is repeated at each change
@@ -284,7 +299,7 @@ the announcements; `listening.announce` tells which it is.
 A client treats what it finds as a hint where to dial and nothing more: a
 host is accepted only if the key it presents in the TLS handshake is the one
 the app paired with. The name and the TXT keys, `fp` included, create no
-trust.
+trust. The same goes for `fp2`.
 
 ## Sessions
 
@@ -2064,7 +2079,7 @@ and the answer is `rejected` with `reason` `not-listening` and `text`
 ```json
 {"type": "shared", "ref": "s1", "id": "i3f9a01", "session": "w1a2b3c4d", "assistant": "claude", "label": "phi-core",
  "dialogs": false, "expires": 1795000000,
- "link": "pvai://share?host=192.168.1.10&port=7471&fp=<daemon fingerprint>&code=<secret>&name=<hostname>&session=w1a2b3c4d",
+ "link": "pvai://share?host=192.168.1.10&port=7471&fp=<daemon fingerprint>&fp2=<P-256 fingerprint>&code=<secret>&name=<hostname>&session=w1a2b3c4d",
  "warning": "The guest works with your rights: ..."}
 ```
 
@@ -2267,7 +2282,7 @@ visitor's session needs no network on the host.
 (the request `share` with `"new": "demo"` instead of `session`; owner only) starts a
 session of the demo assistant, waits until it can be shared and makes the
 invitation as `share` does; the answer is the same `shared`, with `"owned": true`
-and the link's parts `host`, `port`, `fp` (the daemon's fingerprint) and `code`
+and the link's parts `host`, `port`, `fp` (the daemon's fingerprint), `fp2` (the P-256 one) and `code`
 (also with a plain `share`). `host` and `port` default to `PVAI_PUBLIC_HOST` and
 `PVAI_PUBLIC_PORT` (of the CLI, else of the daemon) before the listening address.
 Other assistants, and any daemon not started with `--demo`, are `rejected` with
@@ -2275,7 +2290,7 @@ Other assistants, and any daemon not started with `--demo`, are `rejected` with
 invitation runs out unused or is cancelled, and when the guest's entry is gone
 (its share expired or was revoked). With `--json` (also for `pvai share
 SESSION`) stdout is exactly one line,
-`{"id", "session", "link", "code", "host", "port", "fp", "expires"}` (`expires`
+`{"id", "session", "link", "code", "host", "port", "fp", "fp2", "expires"}` (`expires`
 in Unix seconds, `null` for `none`), and the exit status 0; a failure is one line
 `{"error": REASON, "text": MESSAGE}` and exit status 1 (`no-daemon` among the reasons).
 

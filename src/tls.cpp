@@ -78,9 +78,10 @@ std::string fingerprint(X509 *certificate)
     return ok ? base32(digest, digestLength) : std::string();
 }
 
-bool makeIdentity(const std::string &commonName, std::string &keyPem, std::string &certPem)
+bool makeIdentity(const std::string &commonName, std::string &keyPem, std::string &certPem, KeyType type)
 {
-    EVP_PKEY *key = EVP_PKEY_Q_keygen(nullptr, nullptr, "ED25519");
+    EVP_PKEY *key = type == KeyType::P256 ? EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", "P-256")
+                                          : EVP_PKEY_Q_keygen(nullptr, nullptr, "ED25519");
     X509 *cert = X509_new();
     bool ok = key && cert;
     if (ok) {
@@ -100,7 +101,7 @@ bool makeIdentity(const std::string &commonName, std::string &keyPem, std::strin
             && X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_UTF8,
                                           reinterpret_cast<const unsigned char *>(commonName.c_str()), -1, -1, 0)
             && X509_set_subject_name(cert, name) && X509_set_issuer_name(cert, name) && X509_set_pubkey(cert, key)
-            && X509_sign(cert, key, nullptr) > 0;
+            && X509_sign(cert, key, type == KeyType::P256 ? EVP_sha256() : nullptr) > 0;
         X509_NAME_free(name);
     }
     if (ok) {
@@ -124,7 +125,8 @@ bool makeIdentity(const std::string &commonName, std::string &keyPem, std::strin
 
 Identity serverIdentity()
 {
-    Identity identity{configDir() + "/server.key", configDir() + "/server.crt", {}};
+    Identity identity{configDir() + "/server.key", configDir() + "/server.crt", {},
+                      configDir() + "/server-p256.key", configDir() + "/server-p256.crt", {}};
     struct stat st;
     if (::stat(identity.keyPath.c_str(), &st) != 0 || ::stat(identity.certPath.c_str(), &st) != 0) {
         std::string key, cert;
@@ -135,6 +137,17 @@ Identity serverIdentity()
     X509 *cert = certFromPem(readWholeFile(identity.certPath));
     identity.fingerprint = fingerprint(cert);
     X509_free(cert);
+    // The P-256 pair: made on the first start after an upgrade. Without it the
+    // daemon serves Ed25519 only.
+    if (::stat(identity.keyPath2.c_str(), &st) != 0 || ::stat(identity.certPath2.c_str(), &st) != 0) {
+        std::string key, cert2;
+        if (!makeIdentity("pvai " + hostName(), key, cert2, KeyType::P256) || !writeSecret(identity.keyPath2, key, 0600)
+            || !writeSecret(identity.certPath2, cert2, 0644))
+            return identity;
+    }
+    X509 *cert2 = certFromPem(readWholeFile(identity.certPath2));
+    identity.fingerprint2 = fingerprint(cert2);
+    X509_free(cert2);
     return identity;
 }
 
@@ -259,6 +272,30 @@ TlsServer::TlsServer(std::function<bool(const std::string &)> admit)
         SSL_CTX_free(context);
         return;
     }
+    // The second identity, P-256, for clients that cannot do Ed25519. Both pairs
+    // are kept for the certificate callback; the context's own pair is Ed25519.
+    cert1_ = SSL_CTX_get0_certificate(context);
+    key1_ = SSL_CTX_get0_privatekey(context);
+    if (cert1_)
+        X509_up_ref(cert1_);
+    if (key1_)
+        EVP_PKEY_up_ref(key1_);
+    if (!identity_.fingerprint2.empty()) {
+        cert2_ = certFromPem(readWholeFile(identity_.certPath2));
+        BIO *bio = BIO_new_file(identity_.keyPath2.c_str(), "r");
+        key2_ = bio ? PEM_read_bio_PrivateKey(bio, nullptr, nullptr, nullptr) : nullptr;
+        BIO_free(bio);
+        if (cert2_ && key2_ && X509_check_private_key(cert2_, key2_) == 1) {
+            SSL_CTX_set_cert_cb(context, chooseCertificate, this);
+        } else {
+            std::fprintf(stderr, "pvai: the P-256 server identity cannot be loaded, serving Ed25519 only\n");
+            X509_free(cert2_);
+            EVP_PKEY_free(key2_);
+            cert2_ = nullptr;
+            key2_ = nullptr;
+            identity_.fingerprint2.clear();
+        }
+    }
     // No resumption: every connection shows its certificate again.
     // The send buffer moves between retries, and a short write is fine.
     SSL_CTX_set_mode(context, SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER | SSL_MODE_ENABLE_PARTIAL_WRITE);
@@ -274,6 +311,31 @@ TlsServer::~TlsServer()
 {
     if (context_)
         SSL_CTX_free(context_);
+    X509_free(cert1_);
+    EVP_PKEY_free(key1_);
+    X509_free(cert2_);
+    EVP_PKEY_free(key2_);
+}
+
+// A client that offers Ed25519 in signature_algorithms gets the Ed25519
+// certificate (what every paired client pinned); one that does not (Apple's
+// Network.framework) gets P-256. OpenSSL alone would hand P-256 to anyone who
+// offers both.
+int TlsServer::chooseCertificate(SSL *ssl, void *arg)
+{
+    const auto *server = static_cast<TlsServer *>(arg);
+    const int n = SSL_get_sigalgs(ssl, -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+    bool ed = false;
+    for (int i = 0; i < n; ++i) {
+        int sign = 0, hash = 0, signHash = 0;
+        unsigned char rsig = 0, rhash = 0;
+        SSL_get_sigalgs(ssl, i, &sign, &hash, &signHash, &rsig, &rhash);
+        if (sign == NID_ED25519 || (rhash == 0x08 && rsig == 0x07))
+            ed = true;
+    }
+    X509 *cert = ed ? server->cert1_ : server->cert2_;
+    EVP_PKEY *key = ed ? server->key1_ : server->key2_;
+    return SSL_use_certificate(ssl, cert) == 1 && SSL_use_PrivateKey(ssl, key) == 1 ? 1 : 0;
 }
 
 // Client certificates are self-signed: what counts is only whether the

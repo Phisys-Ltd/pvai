@@ -67,7 +67,7 @@ const char *kUsage =
     "       pvai share --new demo [--ttl D] [--dialogs] [--host H] [--port N] [--name N] [--json]\n"
     "                                                  demo host: start a demo session and invite a guest to it; the session\n"
     "                                                  ends with the share. --json (also for SESSION): one JSON line\n"
-    "                                                  {id, session, link, code, host, port, fp, expires}, or {error, text}\n"
+    "                                                  {id, session, link, code, host, port, fp, fp2, expires}, or {error, text}\n"
     "       pvai share list                            guests and open invitations\n"
     "       pvai share revoke NAME|ID                  end a guest's share (or cancel an invitation) at once\n"
     "       pvai share confirm NAME                    let a guest on after its conversation moved (/clear, /resume)\n"
@@ -872,7 +872,9 @@ int runListen(const std::vector<std::string> &args, bool announceOnly)
         return 0;
     }
     if (!write) {
-        std::printf("direct access on %s\nfingerprint %s\n%s\n", setting.spec.c_str(), serverIdentity().fingerprint.c_str(),
+        const Identity identity = serverIdentity();
+        std::printf("direct access on %s\nfingerprint %s\n%s%s\n", setting.spec.c_str(), identity.fingerprint.c_str(),
+                    identity.fingerprint2.empty() ? "" : ("fingerprint2 " + identity.fingerprint2 + "\n").c_str(),
                     announceText(setting.announce));
         return 0;
     }
@@ -886,7 +888,8 @@ int runListen(const std::vector<std::string> &args, bool announceOnly)
         else if (spec.empty())
             std::printf("direct access is off\n%s\n", announceText(announce));
         else if (ok)
-            std::printf("direct access on %s\nfingerprint %s\n%s\n", spec.c_str(), answer.value("fingerprint", "").c_str(),
+            std::printf("direct access on %s\nfingerprint %s\n%s%s\n", spec.c_str(), answer.value("fingerprint", "").c_str(),
+                        answer.value("fingerprint2", "").empty() ? "" : ("fingerprint2 " + answer.value("fingerprint2", "") + "\n").c_str(),
                         announceText(announce));
         else if (const std::string why = answer.value("error", ""); !why.empty())
             std::fprintf(stderr, "pvai: the daemon cannot listen on %s: %s (see %s/daemon.log)\n", spec.c_str(), why.c_str(),
@@ -1140,7 +1143,7 @@ int runShare(const std::vector<std::string> &args)
         if (type == "shared" && jsonOut) {
             std::printf("%s\n", json({{"id", answer.value("id", "")}, {"session", answer.value("session", "")}, {"link", answer.value("link", "")},
                                       {"code", answer.value("code", "")}, {"host", answer.value("host", "")}, {"port", answer.value("port", 0)},
-                                      {"fp", answer.value("fp", "")}, {"expires", member(answer, "expires")}})
+                                      {"fp", answer.value("fp", "")}, {"fp2", answer.value("fp2", "")}, {"expires", member(answer, "expires")}})
                                     .dump().c_str());
             result = 0;
         } else if (type == "shared") {

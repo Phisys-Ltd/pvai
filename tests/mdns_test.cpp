@@ -133,7 +133,7 @@ int main()
     check(mdns::instanceName(std::string(100, 'h'), 7472).size() <= 63, "instance label stays within 63 bytes");
     check(mdns::instanceName("a.b", 7471) == "a-b", "a dot never splits the label");
 
-    const mdns::Service service = mdns::makeService("taifun", 7471, "ABCDEFGH23456723", "0.9.0");
+    const mdns::Service service = mdns::makeService("taifun", 7471, "ABCDEFGH23456723", "KLMNPQRS23456723", "0.9.0");
     check(service.port == 7471 && service.fqdn() == "taifun._pvai._tcp.local.", "service fqdn");
     {
         auto has = [](const mdns::Service &s) {
@@ -142,7 +142,7 @@ int main()
                     return true;
             return false;
         };
-        check(!has(service) && has(mdns::makeService("taifun", 7471, "ABCDEFGH23456723", "0.9.6", true)), "TXT pair=1 only when asked");
+        check(!has(service) && has(mdns::makeService("taifun", 7471, "ABCDEFGH23456723", "", "0.9.6", true)), "TXT pair=1 only when asked");
     }
 
     // The announcement, parsed back.
@@ -163,8 +163,15 @@ int main()
     check(seen.srvOwner == "taifun._pvai._tcp.local." && seen.srvTarget == "pvai-taifun.local." && seen.srvPort == 7471,
           "SRV: owner, target and port");
     const std::vector<std::pair<std::string, std::string>> wantTxt = {
-        {"txtvers", "1"}, {"fp", "ABCDEFGH23456723"}, {"host", "taifun"}, {"v", "0.9.0"}};
-    check(seen.txt == wantTxt, "TXT keys txtvers, fp, host, v");
+        {"txtvers", "1"}, {"fp", "ABCDEFGH23456723"}, {"fp2", "KLMNPQRS23456723"}, {"host", "taifun"}, {"v", "0.9.0"}};
+    check(seen.txt == wantTxt, "TXT keys txtvers, fp, fp2, host, v");
+    {
+        const mdns::Service none = mdns::makeService("taifun", 7471, "ABCDEFGH23456723", "", "0.9.0");
+        bool has2 = false;
+        for (const auto &kv : none.txt)
+            has2 = has2 || kv.first == "fp2";
+        check(!has2, "no fp2 in the TXT when there is no second identity");
+    }
     check(seen.a == std::vector<std::string>{"pvai-taifun.local. 192.168.1.25", "pvai-taifun.local. 10.0.0.7"}, "A records of the interface");
     check(seen.aaaa == std::vector<std::string>{"pvai-taifun.local. 2001:db8::25"}, "AAAA record of the interface");
     bool ttl = !seen.ttls.empty();
