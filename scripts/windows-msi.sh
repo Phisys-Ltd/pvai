@@ -116,8 +116,11 @@ else
 fi
 VERSION="$(sed -n '/^project(pvai/,/)/{s/^[[:space:]]*VERSION[[:space:]]*\([0-9][0-9.]*\).*/\1/p;}' "$SRC/CMakeLists.txt" | head -n1)"
 [ -n "$VERSION" ] || die "cannot read the version from $SRC/CMakeLists.txt"
+MSI_DEFAULT="$VERSION"   # an MSI version is digits only
+SUFFIX="$(sed -n 's/^set(PVAI_VERSION_SUFFIX[[:space:]]*"\([^"]*\)").*/\1/p' "$SRC/CMakeLists.txt" | head -n1)"
+VERSION="$VERSION$SUFFIX"
 if [ -n "$TAG" ] && [ "v$VERSION" != "$TAG" ]; then rm -rf "$SRC"; die "tag $TAG but CMakeLists says $VERSION"; fi
-MSI_VERSION="${MSI_VERSION:-$VERSION}"
+MSI_VERSION="${MSI_VERSION:-$MSI_DEFAULT}"
 case "$MSI_VERSION" in
     [0-9]*.[0-9]*.[0-9]*) ;;
     *) die "--msi-version must look like X.Y.Z" ;;

@@ -5,12 +5,13 @@
 # %%{_docdir}/pvai/contrib (docs/INSTALL.md says how to use them).
 
 Name:           pvai
-Version:        0.13.0
+%global upstream_version 0.14.0
+Version:        0.14.0
 Release:        1%{?dist}
 Summary:        Claude Code and Codex sessions reachable by voice (PhiVoice AI host side)
 License:        Apache-2.0 AND MIT
 URL:            https://github.com/Phisys-Ltd/pvai
-Source0:        https://github.com/Phisys-Ltd/pvai/archive/refs/tags/v%{version}.tar.gz#/%{name}-%{version}.tar.gz
+Source0:        https://github.com/Phisys-Ltd/pvai/archive/refs/tags/v%{upstream_version}.tar.gz#/%{name}-%{upstream_version}.tar.gz
 
 BuildRequires:  cmake >= 3.21
 BuildRequires:  gcc-c++
@@ -38,7 +39,7 @@ Per user, once: "pvai install-hooks" adds the hooks and the status line to
 ~/.claude/settings.json.
 
 %prep
-%autosetup -n %{name}-%{version}
+%autosetup -n %{name}-%{upstream_version}
 # The three license files share one name in the tree.
 cp third_party/qrcodegen/LICENSE LICENSE-qrcodegen
 cp third_party/mdns/LICENSE LICENSE-mdns
@@ -59,6 +60,9 @@ cp -a contrib/firewalld contrib/fail2ban contrib/ufw %{buildroot}%{_docdir}/%{na
 %{_bindir}/pvai
 
 %changelog
+* Mon Dec 21 2026 Marius Schumacher <marius.schumacher@phisys.com> - 0.14.0-1
+- New upstream release 0.14.0
+
 * Sat Dec 19 2026 Marius Schumacher <marius.schumacher@phisys.com> - 0.13.0-1
 - New upstream release 0.13.0
 

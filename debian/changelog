@@ -1,3 +1,12 @@
+pvai (0.14.0-1) trixie; urgency=medium
+
+  * Second server identity, ECDSA P-256 (fp2 in pairing and share links, the mDNS TXT and listen/share output), for clients that cannot do Ed25519 (the Mac App Store app on Network.framework); existing Ed25519 pairings are kept.
+  * A pre-release suffix compares older than its release (0.14.0-alpha.1 < 0.14.0); the release scripts take a tag with a suffix.
+  * Demo host on Linux and macOS only: Windows refuses --demo.
+  * The release script finds an existing release again (curl -f with --fail-with-body).
+
+ -- Marius Schumacher <marius.schumacher@phisys.com>  Mon, 21 Dec 2026 12:00:00 +0100
+
 pvai (0.13.0-1) trixie; urgency=medium
 
   * Demo host: pvai daemon --demo [--listen ADDR] runs the built-in demo assistant (pvai demo-agent) only; pvai share --new demo [--json] gives each visitor a fresh session and link; demo guests start and stop up to three sessions of their own, no files.

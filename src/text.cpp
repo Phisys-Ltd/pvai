@@ -106,12 +106,24 @@ int compareVersions(std::string_view a, std::string_view b)
         v = dot == std::string_view::npos ? std::string_view() : v.substr(dot + 1);
         return n;
     };
+    // "0.14.0-alpha.1": the part after the first '-' is a pre-release, which
+    // sorts before the same number without it (semver); two of them compare as text.
+    auto split = [](std::string_view v, std::string_view &pre) {
+        const std::size_t dash = v.find('-');
+        pre = dash == std::string_view::npos ? std::string_view() : v.substr(dash + 1);
+        return dash == std::string_view::npos ? v : v.substr(0, dash);
+    };
+    std::string_view preA, preB;
+    a = split(a, preA);
+    b = split(b, preB);
     while (!a.empty() || !b.empty()) {
         const long x = next(a), y = next(b);
         if (x != y)
             return x < y ? -1 : 1;
     }
-    return 0;
+    if (preA.empty() != preB.empty())
+        return preA.empty() ? 1 : -1;
+    return preA < preB ? -1 : preA > preB ? 1 : 0;
 }
 
 std::string withFiles(const std::string &text, const std::vector<std::string> &paths)

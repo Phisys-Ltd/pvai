@@ -261,7 +261,7 @@ alias claude='pvai run -- claude'
 The session looks and works as always; the app sees it while it runs.
 `pvai run --name NAME -- claude …` gives it a label in the app.
 
-**After a reboot** (since next version) the daemon remembers the sessions that
+**After a reboot** (since 0.12.0) the daemon remembers the sessions that
 were running (`restore.json` in the config directory) and offers to resume them
 in the app: "resume N sessions?", per session in a terminal (the terminal program it ran in,
 when the daemon's user has a graphical session) or detached. Nothing is resumed
@@ -283,7 +283,7 @@ alias codex='pvai codex'
 
 The daemon also finds Codex threads that the app starts itself.
 
-### The inbox folder (since next version)
+### The inbox folder (since 0.10.1)
 
 Files the app sends to a session land in `~/.cache/pvai/inbox`, and every
 Claude session gets that folder with `--add-dir`. Claude Code asks "Adding a

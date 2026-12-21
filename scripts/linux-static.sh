@@ -43,7 +43,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 [[ -n "$TAG" ]] || { usage >&2; exit 2; }
-[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Tag must look like v1.2.3: $TAG" >&2; exit 2; }
+[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "Tag must look like v1.2.3 or v1.2.3-alpha.1: $TAG" >&2; exit 2; }
 [[ $EUID -eq 0 ]] || { echo "Run as root (chroot and mount)." >&2; exit 1; }
 VERSION="${TAG#v}"
 

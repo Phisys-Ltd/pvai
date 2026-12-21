@@ -113,7 +113,10 @@ else
     [ -f "$SRC/CMakeLists.txt" ] || die "$SRC is not a pvai source tree"
 fi
 VERSION="$(sed -n '/^project(pvai/,/)/{s/^[[:space:]]*VERSION[[:space:]]*\([0-9][0-9.]*\).*/\1/p;}' "$SRC/CMakeLists.txt" | head -n1)"
+SUFFIX="$(sed -n 's/^set(PVAI_VERSION_SUFFIX[[:space:]]*"\([^"]*\)").*/\1/p' "$SRC/CMakeLists.txt" | head -n1)"
 [ -n "$VERSION" ] || die "cannot read the version from $SRC/CMakeLists.txt"
+PKG_VERSION="$VERSION"   # pkgbuild wants digits only
+VERSION="$VERSION$SUFFIX"
 if [ -n "$TAG" ] && [ "v$VERSION" != "$TAG" ]; then rm -rf "$SRC"; die "tag $TAG but CMakeLists says $VERSION"; fi
 say "pvai $VERSION, source $SRC"
 
@@ -285,7 +288,7 @@ POSTINSTALL
 chmod 0755 "$PK/scripts/postinstall"
 
 COMPONENT="$PK/pvai-component.pkg"
-pkgbuild --root "$PK/root" --identifier "$PKG_ID" --version "$VERSION" \
+pkgbuild --root "$PK/root" --identifier "$PKG_ID" --version "$PKG_VERSION" \
     --install-location / --scripts "$PK/scripts" "$COMPONENT" >/dev/null
 
 cat > "$PK/distribution.xml" <<DIST
@@ -307,7 +310,7 @@ cat > "$PK/distribution.xml" <<DIST
     <choice id="${PKG_ID}" visible="false">
         <pkg-ref id="${PKG_ID}"/>
     </choice>
-    <pkg-ref id="${PKG_ID}" version="${VERSION}" onConclusion="none">pvai-component.pkg</pkg-ref>
+    <pkg-ref id="${PKG_ID}" version="${PKG_VERSION}" onConclusion="none">pvai-component.pkg</pkg-ref>
 </installer-gui-script>
 DIST
 

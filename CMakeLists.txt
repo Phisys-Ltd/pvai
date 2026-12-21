@@ -1,7 +1,11 @@
 cmake_minimum_required(VERSION 3.21)
 
+# A pre-release suffix (say "-alpha.1"), empty for a release: project(VERSION) takes
+# digits only. kVersion, `pvai --version` and the tag v<version> carry both.
+set(PVAI_VERSION_SUFFIX "")
+
 project(pvai
-    VERSION 0.13.0
+    VERSION 0.14.0
     DESCRIPTION "pvai: Claude Code and Codex sessions reachable by voice from the PhiVoice AI app"
     LANGUAGES CXX
 )

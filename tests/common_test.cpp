@@ -2,6 +2,7 @@
 // retargetService and the hook entries install-hooks writes and replaces.
 #include "draft.h"
 #include "service.h"
+#include "text.h"
 #include "support.h"
 
 #include <sys/stat.h>
@@ -70,6 +71,16 @@ int main(int, char **argv)
 {
     const std::string pvaiBinary = argv[1];
     TestHome home;
+
+    // ---- compareVersions: a pre-release sorts before its release, after the one before.
+    {
+        check(compareVersions("0.14.0-alpha.1", "0.13.0") > 0, "alpha of 0.14.0 is newer than 0.13.0");
+        check(compareVersions("0.14.0-alpha.1", "0.5.44") > 0, "alpha is newer than kMinWrapperVersion");
+        check(compareVersions("0.14.0-alpha.1", "0.14.0") < 0, "alpha is older than its release");
+        check(compareVersions("0.14.0-alpha.1", "0.14.0-alpha.2") < 0 && compareVersions("0.14.0-alpha.2", "0.14.0-alpha.2") == 0,
+              "pre-releases compare among themselves");
+        check(compareVersions("0.13.0", "0.14.0-alpha.1") < 0 && compareVersions("0.13.1", "0.13.0") > 0, "plain versions still compare");
+    }
 
     // ---- writeAtomically: a temp file of its own, mode kept, no leftovers.
     {

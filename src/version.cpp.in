@@ -4,6 +4,6 @@
 
 namespace pvai {
 
-const char *const kVersion = "@PROJECT_VERSION@";
+const char *const kVersion = "@PROJECT_VERSION@@PVAI_VERSION_SUFFIX@";
 
 }
