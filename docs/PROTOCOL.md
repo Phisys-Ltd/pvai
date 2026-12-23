@@ -163,8 +163,10 @@ so this path must hold up like ssh.
    adds the device, or `rejected` with `reason` `bad-proof` (also for a
    line that is no well-formed `pair`: since 0.5.52 that includes JSON without a
    `type`, JSON that is no object, and text that is no JSON at all) or `no-window`; either way it closes
-   the connection and the window. The app then connects again as a paired
-   device. A device that is already paired (a guest too) and sends `pair` or
+   the connection. `paired` also ends the window; a wrong proof does not
+   (since 0.15.0), only the eighth in one window does (`pvai pair` prints that
+   it closed), and each one counts against the sender's address. The app then
+   connects again as a paired device. A device that is already paired (a guest too) and sends `pair` or
    `pair-request` gets `rejected` with `already-paired` (since 0.12.1;
    before, `error` `hello first`) and the connection is closed: pairing does
    not repeat, and it gives no second answer `paired`; the app sends `hello`
@@ -201,7 +203,9 @@ the same time.
    The command prints `Device "iPhone" (192.168.1.50) wants to pair. Code:
    123 456. Pair? [y/N]` and reads one line from the terminal (without a
    terminal the answer is no). It replies on its connection with
-   `{"type": "pair-accept"}` or `{"type": "pair-deny"}`.
+   `{"type": "pair-accept"}` or `{"type": "pair-deny"}`, since 0.15.0 with the
+   `code` it showed, so that an answer typed for a request that has ended is
+   not taken for the next one (without `code` it counts for the pending one).
 5. When the owner tapped OK in the app, the app sends
    `{"type": "pair-confirm"}`; `{"type": "pair-cancel"}` if not. The app
    connection is allowed one line after the request, at most 256 bytes; any
@@ -225,8 +229,10 @@ Rejections (`{"type": "rejected", "reason": ...}`, then the connection is closed
 
 An app that cancels simply closes the connection (after `pair-cancel`). A
 denied, cancelled or timed-out request leaves the window open for another
-try, until its 10 minutes; the third such request closes the window
-(`pvai pair` prints that it closed). `pvai pair` is told each of these with
+try, until its 10 minutes (since 0.15.0; before, the third such request
+closed it). One window takes at most 5 requests from one address and 20 in
+all; further ones get `no-window`, while link pairing still works and a new
+`pvai pair` starts over. `pvai pair` is told each end with
 `{"type": "pair-denied", "reason": "denied" | "cancelled" | "timeout"}`.
 
 Security: the TXT record is unauthenticated, so anyone on the network can
@@ -319,7 +325,11 @@ daemon knows every live one on its host.
 ```
 
 - `id`: opaque, stable while it lives: chosen by the wrapper (`w` + 8 hex
-  digits) for Claude Code, Codex's thread id for Codex.
+  digits) for Claude Code, Codex's thread id for Codex. Since 0.15.0
+  guaranteed: only `[A-Za-z0-9._:-]`, the first character a letter or digit,
+  at most 128 bytes (the ids pvai makes always were of this form). A session
+  whose id is not is not taken on (`start` answers `bad-start`), and such a
+  conversation is left out of `conversations`.
 - `assistant`: the `name` of its assistant in `welcome.assistants`: `claude`, `codex` or `kimi`.
 - `label`: `pvai run --name`, else the basename of the working directory.
 - `state`:
@@ -733,7 +743,12 @@ daemon knows every live one on its host.
   A missing version (`null`, wrappers before 0.5.52) is `stale` but served.
   Prompts still go through (typing works with any wrapper). Versions are
   compared by their dotted numbers, part by part. The wrapper's first line
-  to the daemon is `{"type": "register", "version", "id", "label", "cwd",
+  to the daemon is (since 0.15.0, only for a `pvai run` the daemon launched,
+  before it starts its program) `{"type": "starting", "id"}` on a connection
+  of its own, answered `{"type": "go"}`, or `{"type": "terminate"}` when the
+  session was stopped or given up on meanwhile: then nothing is started. An
+  older daemon answers an `error`, which counts as `go`. Its first line on the
+  session's connection is `{"type": "register", "version", "id", "label", "cwd",
   "pid", "claudePid", "running", "detached", "restart", "verify", "modes",
   "clear", "paced", "submitCheck", "terminal", "args"}`; `version` is new in 0.5.52.
   `terminal` and `args` (since 0.12.0) are for a restore after a reboot (see "Restoring
@@ -922,7 +937,7 @@ App to daemon:
 | `logout` | `ref`, `assistant` | (since 0.5.39) log an assistant out on this host (see "Install and login") |
 | `answer` | `ref`, `session`, `choice` | answer the session's dialog: `allow` (the first choice of a permission or question, "Yes, I trust this folder" for trust; Return for `screen`) or `deny` (Esc: the tool is refused and the turn ends; for trust, Claude Code exits; for `screen` it closes the dialog). Since 0.5.13 also `key:NAME`, one key into any dialog but `trust`: `up`, `down`, `left`, `right`, `enter`, `esc`, `tab`, `space`, or a digit or lower-case letter (an option's number, a shortcut such as `s`), or two digits (an option 10 and up: the cursor is moved there with the arrow keys and Return pressed, `bad-choice` when the dialog shows no such option or no cursor); the dialog stays open until the screen or a hook says otherwise. `send`: see "Delivery" under the session fields. Kimi: also `always` and `option:<id>`, see "Kimi sessions". Codex questions: `option:<n>` and `text:<words>`, see "Codex sessions" |
 | `interrupt` | `ref`, `session` | stop the running turn, like Esc in the terminal (into a dialog: deny); nothing happens while `idle`, `starting` or on the trust dialog. From the command line: `pvai interrupt SESSION` (since 0.5.81; the same session forms as `pvai stop`), which cancels the running turn or a hung request without ending the session |
-| `stop` | `ref`, `session`, `force` | end a `stoppable` session. Since 0.12.1 a `stop` (also with `force`) for a session `start` answered with `started` whose `pvai run` has not registered yet (up to 2 minutes) is answered with `stopping` and wins: the wrapper is told to terminate when it registers, and the session never shows up in `sessions` (before, `unknown-session`, and the session started anyway). Since 0.10.0, `force: true` ends the session's process instead, on any `killable` session, including a Claude Code session in a terminal (see "Force stop"); a `force` that is not `true` is a plain `stop`. Not for guests (`guest-denied`) |
+| `stop` | `ref`, `session`, `force` | end a `stoppable` session. Since 0.12.1 a `stop` (also with `force`) for a session `start` answered with `started` whose `pvai run` has not registered yet (up to 2 minutes) is answered with `stopping` and wins: the wrapper is told to terminate before it starts its program (since 0.15.0, see `starting`) or when it registers, and the session never shows up in `sessions` (before, `unknown-session`, and the session started anyway). Since 0.10.0, `force: true` ends the session's process instead, on any `killable` session, including a Claude Code session in a terminal (see "Force stop"); a `force` that is not `true` is a plain `stop`. Not for guests (`guest-denied`) |
 | `rename` | `ref`, `session`, `label` | (since 0.5.74, `welcome.rename`) give a running session a new label, see "Renaming a session" |
 | `clearInput` | `ref`, `session` | empty the session's prompt box, wherever its cursor is, and leave shell mode (Ctrl+K and Ctrl+U to each line, then Backspace; Esc does not empty it); queued prompts go on once the box is free. Only while `inputClearable`. Not Claude Code's `/clear`, which starts a new conversation |
 | `unqueue` | `ref`, `session`, `prompt` | (since 0.12.1, `welcome.unqueue`) take a queued prompt back before it is typed: `prompt` is its `queue[].id`; answered with `unqueued`, or `rejected` with `unknown-session` or `not-queued` (typed already, also one typed once and queued again because Claude Code did not take it, dropped, or no such prompt). Every app sees the shorter `queue` in `sessions`; the app that sent the prompt gets no `dropped` for it |
@@ -1086,7 +1101,10 @@ The flow:
    `[Message p3f9a01c2 from M4, released by the owner. It cannot be answered: the sender is not a session.]`
    A `from` that is not of that form (see `bad-target`) is not printed: the
    line says `from an unknown sender` and has no "Answer with". `fromLabel`
-   loses `[ ] ( ) " $`, the backtick and the backslash.
+   loses `[ ] ( ) " $`, the backtick and the backslash. In the
+   text below that line, a line that starts (after spaces) with `[Message ` or
+   `🎙` gets `> ` in front (since 0.15.0), so it passes for neither a header nor
+   a spoken prompt.
    (and a `prompt` whose `from` is this very host and target session is
    `rejected` with `self-message`: nothing is ever typed into the session
    that wrote it).

@@ -777,7 +777,7 @@ bool readAvailable(int fd, std::string &out, std::size_t cap)
     return false; // more may be there: the poll loop comes back
 }
 
-int connectUnix(const std::string &path)
+int connectUnix(const std::string &path, bool nonBlocking)
 {
     sockaddr_un address;
     if (!fillUnixAddress(address, path))
@@ -786,6 +786,12 @@ int connectUnix(const std::string &path)
     if (fd < 0)
         return -1;
     setCloseOnExec(fd);
+#ifndef _WIN32 // a Unix connect is done or refused at once there; Windows would answer "in progress"
+    if (nonBlocking)
+        setNonBlocking(fd);
+#else
+    (void)nonBlocking;
+#endif
     if (sys::connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof address) != 0) {
         sys::close(fd);
         return -1;

@@ -3,7 +3,6 @@
 #include "backend_util.h"
 
 #include "sys.h"
-#include <sys/time.h>
 
 #include <cerrno>
 #include <chrono>
@@ -38,18 +37,17 @@ CodexLink::~CodexLink()
 bool CodexLink::open()
 {
     close();
-    const int fd = connectUnix(codexSocket());
+    // Not blocking: the daemon has one loop, and a full backlog would hold it.
+    const int fd = connectUnix(codexSocket(), true);
     if (fd < 0)
         return false;
     // The key is fixed: the server is local and only checks the form.
     const std::string upgrade = "GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                                 "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
     // A server that accepts and then hangs must not hang the daemon: the
-    // whole upgrade has this long.
-    constexpr auto kUpgradeWait = std::chrono::seconds(2);
+    // whole upgrade has this long, and the next try waits (tick()).
+    constexpr auto kUpgradeWait = std::chrono::milliseconds(500);
     const auto deadline = std::chrono::steady_clock::now() + kUpgradeWait;
-    timeval limit{0, 500 * 1000};
-    sys::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof limit);
     std::string reply;
     if (writeAll(fd, upgrade)) {
         char buffer[2048];
@@ -59,7 +57,7 @@ bool CodexLink::open()
             if (left <= 0 || ::poll(&waiting, 1, static_cast<int>(left)) <= 0)
                 break;
             const ssize_t n = sys::read(fd, buffer, sizeof buffer);
-            if (n <= 0 && !(n < 0 && errno == EINTR))
+            if (n <= 0 && !(n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)))
                 break;
             if (n > 0)
                 reply.append(buffer, static_cast<std::size_t>(n));
@@ -69,8 +67,7 @@ bool CodexLink::open()
         sys::close(fd);
         return false;
     }
-    setNonBlocking(fd);
-    setCloseOnExec(fd);
+    setNonBlocking(fd); // on Windows the connect was still a blocking one
     fd_ = fd;
     nextId_ = 1;
     // Frames that came right behind the reply belong to the stream.

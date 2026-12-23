@@ -992,7 +992,7 @@ int runPair(const std::vector<std::string> &args)
             } else {
                 std::printf("no (no terminal)\n");
             }
-            conn.send({{"type", yes ? "pair-accept" : "pair-deny"}});
+            conn.send({{"type", yes ? "pair-accept" : "pair-deny"}, {"code", answer.value("code", "")}});
             return false;
         }
         if (type == "pair-denied") {

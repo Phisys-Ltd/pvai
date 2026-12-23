@@ -1,6 +1,7 @@
 #include "codex_backend.h"
 
 #include "backend_util.h"
+#include "files.h"
 #include "transcript.h"
 
 #include <algorithm>
@@ -1139,12 +1140,15 @@ void CodexBackend::loadOwn()
 {
     own_.clear();
     try {
-        std::ifstream in(ownPath());
-        const json file = json::parse(in, nullptr, false);
-        if (file.is_object() && file.contains("threads") && file["threads"].is_array())
+        const std::string text = readWholeFile(ownPath());
+        const json file = json::parse(text, nullptr, false);
+        if (file.is_object() && file.contains("threads") && file["threads"].is_array()) {
             for (const auto &id : file["threads"])
                 if (id.is_string() && !id.get<std::string>().empty())
                     own_.insert(id.get<std::string>());
+        } else if (!trim(text).empty()) {
+            setAside(ownPath());
+        }
     } catch (...) {
         own_.clear();
     }
@@ -1425,6 +1429,7 @@ void CodexBackend::tick(Clock::time_point now)
 {
     if (bin_.empty())
         return;
+    expireCalls(now);
     if (auth_.active) {
         if (now >= auth_.until) {
             host_.log(std::string("codex: ") + (auth_.logout ? "logout" : "login") + " timed out");
@@ -1499,6 +1504,8 @@ std::optional<Clock::time_point> CodexBackend::deadline() const
     auto next = link_.isOpen() ? nextRescan_ : nextTry_;
     if (auth_.active)
         next = std::min(next, auth_.sent ? auth_.until : std::min(auth_.until, auth_.connectBy));
+    if (const auto call = callDeadline())
+        next = std::min(next, *call);
     return next;
 }
 
@@ -1837,7 +1844,7 @@ void CodexBackend::processEnded(unsigned long long id)
 void CodexBackend::adopt(const std::string &id)
 {
     if (id.empty() || host_.session(id) || stopped_.count(id) || adopting_.count(id) || released_.count(id)
-        || subagents_.count(id))
+        || subagents_.count(id) || !takeId(id))
         return;
     adopting_.insert(id);
     call("thread/resume", {{"threadId", id}, {"excludeTurns", true}}, [this, id](const json &result, const json &) {
@@ -1850,14 +1857,14 @@ void CodexBackend::adopt(const std::string &id)
                 session->setSettings(member(result, "approvalPolicy"), member(result, "sandbox"), member(result, "model"), member(result, "reasoningEffort"));
         } else
             noteSubagent(result["thread"], fresh, fresh);
-    });
+    }, kLongCallTime);
 }
 
 CodexSession *CodexBackend::addSession(const json &thread, bool detached)
 {
     const std::string id = str(thread, "id");
     // Subagents' threads are part of their parent's turn.
-    if (id.empty() || !member(thread, "parentThreadId").is_null())
+    if (id.empty() || !member(thread, "parentThreadId").is_null() || !takeId(id))
         return nullptr;
     if (detached)
         rememberOwn(id);
@@ -2042,6 +2049,8 @@ void CodexBackend::start(const StartRequest &request, Started done)
                 host_.log("codex: " + std::string(failure) + ": " + (message.empty() ? error.dump() : message));
                 if (authFailure(data.is_object() ? member(data, "codexErrorInfo") : json(), message))
                     return done({}, "not-logged-in");
+            } else if (const std::string id = str(member(result, "thread"), "id"); !id.empty() && !goodSessionId(id)) {
+                return done({}, "bad-start");
             }
             return done({}, failure);
         }
@@ -2071,7 +2080,7 @@ void CodexBackend::start(const StartRequest &request, Started done)
         call("thread/resume", params, [this, id, started](const json &result, const json &error) {
             adopting_.erase(id);
             started(result, error, "unknown-conversation");
-        });
+        }, kLongCallTime);
     });
 }
 

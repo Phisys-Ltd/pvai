@@ -32,6 +32,10 @@ inline std::size_t utf8Boundary(std::string_view text, std::size_t limit)
     return limit;
 }
 
+// An id a session can have: [A-Za-z0-9._:-], a letter or digit first, at
+// most 128 bytes. Ids end up in commands and file names, and the apps refuse
+// any other.
+bool goodSessionId(std::string_view id);
 // `text` without leading and trailing characters of `set`.
 std::string trim(const std::string &text, const char *set = " \t\r\n");
 // Cut to `limit` bytes at a character boundary, with … when cut.

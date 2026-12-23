@@ -185,7 +185,7 @@ void KimiSession::submit(const Prompt &prompt)
     backend_.call("session/prompt", {{"sessionId", id_}, {"prompt", blocks}}, [&host, id](const json &result, const json &error) {
         if (auto *self = sessionAs<KimiSession>(host, id))
             self->turnEnded(result, error);
-    });
+    }, KimiBackend::kNoLimit);
 }
 
 // The answer to session/prompt: the turn is over.
@@ -462,7 +462,9 @@ bool KimiLink::open(const std::string &program, const std::vector<std::string> &
     ChildOptions options;
     options.argv = {program};
     options.argv.insert(options.argv.end(), args.begin(), args.end());
+    // A group of its own (on Windows a job): close() ends what the agent started too.
     options.newSession = true;
+    options.ownGroup = true;
     options.cwd = homeDir();
     options.in = options.out = Stdio::descriptor(pair[1]);
     options.err = Stdio::append(log);
@@ -484,7 +486,7 @@ void KimiLink::close()
 {
     // No waiting on the daemon's loop: the agent is reaped by reapClosed().
     if (child_ > 0) {
-        sys::kill(child_, SIGTERM);
+        sys::kill(-child_, SIGTERM);
         closed_.push_back({child_, std::chrono::steady_clock::now() + std::chrono::seconds(2)});
         child_ = -1;
     }
@@ -496,12 +498,15 @@ void KimiLink::reapClosed()
 {
     const auto now = std::chrono::steady_clock::now();
     for (auto it = closed_.begin(); it != closed_.end();) {
-        if (sys::waitpid(it->pid, nullptr, WNOHANG) != 0) { // reaped (or not ours any more)
+        if (!it->reaped)
+            it->reaped = sys::waitpid(it->pid, nullptr, WNOHANG) != 0; // reaped (or not ours any more)
+        // Done when the group is empty, or was killed as a whole.
+        if (it->reaped && (it->killed || sys::kill(-it->pid, 0) != 0)) {
             it = closed_.erase(it);
             continue;
         }
         if (now >= it->killAt && !it->killed) {
-            sys::kill(it->pid, SIGKILL);
+            sys::kill(-it->pid, SIGKILL);
             it->killed = true;
         }
         ++it;
@@ -519,8 +524,9 @@ KimiLink::~KimiLink()
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     for (const auto &c : closed_) {
-        sys::kill(c.pid, SIGKILL);
-        sys::waitpid(c.pid, nullptr, 0);
+        sys::kill(-c.pid, SIGKILL);
+        if (!c.reaped)
+            sys::waitpid(c.pid, nullptr, 0);
     }
 }
 
@@ -602,6 +608,7 @@ void KimiBackend::tick(Clock::time_point now)
         link_.reapClosed();
     if (bin_.empty())
         return;
+    expireCalls(now);
     if (link_.isOpen()) {
         if (!link_.flush())
             lost();
@@ -633,9 +640,17 @@ std::optional<Clock::time_point> KimiBackend::deadline() const
 {
     // An agent that was closed is looked at every 50 ms until it is reaped.
     const auto reaping = link_.hasClosed() ? std::optional<Clock::time_point>(Clock::now() + std::chrono::milliseconds(50)) : std::nullopt;
-    if (bin_.empty() || link_.isOpen())
-        return reaping;
-    return reaping && *reaping < nextTry_ ? reaping : std::optional<Clock::time_point>(nextTry_);
+    std::optional<Clock::time_point> next = reaping;
+    auto take = [&](std::optional<Clock::time_point> at) {
+        if (at && (!next || *at < *next))
+            next = at;
+    };
+    if (!bin_.empty()) {
+        take(callDeadline());
+        if (!link_.isOpen())
+            take(nextTry_);
+    }
+    return next;
 }
 
 // Kimi ended (or its link broke): its sessions go with it; the next tick
@@ -785,7 +800,7 @@ void KimiBackend::start(const StartRequest &request, Started done)
     if (request.resume.empty()) {
         call("session/new", params, [this, label, cwd, done, failed, withModel](const json &result, const json &error) {
             const std::string id = str(result, "sessionId");
-            if (!error.is_null() || id.empty())
+            if (!error.is_null() || id.empty() || !takeId(id))
                 return failed(error, "bad-start");
             noteAuth(error);
             setModels(result);
@@ -804,6 +819,8 @@ void KimiBackend::start(const StartRequest &request, Started done)
         host_.session(id)->setLabel(label);
         return done(id, {});
     }
+    if (!takeId(id))
+        return done({}, "bad-start");
     // The session exists before the call: the history Kimi plays back lands
     // in it.
     KimiSession *session = addSession(id, cwd);
@@ -826,7 +843,7 @@ void KimiBackend::start(const StartRequest &request, Started done)
              self->loaded();
              withModel(self);
              done(id, {});
-         });
+         }, kLongCallTime);
 }
 
 } // namespace pvai

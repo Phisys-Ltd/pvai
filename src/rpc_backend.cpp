@@ -1,6 +1,9 @@
 #include "rpc_backend.h"
 
 #include "sys.h"
+#include "text.h"
+
+#include <algorithm>
 
 namespace pvai {
 
@@ -20,7 +23,7 @@ short RpcBackend::events() const
     return static_cast<short>(POLLIN | (link().wantsWrite() ? POLLOUT : 0));
 }
 
-void RpcBackend::call(const std::string &method, const json &params, Done done)
+void RpcBackend::call(const std::string &method, const json &params, Done done, std::chrono::seconds limit)
 {
     if (!link().isOpen()) {
         if (done)
@@ -28,8 +31,45 @@ void RpcBackend::call(const std::string &method, const json &params, Done done)
         return;
     }
     const long long id = link().request(method, params);
-    if (done)
-        pending_[id] = std::move(done);
+    if (!done)
+        return;
+    std::optional<Clock::time_point> until;
+    if (limit > kNoLimit)
+        until = Clock::now() + limit;
+    pending_[id] = {std::move(done), method, until};
+}
+
+void RpcBackend::expireCalls(Clock::time_point now)
+{
+    // One at a time: what an answer does may drop the link and with it the rest.
+    for (;;) {
+        const auto it = std::find_if(pending_.begin(), pending_.end(),
+                                     [&](const auto &call) { return call.second.until && now >= *call.second.until; });
+        if (it == pending_.end())
+            return;
+        const Pending gone = std::move(it->second);
+        pending_.erase(it);
+        host_.log(name() + ": " + gone.method + ": no answer in time");
+        gone.done(json::object(), {{"code", -32603}, {"message", title() + " did not answer"}});
+    }
+}
+
+std::optional<Clock::time_point> RpcBackend::callDeadline() const
+{
+    std::optional<Clock::time_point> next;
+    for (const auto &[id, call] : pending_)
+        if (call.until && (!next || *call.until < *next))
+            next = call.until;
+    return next;
+}
+
+bool RpcBackend::takeId(const std::string &id)
+{
+    if (goodSessionId(id))
+        return true;
+    if (refused_.insert(id).second)
+        host_.log(name() + ": a session with an id of other characters, not taken on");
+    return false;
 }
 
 const json &RpcBackend::objectIn(const json &message, const char *key)
@@ -45,7 +85,7 @@ void RpcBackend::dispatchResponse(const json &message)
     const auto it = id.is_number_integer() ? pending_.find(id.get<long long>()) : pending_.end();
     if (it == pending_.end())
         return;
-    auto done = std::move(it->second);
+    auto done = std::move(it->second.done);
     pending_.erase(it);
     const json error = message.contains("error") && !message["error"].is_null() ? objectIn(message, "error") : json();
     done(objectIn(message, "result"), error);
@@ -81,8 +121,8 @@ void RpcBackend::lost()
     while (!pending_.empty()) {
         auto pending = std::move(pending_);
         pending_.clear();
-        for (auto &[id, done] : pending)
-            done(json::object(), {{"code", -32603}, {"message", endedText()}});
+        for (auto &[id, call] : pending)
+            call.done(json::object(), {{"code", -32603}, {"message", endedText()}});
     }
     onLost();
     nextTry_ = Clock::now() + std::chrono::seconds(2);

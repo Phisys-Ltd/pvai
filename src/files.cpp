@@ -1,5 +1,10 @@
 #include "files.h"
 
+#include "sys.h"
+
+#include <cstdio>
+#include <ctime>
+
 #include <fstream>
 #include <sstream>
 
@@ -22,6 +27,19 @@ std::string readWholeFile(const std::string &path)
     std::string out;
     readWholeFile(path, out);
     return out;
+}
+
+void setAside(const std::string &path)
+{
+    const std::string aside = path + ".corrupt";
+    const bool moved = sys::rename(path.c_str(), aside.c_str()) == 0;
+    const std::time_t now = std::time(nullptr);
+    std::tm tm{};
+    ::localtime_r(&now, &tm);
+    char stamp[32];
+    std::strftime(stamp, sizeof stamp, "%Y-%m-%d %H:%M:%S", &tm);
+    std::fprintf(stderr, "%s pvai daemon: %s cannot be read%s%s\n", stamp, path.c_str(), moved ? ", kept as " : " and cannot be moved aside",
+                 moved ? aside.c_str() : "");
 }
 
 std::string hexEncode(const unsigned char *data, std::size_t size)

@@ -597,10 +597,33 @@ std::vector<std::string> resumeCommand(const std::vector<std::string> &command, 
     return out;
 }
 
+// For a wrapper the daemon launched: a `stop` can get there before it, and
+// the program must then not start at all, which the answer to `register`
+// comes too late for. A daemon that does not know the question answers with
+// an error: go on, as when none answers.
+bool endedBeforeStart(const std::string &id)
+{
+    const int fd = connectDaemon(false);
+    if (fd < 0)
+        return false;
+    Conn conn(fd);
+    conn.send({{"type", "starting"}, {"id", id}});
+    std::vector<json> answer;
+    const auto until = Clock::now() + std::chrono::seconds(2);
+    while (answer.empty() && conn.flush() && Clock::now() < until) {
+        pollfd p{fd, static_cast<short>(POLLIN | (conn.wantsWrite() ? POLLOUT : 0)), 0};
+        if (::poll(&p, 1, 100) > 0 && !conn.readMessages(answer))
+            break;
+    }
+    return !answer.empty() && pvai::str(answer.front(), "type") == "terminate";
+}
+
 } // namespace
 
 int runWrapper(const WrapperOptions &options)
 {
+    if (!options.id.empty() && endedBeforeStart(options.id))
+        return 0;
     const std::string id = options.id.empty() ? "w" + randomHex(4) : options.id;
     const std::string cwd = currentDir();
     const bool detached = options.detached;
@@ -1620,11 +1643,27 @@ int runWrapper(const WrapperOptions &options)
     if (tty)
         writeTerminal(STDOUT_FILENO, terminalReset);
     restoreTerminal();
-    for (auto &viewer : viewers) {
-        if (!viewer->conn)
-            continue;
-        sys::setNonBlocking(viewer->conn->fd(), false);
-        writeAll(viewer->conn->fd(), viewer->out + frame('d', terminalReset) + frame('x', ""));
+    // The rest of the screen for the viewers, without waiting on one that has
+    // stopped reading: it must not keep the wrapper from exiting.
+    for (auto &viewer : viewers)
+        viewer->out += frame('d', terminalReset) + frame('x', "");
+    const auto viewersUntil = Clock::now() + std::chrono::seconds(2);
+    while (Clock::now() < viewersUntil) {
+        std::vector<pollfd> full;
+        for (auto &viewer : viewers) {
+            if (!viewer->conn || viewer->out.empty())
+                continue;
+            const ssize_t n = sys::write(viewer->conn->fd(), viewer->out.data(), viewer->out.size());
+            if (n > 0)
+                viewer->out.erase(0, static_cast<std::size_t>(n));
+            else if (n < 0 && errno != EAGAIN && errno != EINTR)
+                viewer->conn.reset();
+            if (viewer->conn && !viewer->out.empty())
+                full.push_back({viewer->conn->fd(), POLLOUT, 0});
+        }
+        if (full.empty())
+            break;
+        ::poll(full.data(), full.size(), 100);
     }
     if (detached)
         ::unlink(viewerPath.c_str());

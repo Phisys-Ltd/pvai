@@ -64,6 +64,7 @@ struct Restorable {
 
 class Store {
 public:
+    static constexpr long long kVersion = 1;       // of the file; a higher one is not ours to write
     static constexpr long long kExpire = 7 * 86400; // restorables
     static constexpr long long kEndedKeep = 120;    // an unexplained end stays this long
     static constexpr long long kUnconfirmed = 120;  // a record of the last run waits this long for its session to come back
@@ -118,6 +119,7 @@ private:
     bool rebooted_ = false;
     unsigned version_ = 0;
     std::string written_; // what the file holds
+    bool foreign_ = false; // written by a newer version: never written over
 };
 
 // ---- Opening a terminal for a restored session ----

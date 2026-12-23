@@ -1,12 +1,19 @@
 #include "text.h"
 #include "sys.h"
 
+#include <algorithm>
 #include <cctype>
-
 #include <cstdio>
 #include <ctime>
 
 namespace pvai {
+
+bool goodSessionId(std::string_view id)
+{
+    auto alnum = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); };
+    return !id.empty() && id.size() <= 128 && alnum(id.front())
+        && std::all_of(id.begin(), id.end(), [&](char c) { return alnum(c) || c == '.' || c == '_' || c == ':' || c == '-'; });
+}
 
 std::string trim(const std::string &text, const char *set)
 {

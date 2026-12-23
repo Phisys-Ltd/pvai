@@ -3,6 +3,7 @@
 
 #include "common.h"
 #include "session.h"
+#include "text.h"
 
 #include "sys.h"
 
@@ -13,10 +14,11 @@
 namespace pvai {
 
 // A conversation for the listing, unless it has no title (a conversation
-// without a prompt of the owner's is none to go back to). `title` is final.
+// without a prompt of the owner's is none to go back to) or its id is none a
+// session can have. `title` is final.
 inline void addConversation(std::vector<Conversation> &list, const std::string &id, std::string title, long long at)
 {
-    if (!title.empty())
+    if (!title.empty() && goodSessionId(id))
         list.push_back({id, std::move(title), at});
 }
 

@@ -52,6 +52,7 @@ private:
         pid_t pid;
         std::chrono::steady_clock::time_point killAt;
         bool killed = false;
+        bool reaped = false; // the agent itself; its group may live on
     };
     std::vector<Closed> closed_;
     std::unique_ptr<Conn> conn_;

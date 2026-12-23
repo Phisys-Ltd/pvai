@@ -23,8 +23,8 @@ public:
     CodexLink(const CodexLink &) = delete;
     CodexLink &operator=(const CodexLink &) = delete;
 
-    // Connects and upgrades to a WebSocket (blocking, a local socket);
-    // false when no app server listens.
+    // Connects and upgrades to a WebSocket (a local socket, waits half a
+    // second at most); false when no app server listens.
     bool open();
     void close() override;
     bool isOpen() const override { return fd_ >= 0; }

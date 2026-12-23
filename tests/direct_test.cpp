@@ -498,15 +498,22 @@ int main(int argc, char **argv)
         Client client(b, 4);
         check(!client.login(), "a device that is not paired is refused");
     }
-    // A wrong proof closes the window.
+    // A wrong proof does not close the window, the eighth does.
+    freshAddress();
     link = parseLink(run("pair --link"));
     {
         Client client(b, 5);
         check(typeOf(client.pair(link.code, "B", true)) == "rejected:bad-proof", "a wrong proof is rejected");
     }
-    {
-        Client client(b, 5);
-        check(typeOf(client.pair(link.code, "B")) != "paired", "the window is closed after a wrong proof");
+    if (g_aliases) {
+        for (int i = 0; i < 7; ++i) {
+            Client client(b, 150 + i);
+            check(typeOf(client.pair(link.code, "B", true)) == "rejected:bad-proof", "wrong proof " + std::to_string(i + 2));
+        }
+        Client client(b, 157);
+        check(typeOf(client.pair(link.code, "B")) != "paired", "the window is closed after eight wrong proofs");
+    } else {
+        std::printf("skip eight wrong proofs (no second loopback address)\n");
     }
     // A code that ran out.
     link = parseLink(run("pair --link --seconds 1"));
@@ -575,22 +582,23 @@ int main(int argc, char **argv)
     }
 
     // In a pairing window every line that is no well-formed pair is a bad
-    // proof, also JSON without a type or no object: the window closes and the
-    // connection ends.
+    // proof, also JSON without a type or no object: the connection ends, the
+    // window stays.
     {
         int index = 80;
         for (const char *line : {"{}", "[]", R"({"x":1})", "7", "not json"}) {
             freshAddress();
             link = parseLink(run("pair --link"));
+            const TestDevice stranger = newDevice("garbage" + std::to_string(index));
             {
-                Client client(b, index++);
+                Client client(stranger, index++);
                 client.sendLine(line);
                 check(typeOf(client.readLine()) == "rejected:bad-proof", std::string("a bad proof: ") + line);
                 check(client.readLine().empty(), std::string("and the connection ends: ") + line);
             }
-            Client later(b, index++);
+            Client later(stranger, index++);
             const std::string again = typeOf(later.pair(link.code, "B"));
-            check(again != "paired", std::string("the window is closed after: ") + line + " (" + again + ")");
+            check(again == "paired", std::string("the window stays open after: ") + line + " (" + again + ")");
         }
     }
 
@@ -701,7 +709,7 @@ int main(int argc, char **argv)
         check(again.login(), "comparison: the paired device logs in");
     }
     {
-        // Deny in the terminal, cancel in the app, busy, timeout; the third failure closes the window.
+        // Deny in the terminal, cancel in the app, busy, timeout: the window stays.
         freshAddress();
         LineClient terminal;
         terminal.send({{"type", "pair-open"}, {"wait", true}, {"ttl", 60}});
@@ -736,11 +744,34 @@ int main(int argc, char **argv)
             check(typeOf(second.readLine()) == "rejected:busy", "comparison: a second request is busy");
             // Nobody answers: past the pre-login time (2 s) the connection lives, then times out.
             check(typeOf(first.readLine()) == "rejected:timeout", "comparison: no confirmation in time is rejected:timeout");
-            check(terminal.next("pair-closed").value("reason", "") == "denied", "comparison: the third failure closes the window");
+            check(terminal.next("pair-denied").value("reason", "") == "timeout", "comparison: the terminal hears the timeout");
         }
-        const TestDevice d = newDevice("cmp-late");
-        Client late(d, 117);
-        check(!late.login() && typeOf(late.pair(link.code, "Late")) != "paired", "comparison: afterwards the window is closed");
+        // One address gets five requests in a window; another one still pairs.
+        freshAddress();
+        if (g_aliases) {
+            for (int i = 0; i < 5; ++i) {
+                const TestDevice d = newDevice("cmp-again" + std::to_string(i));
+                Client client(d, 117);
+                client.sendLine(R"({"type":"pair-request","name":"Again"})");
+                check(typeOf(client.readLine()) == "pair-compare", "comparison: request " + std::to_string(i + 1) + " from one address");
+                terminal.next("pair-request");
+                client.sendLine(R"({"type":"pair-cancel"})");
+                terminal.next("pair-denied");
+            }
+            const TestDevice d6 = newDevice("cmp-sixth"), other = newDevice("cmp-other");
+            Client sixth(d6, 117);
+            sixth.sendLine(R"({"type":"pair-request","name":"Sixth"})");
+            check(typeOf(sixth.readLine()) == "rejected:no-window", "comparison: the sixth from one address is refused");
+            Client owner(other, 118);
+            owner.sendLine(R"({"type":"pair-request","name":"Owner"})");
+            check(typeOf(owner.readLine()) == "pair-compare", "comparison: another address still gets a code");
+            const json asked = terminal.next("pair-request");
+            owner.sendLine(R"({"type":"pair-confirm"})");
+            terminal.send({{"type", "pair-accept"}, {"code", "x"}});
+            check(terminal.next(200).empty(), "comparison: an answer for another code is not taken");
+            terminal.send({{"type", "pair-accept"}, {"code", asked.value("code", "")}});
+            check(typeOf(owner.readLine()) == "paired", "comparison: the owner's device pairs after the refusals");
+        }
     }
 
     stopDaemon();

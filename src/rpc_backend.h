@@ -7,6 +7,7 @@
 #include "session.h"
 
 #include <map>
+#include <set>
 
 namespace pvai {
 
@@ -39,9 +40,13 @@ public:
 
     // For its sessions.
     bool ready() const { return ready_; }
+    static constexpr std::chrono::seconds kCallTime{60};
+    static constexpr std::chrono::seconds kLongCallTime{300}; // a long history to play back
+    static constexpr std::chrono::seconds kNoLimit{0};        // answered when the work is done
+
     // `done` gets the answer; at once with an error when the link is closed,
-    // and with one when the link is lost before the answer comes.
-    void call(const std::string &method, const json &params, Done done = {});
+    // and with one when the link is lost or `limit` passes before it comes.
+    void call(const std::string &method, const json &params, Done done = {}, std::chrono::seconds limit = kCallTime);
     void notify(const std::string &method, const json &params) { link().notify(method, params); }
     void respond(const json &id, const json &result) { link().respond(id, result); }
     void respondError(const json &id, int code, const std::string &message) { link().respondError(id, code, message); }
@@ -67,6 +72,13 @@ protected:
     // The link is gone (or is dropped): fails the open calls, lets
     // onLost() clear and end its sessions, and tries again in 2 s.
     void lost();
+    // Fails the calls whose time is up; for tick().
+    void expireCalls(Clock::time_point now);
+    // When the next one is up; for deadline().
+    std::optional<Clock::time_point> callDeadline() const;
+    // goodSessionId() of what the assistant says, with one log line for each
+    // that is not.
+    bool takeId(const std::string &id);
     // The answer to a call, when `message` is one (it has no `method`).
     void dispatchResponse(const json &message);
     // False until the next try is due; then true, and the next is a retry
@@ -92,7 +104,13 @@ protected:
 
     std::string bin_;
     bool ready_ = false; // initialized
-    std::map<long long, Done> pending_;
+    struct Pending {
+        Done done;
+        std::string method;
+        std::optional<Clock::time_point> until;
+    };
+    std::map<long long, Pending> pending_;
+    std::set<std::string> refused_; // ids takeId() has logged
     Clock::time_point nextTry_ = Clock::now();
 };
 

@@ -136,6 +136,26 @@ void storeTests(const std::string &dir)
         check(taken && third.restorables().size() == 1 && !third.take(token), "store: a restorable is taken once");
         check(third.dismiss({}) == 1 && third.restorables().empty(), "store: dismiss without tokens takes the rest");
     }
+    {
+        // A file that is no store is kept beside it, not written over.
+        std::ofstream(file, std::ios::trunc) << "{\"sessions\": [";
+        Store store(file, "boot-B");
+        store.load(t0 + 400);
+        std::ifstream aside(file + ".corrupt");
+        const std::string kept((std::istreambuf_iterator<char>(aside)), {});
+        check(!fs::exists(file) && kept == "{\"sessions\": [", "store: an unreadable file is moved aside");
+        store.sync(record("w7", "c7"), t0 + 400);
+        check(store.save() && fs::exists(file), "store: and a new one is written");
+        // One of a newer version stays as it is.
+        const std::string newer = "{\"version\": 2, \"boot\": \"boot-B\"}\n";
+        std::ofstream(file, std::ios::trunc) << newer;
+        Store old(file, "boot-B");
+        old.load(t0 + 500);
+        old.sync(record("w8", "c8"), t0 + 500);
+        check(old.save(), "store: saving over a newer file is no error");
+        std::ifstream in(file);
+        check(std::string((std::istreambuf_iterator<char>(in)), {}) == newer, "store: and leaves it untouched");
+    }
     check(sameBoot("a", "a") && !sameBoot("a", "b") && sameBoot("1800000000", "1800000003") && !sameBoot("1800000000", "1800000100"),
           "boot ids: equal text, or numeric ones within a few seconds");
     {

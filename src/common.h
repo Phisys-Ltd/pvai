@@ -166,7 +166,9 @@ void execChild(const std::string &exe, const std::vector<std::string> &argv, boo
 // below `cap` (the rest is dropped). True on end of file or a read error.
 bool readAvailable(int fd, std::string &out, std::size_t cap = std::string::npos);
 
-int connectUnix(const std::string &path); // blocking; -1 on failure
+// -1 on failure. `nonBlocking`: the descriptor is non-blocking before the
+// connect, which then fails instead of waiting for room at the server.
+int connectUnix(const std::string &path, bool nonBlocking = false);
 int listenUnix(const std::string &path);  // -1 on failure
 int listenTcp(const std::string &address, int port);
 void keepAlive(int fd); // SO_KEEPALIVE: a dead network path ends the connection

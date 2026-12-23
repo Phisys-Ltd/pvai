@@ -1,5 +1,6 @@
 #include "restore.h"
 
+#include "files.h"
 #include "procctl.h"
 #include "sys.h"
 #include "text.h"
@@ -300,8 +301,20 @@ void Store::load(long long now)
     restorables_.clear();
     unconfirmed_.clear();
     rebooted_ = false;
-    if (!file.is_object())
+    foreign_ = false;
+    const json version = member(file, "version");
+    if (file.is_object() && version.is_number_integer() && version.get<long long>() > kVersion) {
+        foreign_ = true;
+        std::fprintf(stderr, "pvai daemon: %s is of a newer pvai, left as it is\n", path_.c_str());
         return;
+    }
+    if (!file.is_object()) {
+        if (!trim(text).empty()) {
+            setAside(path_);
+            written_.clear();
+        }
+        return;
+    }
     const std::string before = str(file, "boot");
     std::vector<Record> last;
     if (file.contains("sessions") && file["sessions"].is_array())
@@ -486,11 +499,13 @@ json Store::toJson() const
         sessions.push_back(r.toJson());
     for (const auto &r : restorables_)
         restorable.push_back({{"token", r.token}, {"expires", r.expires}, {"record", r.record.toJson()}}); // one under restore stays until it is done
-    return {{"version", 1}, {"boot", boot_}, {"sessions", sessions}, {"restorable", restorable}};
+    return {{"version", kVersion}, {"boot", boot_}, {"sessions", sessions}, {"restorable", restorable}};
 }
 
 bool Store::save()
 {
+    if (foreign_)
+        return true;
     const std::string text = toJson().dump(1) + "\n";
     if (text == written_)
         return true;

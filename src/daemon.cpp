@@ -154,6 +154,30 @@ std::string sanitizePrompt(const std::string &text)
     return out;
 }
 
+// The body of an agent message must not pass for what it is not: a line
+// that reads as the header of another one, or as spoken by the owner (🎙),
+// is quoted.
+std::string quoteHeaderLines(const std::string &text)
+{
+    std::string out;
+    out.reserve(text.size());
+    for (std::size_t at = 0; at <= text.size();) {
+        std::size_t end = text.find('\n', at);
+        if (end == std::string::npos)
+            end = text.size();
+        const std::string_view line = std::string_view(text).substr(at, end - at);
+        const std::size_t first = line.find_first_not_of(" \t");
+        if (first != std::string_view::npos
+            && (line.substr(first).starts_with("[Message ") || line.substr(first).starts_with("\xF0\x9F\x8E\x99")))
+            out += "> ";
+        out += line;
+        if (end < text.size())
+            out += '\n';
+        at = end + 1;
+    }
+    return out;
+}
+
 bool nameChar(char c)
 {
     return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-' || (static_cast<unsigned char>(c) >= 0x80);
@@ -254,7 +278,11 @@ std::chrono::milliseconds compareTime()
     }();
     return every;
 }
-constexpr int kMaxFailedRequests = 3;
+// Neither a wrong proof nor a refused comparison request ends the window at
+// once: anyone on the network could shut the owner's device out with one.
+constexpr int kMaxWrongProofs = 8;
+constexpr int kMaxRequestsPerAddress = 5;
+constexpr int kMaxRequests = 20; // however many addresses one stranger has
 constexpr std::size_t kCompareLineMax = 256;
 
 // Private or link-local: where a comparison request may come from. Loopback
@@ -364,7 +392,9 @@ struct PairWindow {
     std::string code;
     std::chrono::steady_clock::time_point until;
     unsigned long long waiter = 0; // the `pvai pair` that waits for the result
-    int failed = 0;                // comparison requests denied, cancelled or timed out
+    int wrong = 0;                 // wrong proofs so far
+    int requests = 0;              // comparison requests shown to the owner
+    std::map<std::string, int> requestsFrom{}; // the same, by source address
 };
 
 // A device that asked to pair by comparison code (PROTOCOL.md, "Pairing by
@@ -500,9 +530,7 @@ bool goodSender(const std::string &from)
     if (!goodTarget(from))
         return false;
     const auto slash = from.find('/');
-    return slash == std::string::npos || std::all_of(from.begin() + static_cast<long>(slash) + 1, from.end(), [](unsigned char c) {
-        return std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == ':';
-    });
+    return slash == std::string::npos || goodSessionId(std::string_view(from).substr(slash + 1));
 }
 
 
@@ -530,6 +558,10 @@ public:
     {
         loadLabels();
         devicesFile_ = devicesPath();
+        bool readable = true;
+        Devices(devicesPath()).load(&readable);
+        if (!readable) // left where it is: moving it aside would unpair every device
+            logLine(devicesPath() + " cannot be read: no paired device gets in, and it is not written over");
         prompts_ = std::make_unique<GuestPrompts>(configDir() + "/guest-prompts.json");
         refreshGuests(true);
         if (demo_) {
@@ -982,11 +1014,8 @@ private:
                 peer->conn->send({{"type", "error"}, {"code", "bad-message"}, {"text", "a field has the wrong type"}});
                 peer->conn->closeAfterFlush();
                 if (!peer->pairing.empty() && window_) {
-                    // Counts as a bad proof: the window closes.
-                    const unsigned long long waiter = window_->waiter;
-                    closeWindow();
                     directFailure(peer->address, "bad proof");
-                    notifyWaiter(waiter, {{"type", "pair-closed"}, {"reason", "bad-proof"}});
+                    wrongProof();
                 }
                 break;
             }
@@ -1827,7 +1856,7 @@ private:
     void handle(Peer *peer, const json &message)
     {
         // In a pairing window every line that is no well-formed `pair` is a
-        // bad proof (the window closes), also one without a type.
+        // bad proof, also one without a type.
         if (!peer->pairing.empty()) {
             onPair(peer, message);
             return;
@@ -1854,7 +1883,7 @@ private:
                 return;
             }
             if (!peer->tcp && (type == "pair-accept" || type == "pair-deny")) {
-                onTerminalAnswer(peer, type == "pair-accept");
+                onTerminalAnswer(peer, type == "pair-accept", stringAt(message, "code"));
                 return;
             }
             if (!peer->tcp && (type == "pair-open" || type == "revoke" || type == "listen")) {
@@ -1880,6 +1909,13 @@ private:
                     onRestoreHere(peer, message);
                 else
                     onRestoreTake(peer, message);
+                return;
+            }
+            if (!peer->tcp && type == "starting") {
+                // A launched `pvai run` before its program: whether it was stopped or given up on.
+                const bool gone = abandoned_.erase(str(message, "id")) > 0;
+                peer->conn->send({{"type", gone ? "terminate" : "go"}});
+                peer->conn->closeAfterFlush();
                 return;
             }
             if (!peer->tcp && type == "register") {
@@ -2054,6 +2090,11 @@ private:
     {
         const std::string id = message.value("id", "");
         if (id.empty() || sessions_.count(id) || !claude_) { // (no Claude Code on the demo host)
+            peer->conn->closeAfterFlush();
+            return;
+        }
+        if (!goodSessionId(id)) {
+            logLine("register: a session id of other characters, not taken on");
             peer->conn->closeAfterFlush();
             return;
         }
@@ -2581,7 +2622,10 @@ private:
 
     void loadLabels()
     {
-        const json file = json::parse(readWholeFile(labelsPath()), nullptr, false);
+        const std::string text = readWholeFile(labelsPath());
+        const json file = json::parse(text, nullptr, false);
+        if (!file.is_object() && !trim(text).empty())
+            setAside(labelsPath());
         savedLabels_ = file.is_object() ? file : json::object();
     }
 
@@ -2656,7 +2700,7 @@ private:
             return reject(peer, ref, id, "already-sent");
         // With files and no text the header stands alone: the paths follow it, never lead.
         Prompt prompt;
-        prompt.text = text.empty() ? trim(header) : header + text;
+        prompt.text = header.empty() ? text : text.empty() ? trim(header) : header + quoteHeaderLines(text);
         prompt.voice = message.value("voice", false);
         prompt.ref = ref;
         prompt.agent = !header.empty();
@@ -3488,7 +3532,7 @@ private:
                     continue;
                 const std::string host = oneLine(entry.value("host", ""), 64);
                 const std::string id = oneLine(entry.value("session", ""), 128);
-                if (host.find('/') != std::string::npos || !goodSender(host + "/" + (id.empty() ? "-" : id)))
+                if (host.find('/') != std::string::npos || !goodSender(id.empty() ? host : host + "/" + id))
                     continue;
                 json other = {{"host", host}, {"session", id}};
                 for (const auto &[key, max] : {std::pair{"label", 64}, {"assistant", 16}, {"state", 16}, {"cwd", 512}})
@@ -3955,15 +3999,14 @@ private:
             directFailure(peer->address, "bad proof");
             return;
         }
-        const bool good = proves(window_->code);
-        const unsigned long long waiter = window_->waiter;
-        closeWindow();
-        if (!good) {
+        if (!proves(window_->code)) {
             reject("bad-proof");
             directFailure(peer->address, "bad proof");
-            notifyWaiter(waiter, {{"type", "pair-closed"}, {"reason", "bad-proof"}});
+            wrongProof();
             return;
         }
+        const unsigned long long waiter = window_->waiter;
+        closeWindow();
         if (!Devices(devicesPath()).add({peer->pairing, request->name, unixNow(), 0, std::nullopt})) {
             logLine(peer->address + ": pairing \"" + request->name + "\" failed: cannot write " + devicesPath());
             peer->conn->send({{"type", "error"}, {"code", "save-failed"}, {"text", "the device list could not be written"}});
@@ -3973,6 +4016,17 @@ private:
         peer->conn->send({{"type", "paired"}, {"host", hostName()}, {"fingerprint", peer->pairing}});
         logLine(peer->address + ": paired \"" + request->name + "\" " + peer->pairing);
         notifyWaiter(waiter, {{"type", "pair-done"}, {"device", request->name}, {"fingerprint", peer->pairing}});
+    }
+
+    // The code has 128 bits: the limit only ends a flood.
+    void wrongProof()
+    {
+        if (!window_ || ++window_->wrong < kMaxWrongProofs)
+            return;
+        const unsigned long long waiter = window_->waiter;
+        closeWindow();
+        logLine("pairing window closed: too many wrong proofs");
+        notifyWaiter(waiter, {{"type", "pair-closed"}, {"reason", "bad-proof"}});
     }
 
     // `pair-request`: a device asks to pair; both sides get the comparison code.
@@ -4002,6 +4056,13 @@ private:
             refuse("no-window");
             return;
         }
+        if (window_->requests >= kMaxRequests || window_->requestsFrom[peer->address] >= kMaxRequestsPerAddress) {
+            refuse("no-window"); // a new `pvai pair` starts over
+            logLine(peer->address + ": too many comparison requests in this window");
+            return;
+        }
+        ++window_->requests;
+        ++window_->requestsFrom[peer->address];
         const std::string name = cleanName(stringAt(message, "name"));
         const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(compareTime() + std::chrono::milliseconds(999));
         attempt_ = PairAttempt{peer->serial, name, code, peer->address, Clock::now() + compareTime(), false, false};
@@ -4025,9 +4086,12 @@ private:
     }
 
     // The waiting `pvai pair`'s answer.
-    void onTerminalAnswer(Peer *peer, bool accept)
+    void onTerminalAnswer(Peer *peer, bool accept, const std::string &code)
     {
         if (!attempt_ || !window_ || window_->waiter != peer->serial || attempt_->termOk)
+            return;
+        // Typed for a request that has ended meanwhile: not for the next one.
+        if (!code.empty() && code != attempt_->code)
             return;
         if (!accept) {
             refuseAttempt("denied");
@@ -4068,7 +4132,7 @@ private:
 
     // The request ends without a pairing: reason is denied (the terminal said
     // no), cancelled (the device did) or timeout. The window stays open for
-    // another try, until the third refusal.
+    // another try.
     void refuseAttempt(const std::string &reason)
     {
         if (!attempt_)
@@ -4083,13 +4147,8 @@ private:
         logLine(gone.address + ": comparison request ended: " + reason);
         if (!window_)
             return;
-        const unsigned long long waiter = window_->waiter;
-        if (Peer *terminal = waiter ? peerBySerial(waiter) : nullptr)
+        if (Peer *terminal = window_->waiter ? peerBySerial(window_->waiter) : nullptr)
             terminal->conn->send({{"type", "pair-denied"}, {"reason", reason}});
-        if (++window_->failed >= kMaxFailedRequests) {
-            closeWindow();
-            notifyWaiter(waiter, {{"type", "pair-closed"}, {"reason", "denied"}});
-        }
     }
 
     void notifyWaiter(unsigned long long serial, const json &message)

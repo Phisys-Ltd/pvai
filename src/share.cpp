@@ -98,8 +98,11 @@ GuestPrompts::GuestPrompts(std::string path)
     if (!readWholeFile(path_, text))
         return;
     const json file = json::parse(text, nullptr, false);
-    if (!file.is_object())
+    if (!file.is_object()) {
+        if (!trim(text).empty())
+            setAside(path_);
         return;
+    }
     for (const auto &[conversation, list] : file.items()) {
         if (!list.is_array())
             continue;
