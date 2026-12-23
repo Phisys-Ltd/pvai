@@ -389,14 +389,6 @@ void Store::drop(const std::string &id)
     records_.erase(id);
 }
 
-void Store::markRestored(const std::string &id, const std::string &conversation)
-{
-    if (const auto found = records_.find(id); found != records_.end()) {
-        found->second.restored = true;
-        found->second.resumedFrom = conversation;
-    }
-}
-
 const Record *Store::find(const std::string &id) const
 {
     const auto found = records_.find(id);
@@ -461,13 +453,6 @@ std::optional<Restorable> Store::take(const std::string &token)
             return out;
         }
     return std::nullopt;
-}
-
-void Store::putBack(Restorable restorable)
-{
-    restorable.busy = false;
-    ++version_;
-    restorables_.push_back(std::move(restorable));
 }
 
 std::size_t Store::dismiss(const std::vector<std::string> &tokens)
@@ -545,7 +530,8 @@ bool graphicalSession(std::vector<std::pair<std::string, std::string>> &out)
     struct stat dirStat;
     const bool ownRuntime = ::stat(runtime.c_str(), &dirStat) == 0 && dirStat.st_uid == ::getuid();
     if (ownRuntime) {
-        for (const auto &entry : std::filesystem::directory_iterator(runtime, ec)) {
+        for (std::filesystem::directory_iterator it(runtime, ec), end; !ec && it != end; it.increment(ec)) {
+            const std::filesystem::directory_entry entry = *it;
             const std::string name = entry.path().filename().string();
             struct stat st;
             if (name.rfind("wayland-", 0) == 0 && name.find(".lock") == std::string::npos && ::stat(entry.path().c_str(), &st) == 0
@@ -559,7 +545,8 @@ bool graphicalSession(std::vector<std::pair<std::string, std::string>> &out)
             }
         }
     }
-    for (const auto &entry : std::filesystem::directory_iterator("/tmp/.X11-unix", ec)) {
+    for (std::filesystem::directory_iterator it("/tmp/.X11-unix", ec), end; !ec && it != end; it.increment(ec)) {
+            const std::filesystem::directory_entry entry = *it;
         const std::string name = entry.path().filename().string();
         struct stat st;
         if (name.size() > 1 && name[0] == 'X' && numeric(name.substr(1)) && ::stat(entry.path().c_str(), &st) == 0 && S_ISSOCK(st.st_mode)

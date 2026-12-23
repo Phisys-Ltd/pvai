@@ -28,12 +28,44 @@ std::string cut(std::string text, std::size_t limit)
 std::string oneLine(std::string_view text, std::size_t limit)
 {
     std::string out;
-    for (const char c : text)
-        if (static_cast<unsigned char>(c) >= 0x20 && c != 0x7f)
+    bool broke = false; // the space at the end of `out` stands for a line break or tab
+    for (const char c : text) {
+        if (c == '\n' || c == '\r' || c == '\t') {
+            // Words on two lines must not run together.
+            if (out.empty() || out.back() != ' ')
+                out += ' ';
+            broke = true;
+        } else if (static_cast<unsigned char>(c) >= 0x20 && c != 0x7f && !(broke && c == ' ')) {
             out += c;
+            broke = false;
+        }
+    }
     if (out.size() > limit)
         out.resize(utf8Boundary(out, limit));
     return trim(out);
+}
+
+bool nestedDeeper(std::string_view text, std::size_t limit)
+{
+    std::size_t depth = 0;
+    bool quoted = false;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if (quoted) {
+            if (c == '\\')
+                ++i;
+            else if (c == '"')
+                quoted = false;
+        } else if (c == '"') {
+            quoted = true;
+        } else if (c == '[' || c == '{') {
+            if (++depth > limit)
+                return true;
+        } else if ((c == ']' || c == '}') && depth > 0) {
+            --depth;
+        }
+    }
+    return false;
 }
 
 std::string str(const json &object, const char *key)

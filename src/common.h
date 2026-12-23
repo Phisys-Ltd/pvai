@@ -21,6 +21,8 @@ using json = nlohmann::json;
 constexpr int kDefaultPort = 7470;
 extern const char *const kVersion; // version.cpp, generated from version.cpp.in
 constexpr std::size_t kMaxLine = 256 * 1024;
+// A line nested deeper than this is not parsed (nestedDeeper()).
+constexpr std::size_t kMaxDepth = 128;
 // Peers on the unix socket are the hooks and wrappers of this host: a hook
 // event with a big tool input may be long.
 constexpr std::size_t kMaxLocalLine = 4 * 1024 * 1024;

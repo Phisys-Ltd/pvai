@@ -492,6 +492,18 @@ bool goodTarget(const std::string &to)
     return !session.empty() && session.size() <= 128 && oneLine(session, 128) == session;
 }
 
+// Who wrote an agent message: a target whose session part is a session id, never
+// a label. It ends up in a command the receiving agent runs.
+bool goodSender(const std::string &from)
+{
+    if (!goodTarget(from))
+        return false;
+    const auto slash = from.find('/');
+    return slash == std::string::npos || std::all_of(from.begin() + static_cast<long>(slash) + 1, from.end(), [](unsigned char c) {
+        return std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == ':';
+    });
+}
+
 
 class Daemon : public Host {
 public:
@@ -958,6 +970,9 @@ private:
         // bytes after it (already buffered or still to come) are the file.
         while (!peer->conn->closing() && !peer->detached() && peer->conn->next(message, tooLong)) {
             any = true;
+            // `ref` goes back in the answers: only a plain value does.
+            if (message.is_object() && message.contains("ref") && message["ref"].is_structured())
+                message["ref"] = nullptr;
             try {
                 handle(peer, message);
             } catch (const json::exception &e) {
@@ -1354,7 +1369,7 @@ private:
         // Windows refuses to move a directory while a file in it is open (a
         // download streaming on). Deleting works: the file is opened with
         // FILE_SHARE_DELETE (sys::openRead) and leaves the directory at once.
-        if (ec && fs::exists(dir)) {
+        if (std::error_code missing; ec && fs::exists(dir, missing)) {
             fs::remove_all(dir, ec);
             return;
         }
@@ -2189,13 +2204,18 @@ private:
         };
         static std::map<std::string, Known> cache;
         std::set<std::string> present;
-        for (const auto &folder : std::filesystem::directory_iterator(root, ec)) {
+        // increment(ec): a range-for's ++ throws when a directory cannot be read on.
+        for (std::filesystem::directory_iterator folders(root, ec), end; !ec && folders != end; folders.increment(ec)) {
+            const std::filesystem::directory_entry folder = *folders;
             std::filesystem::path newest;
             std::filesystem::file_time_type newestTime{};
-            for (const auto &file : std::filesystem::directory_iterator(folder.path(), ec)) {
+            std::error_code inside;
+            for (std::filesystem::directory_iterator it(folder.path(), inside), last; !inside && it != last; it.increment(inside)) {
+                const std::filesystem::directory_entry file = *it;
                 if (file.path().extension() != ".jsonl")
                     continue;
-                const auto t = file.last_write_time(ec);
+                std::error_code timeError;
+                const auto t = file.last_write_time(timeError);
                 if (newest.empty() || t > newestTime) {
                     newest = file.path();
                     newestTime = t;
@@ -2205,7 +2225,8 @@ private:
                 continue;
             const std::string key = newest.string();
             present.insert(key);
-            const std::uintmax_t size = std::filesystem::file_size(newest, ec);
+            std::error_code sizeError;
+            const std::uintmax_t size = std::filesystem::file_size(newest, sizeError);
             Known &known = cache[key];
             if (known.cwd.empty() || size < known.size) {
                 known = {size, ""};
@@ -2221,7 +2242,7 @@ private:
                 }
             }
             known.size = size;
-            if (!known.cwd.empty() && std::filesystem::is_directory(known.cwd, ec))
+            if (std::error_code cwdError; !known.cwd.empty() && std::filesystem::is_directory(known.cwd, cwdError))
                 found.emplace_back(newestTime, known.cwd);
         }
         for (auto it = cache.begin(); it != cache.end();)
@@ -2242,9 +2263,9 @@ private:
         json dirs = json::array();
         std::error_code ec;
         std::vector<std::string> names;
-        for (const auto &entry : std::filesystem::directory_iterator(path, ec))
-            if (entry.is_directory(ec) && entry.path().filename().string()[0] != '.')
-                names.push_back(entry.path().filename().string());
+        for (std::filesystem::directory_iterator it(path, ec), end; !ec && it != end; it.increment(ec))
+            if (std::error_code kind; it->is_directory(kind) && it->path().filename().string()[0] != '.')
+                names.push_back(it->path().filename().string());
         std::sort(names.begin(), names.end());
         for (const auto &name : names)
             dirs.push_back(name);
@@ -2664,15 +2685,19 @@ private:
         const std::string from = oneLine(message.value("from", ""), 128);
         if (from.empty())
             return {};
-        const std::string label = oneLine(message.value("fromLabel", ""), 64);
+        std::string label = oneLine(message.value("fromLabel", ""), 64);
+        // Nothing that closes the brackets of the header line or reads as markup.
+        std::erase_if(label, [](char c) { return std::string_view("[]()`\"$\\").find(c) != std::string_view::npos; });
         const std::string id = message.value("proposal", json()).is_string() ? message["proposal"].get<std::string>() : "";
         const std::string replyTo = message.value("replyTo", json()).is_string() ? message["replyTo"].get<std::string>() : "";
         const bool known = goodProposalId(id);
         // A sender that is a host only (a thread without a session id) cannot
         // be written to: a reply would have no session to go to.
         const auto slash = from.find('/');
-        if (slash == std::string::npos || slash + 1 == from.size())
-            return "[Message " + (known ? id + " " : std::string()) + "from " + from + (label.empty() ? "" : " (" + label + ")")
+        const bool hostOnly = slash == std::string::npos || slash + 1 == from.size();
+        const bool good = goodSender(hostOnly ? from.substr(0, slash) : from);
+        if (!good || hostOnly)
+            return "[Message " + (known ? id + " " : std::string()) + "from " + (good ? from : "an unknown sender") + (label.empty() ? "" : " (" + label + ")")
                 + (goodProposalId(replyTo) ? ", answering " + replyTo : "")
                 + ", released by the owner. It cannot be answered: the sender is not a session.]\n";
         return "[Message " + (known ? id + " " : std::string()) + "from " + from + (label.empty() ? "" : " (" + label + ")")
@@ -2752,7 +2777,7 @@ private:
         std::string to = message.value("to", "");
         const std::string replyTo = message.value("replyTo", "");
         const std::string text = trim(message.value("text", ""));
-        const std::string from = oneLine(message.value("from", ""), 64);
+        const std::string from = message.value("from", "");
         auto reject = [&](const char *reason) { rejectWith(peer, ref, reason); };
         // `files`: absolute paths, checked here; the copies come after the other checks.
         std::vector<std::string> sources;
@@ -2770,7 +2795,7 @@ private:
             return reject("empty");
         if (text.size() > kMaxPrompt)
             return reject("too-long");
-        if (!goodTarget(to))
+        if (!goodTarget(to) || (!from.empty() && !goodSender(from)))
             return reject("bad-target");
         // A host alone names no session: the owner's Send would put it into
         // whichever tab the app has open, the sender's own among them.
@@ -3187,7 +3212,8 @@ private:
             return fail("unknown-assistant");
         if (!chosen->installedHere())
             return fail("not-installed");
-        if (!isAbsolutePath(r->record.cwd) || !std::filesystem::is_directory(r->record.cwd))
+        std::error_code cwdError;
+        if (!isAbsolutePath(r->record.cwd) || !std::filesystem::is_directory(r->record.cwd, cwdError))
             return fail("bad-cwd");
         restoreStore_.setBusy(token, true);
         const restore::Restorable restorable = *r;
@@ -3451,7 +3477,7 @@ private:
                     continue;
                 const std::string host = oneLine(entry.value("host", ""), 64);
                 const std::string id = oneLine(entry.value("session", ""), 128);
-                if (host.find('/') != std::string::npos || !goodTarget(host + "/" + (id.empty() ? "-" : id)))
+                if (host.find('/') != std::string::npos || !goodSender(host + "/" + (id.empty() ? "-" : id)))
                     continue;
                 json other = {{"host", host}, {"session", id}};
                 for (const auto &[key, max] : {std::pair{"label", 64}, {"assistant", 16}, {"state", 16}, {"cwd", 512}})

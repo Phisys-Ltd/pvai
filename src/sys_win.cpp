@@ -560,45 +560,6 @@ int bridgeFromHandle(HANDLE source)
     return fd;
 }
 
-int bridgeToHandle(HANDLE target)
-{
-    SOCKET pair[2];
-    if (!rawSocketPair(pair)) {
-        CloseHandle(target);
-        return -1;
-    }
-    const int fd = adoptSocket(pair[0]);
-    if (fd < 0) {
-        closesocket(pair[1]);
-        CloseHandle(target);
-        return -1;
-    }
-    const SOCKET source = pair[1];
-    std::thread([source, target] {
-        char buffer[16384];
-        for (;;) {
-            const int n = ::recv(source, buffer, sizeof buffer, 0);
-            if (n <= 0)
-                break;
-            DWORD done = 0;
-            bool ok = true;
-            while (done < static_cast<DWORD>(n)) {
-                DWORD wrote = 0;
-                if (!WriteFile(target, buffer + done, static_cast<DWORD>(n) - done, &wrote, nullptr)) {
-                    ok = false;
-                    break;
-                }
-                done += wrote;
-            }
-            if (!ok)
-                break;
-        }
-        closesocket(source);
-        CloseHandle(target);
-    }).detach();
-    return fd;
-}
-
 namespace {
 
 // The SIDs of the current user, SYSTEM and the Administrators group.

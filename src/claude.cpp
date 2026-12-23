@@ -321,7 +321,7 @@ json ClaudeSession::describe() const
     json entry = Session::describe();
     entry["claudeSession"] = claudeSession_.empty() ? json() : json(claudeSession_);
     entry["wrapperVersion"] = wrapperVersion_.empty() ? json() : json(wrapperVersion_);
-    if (wrapperVersion_ != kVersion)
+    if (wrapperOlder())
         entry["stale"] = true;
     json running = json::array();
     for (const auto &[id, agent] : subagents_)
@@ -857,7 +857,7 @@ std::string ClaudeSession::armUndelivered(const std::string &reason, bool inBox)
     if (!verify_ || (inBox && !canClear_))
         return "not-supported";
     // An older wrapper ignores `noReturn` and would press Return: the prompt would go in.
-    if (inBox && wrapperVersion_ != kVersion)
+    if (inBox && wrapperOlder())
         return "not-supported";
     testArmed_ = TestUndelivered{reason, inBox};
     host_.log(id_ + ": test: next prompt ends undelivered (" + reason + (inBox ? ", in box" : "") + ")");
@@ -1775,11 +1775,17 @@ bool ClaudeSession::notDelivered(const std::string &screen, bool retry, bool qui
     return false;
 }
 
-// A session whose `pvai run` is not the daemon's version says so where the
+// A newer one (the daemon was downgraded or not yet restarted) is not stale.
+bool ClaudeSession::wrapperOlder() const
+{
+    return wrapperVersion_.empty() || compareVersions(wrapperVersion_, kVersion) < 0;
+}
+
+// A session whose `pvai run` is older than the daemon says so where the
 // owner reads why a prompt did not go in (`Session.stale` says it in the list).
 std::string ClaudeSession::staleNote() const
 {
-    return wrapperVersion_ == kVersion ? std::string() : std::string(" This session's pvai run is ") + (wrapperVersion_.empty() ? std::string("older than 0.5.52") : wrapperVersion_) + ", the daemon " + kVersion + ": stop the session and start it again.";
+    return !wrapperOlder() ? std::string() : std::string(" This session's pvai run is ") + (wrapperVersion_.empty() ? std::string("older than 0.5.52") : wrapperVersion_) + ", the daemon " + kVersion + ": stop the session and start it again.";
 }
 
 // One plain sentence for the owner, for each reason the prompt did not go in.
@@ -2204,12 +2210,15 @@ std::optional<Clock::time_point> ClaudeSession::deadline() const
         next = std::min(next, *retryAt_);
     if (quietRetry_)
         next = std::min(next, quietUntil_);
-    if (workingSince_ && state_ == "idle")
+    // Each of these under the very condition tick() acts on: a time that passed
+    // and is not acted on would make the daemon's loop spin.
+    if (workingSince_ && state_ == "idle" && !blocked_ && dialog_.empty() && !inFlight_ && !slashPending_)
         next = std::min(next, *workingSince_ + kScreenBusy);
-    if (screenBusy_ && idleScreenSince_)
+    if (screenBusy_ && state_ == "busy" && !inFlight_ && !slashPending_ && !limited_.is_object() && idleScreenSince_
+        && !turnSaidRunning())
         next = std::min(next, *idleScreenSince_ + kScreenIdle);
     if (idleScreenSince_) {
-        if (slashPending_ && !slashModel_ && !slashEffort_)
+        if (slashPending_ && !slashModel_ && !slashEffort_ && state_ == "busy" && !inFlight_)
             next = std::min(next, quietFrom() + screenQuiet(slashQuiet()));
         if (limited_.is_object() && !member(limited_, "resetsAt").is_number())
             next = std::min(next, *idleScreenSince_ + screenQuiet(kLimitQuiet));
@@ -2454,8 +2463,9 @@ bool ClaudeSession::limitAhead(const json &limited)
 // so that a daemon started again knows them before the next hook.
 void ClaudeSession::remember() const
 {
-    std::ofstream(runtimeDir() + "/" + id_ + ".claude")
-        << json({{"claudeSession", claudeSession_}, {"transcript", transcript_}}).dump() << "\n";
+    const std::string path = runtimeDir() + "/" + id_ + ".claude";
+    if (writeAtomically(path, json({{"claudeSession", claudeSession_}, {"transcript", transcript_}}).dump() + "\n") != Written::Ok)
+        host_.log(id_ + ": cannot write " + path);
 }
 
 // Entries the transcript got since the last read go to the subscribers, so
@@ -2473,8 +2483,15 @@ void ClaudeSession::drain()
 // by older lines (a compaction or command writes no turn end) is stale.
 bool ClaudeSession::turnHoldsScreenBusy()
 {
+    drain();
+    return turnSaidRunning();
+}
+
+// The same by the lines read so far: deadline() only looks.
+bool ClaudeSession::turnSaidRunning() const
+{
     long long runAt = 0;
-    if (!turnRunningNow(&runAt))
+    if (!tail_.turnRunningNow(&runAt))
         return false;
     return runAt == 0 || runAt + 2 >= screenBusyAt_;
 }
@@ -2669,7 +2686,8 @@ void ClaudeSession::scanSubagents(Clock::time_point)
         return;
     subagentsDirTime_ = dirKnown ? std::optional(dirTime) : std::nullopt;
     std::set<std::string> seen;
-    for (const auto &file : fs::directory_iterator(dir, ec)) {
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const fs::directory_entry file = *it;
         const std::string name = file.path().filename().string();
         const std::string prefix = "agent-", metaSuffix = ".meta.json";
         if (name.size() <= prefix.size() + metaSuffix.size() || name.rfind(prefix, 0) != 0
@@ -2763,11 +2781,14 @@ void ClaudeBackend::conversations(const std::string &cwd, std::function<void(std
     std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> files;
     std::map<std::filesystem::path, std::uintmax_t> sizes;
     std::error_code ec;
-    for (const auto &file : std::filesystem::directory_iterator(projectDir(cwd), ec))
+    for (std::filesystem::directory_iterator it(projectDir(cwd), ec), end; !ec && it != end; it.increment(ec)) {
+        const std::filesystem::directory_entry file = *it;
         if (file.path().extension() == ".jsonl" && !running.count(file.path().stem().string())) {
-            files.emplace_back(file.last_write_time(ec), file.path());
-            sizes[file.path()] = file.file_size(ec);
+            std::error_code gone;
+            files.emplace_back(file.last_write_time(gone), file.path());
+            sizes[file.path()] = file.file_size(gone);
         }
+    }
     if (titles_.size() > 5000)
         titles_.clear();
     std::sort(files.begin(), files.end(), [](const auto &x, const auto &y) { return x.first > y.first; });

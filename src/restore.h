@@ -83,7 +83,6 @@ public:
     // Otherwise it stays, `endedAt` set (a reboot ends sessions that way).
     void ended(const std::string &id, bool deliberate, long long now);
     void drop(const std::string &id);
-    void markRestored(const std::string &id, const std::string &conversation);
     const Record *find(const std::string &id) const;
     const std::map<std::string, Record> &records() const { return records_; }
 
@@ -96,7 +95,6 @@ public:
     const std::vector<Restorable> &restorables() const { return restorables_; }
     Restorable *findRestorable(const std::string &token);
     std::optional<Restorable> take(const std::string &token);
-    void putBack(Restorable restorable);
     // All of them (empty `tokens`) or the named ones leave; returns how many did.
     std::size_t dismiss(const std::vector<std::string> &tokens);
     void setBusy(const std::string &token, bool busy);

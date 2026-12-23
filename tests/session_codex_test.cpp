@@ -684,7 +684,7 @@ int main(int argc, char **argv)
         check(!card.empty(), "a new async question replaces the open one");
         a.send({{"type", "answer"}, {"ref", 220}, {"session", "t-new"}, {"choice", "option:1"}});
         json turn = codex.call("turn/start", [](const json &p) {
-            return p.contains("input") && p["input"][0].value("text", "") == "Antwort auf deine Frage \"Translate everything?\": Yes, go";
+            return p.contains("input") && p["input"][0].value("text", "") == "Answer to your question \"Translate everything?\": Yes, go";
         });
         check(!turn.is_null(), "option:1 starts a user turn with the label");
         check(!waitSession(a, "t-new", [](const json &s) { return s.value("dialog", json()).is_null(); }).empty(), "the card is closed");
@@ -702,7 +702,7 @@ int main(int argc, char **argv)
         ask("Fourth?");
         a.next("attention");
         a.send({{"type", "answer"}, {"ref", 222}, {"session", "t-new"}, {"choice", "text:later"}});
-        check(!codex.call("turn/start", [](const json &p) { return p["input"][0].value("text", "") == "Antwort auf deine Frage \"Fourth?\": later"; }).is_null(),
+        check(!codex.call("turn/start", [](const json &p) { return p["input"][0].value("text", "") == "Answer to your question \"Fourth?\": later"; }).is_null(),
               "own text goes back as a prompt");
         settle("u33");
         waitSession(a, "t-new", [](const json &s) { return s.value("state", "") == "idle"; });

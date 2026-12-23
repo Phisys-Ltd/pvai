@@ -4,6 +4,16 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
+
+static std::string lower(std::string_view text)
+{
+    std::string out(text);
+    for (char &c : out)
+        if (c >= 'A' && c <= 'Z')
+            c = static_cast<char>(c - 'A' + 'a');
+    return out;
+}
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data, std::size_t size)
 {
@@ -12,9 +22,10 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data, std::size_t size
         if (request->proof.size() != 64 || request->name.size() > pvai::kDeviceNameMax)
             __builtin_trap();
     }
-    // base32 both ways: what decodes encodes back to the same text.
+    // base32 both ways: what decodes encodes back to the same text, in the
+    // lower case base32() writes.
     if (const auto bytes = pvai::base32Decode(line)) {
-        if (pvai::base32(reinterpret_cast<const unsigned char *>(bytes->data()), bytes->size()) != line)
+        if (pvai::base32(reinterpret_cast<const unsigned char *>(bytes->data()), bytes->size()) != lower(line))
             __builtin_trap();
     }
     const std::string name = pvai::cleanName(line);

@@ -311,7 +311,9 @@ std::string Setup::loginCode(const std::string &assistant, const std::string &co
     const auto it = tasks_.find(assistant);
     if (it == tasks_.end() || it->second.install || it->second.logout || it->second.ending)
         return "no-login";
-    const std::string clean = oneLine(code, 512);
+    std::string joined = code; // a code pasted over two lines is one code
+    std::erase_if(joined, [](char c) { return c == '\n' || c == '\r' || c == '\t'; });
+    const std::string clean = oneLine(joined, 512);
     if (clean.empty())
         return "empty";
     const std::string keys = clean + "\r";

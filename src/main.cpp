@@ -1304,7 +1304,8 @@ bool awaitMessage(int fd, std::string &buffer, const std::function<bool(const js
     char chunk[65536];
     for (;;) {
         for (auto end = buffer.find('\n'); end != std::string::npos; end = buffer.find('\n')) {
-            const json message = json::parse(buffer.substr(0, end), nullptr, false);
+            const std::string line = buffer.substr(0, end);
+            const json message = nestedDeeper(line, kMaxDepth) ? json() : json::parse(line, nullptr, false);
             buffer.erase(0, end + 1);
             if (handler(message))
                 return true;
@@ -1521,7 +1522,7 @@ int runCodex(std::vector<std::string> args)
         std::fprintf(stderr, "pvai: codex is not installed\n");
         return 1;
     }
-    if (!std::filesystem::exists(codexSocket())) {
+    if (std::error_code ec; !std::filesystem::exists(codexSocket(), ec)) {
         ChildOptions start;
         start.argv = {"codex", "app-server", "daemon", "start"};
         start.exe = codex;
@@ -1812,9 +1813,12 @@ int main(int argc, char **argv)
             return runDownload(args[1], args[2], args[3]);
         if (verb == "effort" && args.size() == 3)
             return localClient({{"type", "effort"}, {"ref", "cli"}, {"session", args[1]}, {"effort", args[2]}}, false, false, 35000);
-        if (verb == "daemon" && args.size() >= 2 && (args[1] == "stop" || args[1] == "restart")
-            && (args.size() == 2 || (args.size() == 3 && args[2] == "--force")))
-            return runDaemonControl(args[1] == "restart", args.size() == 3);
+        if (verb == "daemon" && args.size() >= 2 && (args[1] == "stop" || args[1] == "restart")) {
+            if (args.size() == 2 || (args.size() == 3 && args[2] == "--force"))
+                return runDaemonControl(args[1] == "restart", args.size() == 3);
+            std::fputs("usage: pvai daemon stop|restart [--force]\n", stderr);
+            return 2;
+        }
         if (verb == "daemon") {
             // Started by the Windows logon task, which also runs every minute
             // to bring a crashed daemon back: a deliberate stop stands.
@@ -1846,8 +1850,17 @@ int main(int argc, char **argv)
                     demo = true;
                 else if (args[i] == "--listen" && i + 1 < args.size())
                     listen = args[++i];
-                else if (args[i] != "--task")
-                    break; // (as before, what is not understood is no reason to stay down)
+                else if (args[i] == "--task")
+                    continue;
+                else if (args[i].rfind("-", 0) == 0)
+                    break; // (as before, an option that is not understood is no reason to stay down)
+                else {
+                    // A mistyped word must not start a second daemon.
+                    std::fputs("usage: pvai daemon [--port N] [--demo [--listen ADDR[:PORT]]]\n"
+                               "       pvai daemon stop|restart [--force]\n",
+                               stderr);
+                    return 2;
+                }
             }
 #ifdef _WIN32
             if (demo) { // the demo agent's stdio is a socket, which a Windows console program cannot read

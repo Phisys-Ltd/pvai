@@ -50,8 +50,6 @@ private:
 // inside the session's inbox directory; empty for anything else.
 std::string inboxFile(const std::string &session, const std::string &path);
 
-// Removes the session's inbox directory.
-void removeInbox(const std::string &session);
 // Files older than `maxAge` and empty session directories (not touched for
 // `emptyDirAge`: a helper process running beside the daemon leaves one an upload
 // may be about to fill) go (so the
@@ -96,7 +94,6 @@ constexpr unsigned long long kMaxOutboxBytes = 200ull * 1024 * 1024;     // all 
 
 std::string outboxRoot(); // ~/.cache/pvai/outbox, created, canonical
 std::string outboxDir(const std::string &proposal); // empty for an id that is no path component
-void removeOutbox(const std::string &proposal);
 void clearOutbox();                                    // every proposal directory
 // The directories of proposals that are not in `live` and have not been written to for `minAge`
 // (a helper process runs this beside the daemon, which may start a proposal meanwhile).

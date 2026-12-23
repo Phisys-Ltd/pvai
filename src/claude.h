@@ -112,6 +112,7 @@ private:
     // read (after one more read of the new bytes); see TranscriptTail::turnRunningNow.
     bool turnRunningNow(long long *runAt = nullptr);
     bool turnHoldsScreenBusy();
+    bool turnSaidRunning() const;
     void catchUp();
     void syncMarks();
     static bool limitAhead(const json &limited);
@@ -146,6 +147,7 @@ private:
     int exitSignal_ = 0;
     bool canRestart_ = false;
     std::string claudeSession_;
+    bool wrapperOlder() const; // than the daemon; unversioned counts
     std::string wrapperVersion_; // `register.version`, empty before 0.5.52
     std::string transcript_;
     TranscriptTail tail_;

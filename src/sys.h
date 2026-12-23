@@ -259,9 +259,6 @@ int adoptSocket(SOCKET s);     // wraps a socket into a descriptor; -1 on failur
 // then closes `source`; the returned descriptor is the socket's other end
 // (to poll and read). -1 on failure.
 int bridgeFromHandle(HANDLE source);
-// The other way: what is written to the returned descriptor ends up in
-// `target` (a thread writes it); `target` is closed when the descriptor is.
-int bridgeToHandle(HANDLE target);
 
 // UTF-8 <-> UTF-16 for the W functions.
 std::wstring widen(const std::string &text);

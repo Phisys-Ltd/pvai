@@ -36,8 +36,12 @@ inline std::size_t utf8Boundary(std::string_view text, std::size_t limit)
 std::string trim(const std::string &text, const char *set = " \t\r\n");
 // Cut to `limit` bytes at a character boundary, with … when cut.
 std::string cut(std::string text, std::size_t limit);
-// One line of at most `limit` bytes: control characters dropped, trimmed.
+// One line of at most `limit` bytes: line breaks and tabs become one space,
+// other control characters are dropped, trimmed.
 std::string oneLine(std::string_view text, std::size_t limit);
+// Whether the JSON text opens more than `limit` arrays and objects inside
+// each other: copying or dumping such a value recurses once per level.
+bool nestedDeeper(std::string_view text, std::size_t limit);
 // Type-safe getters for data other programs wrote (transcripts, hook events,
 // subagent files): json::value() throws on a null or a wrong type, these give
 // the default instead. `object` need not be an object.

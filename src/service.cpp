@@ -412,10 +412,9 @@ int installTask()
     const std::string path = runtimeDir() + "/pvai-task.xml";
     {
         const std::wstring text = sys::widen(windowsTaskXml(exe, taskUser()));
-        std::ofstream out(path, std::ios::binary | std::ios::trunc);
-        out.write("\xFF\xFE", 2);
-        out.write(reinterpret_cast<const char *>(text.data()), static_cast<std::streamsize>(text.size() * sizeof(wchar_t)));
-        if (!out) {
+        std::string bytes = "\xFF\xFE";
+        bytes.append(reinterpret_cast<const char *>(text.data()), text.size() * sizeof(wchar_t));
+        if (writeAtomically(path, bytes) != Written::Ok) {
             std::fprintf(stderr, "pvai install-service: cannot write %s\n", path.c_str());
             return 1;
         }

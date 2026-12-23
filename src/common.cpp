@@ -1051,7 +1051,7 @@ bool Conn::next(json &message, bool &tooLong)
         inStart_ = end + 1;
         if (line.find_first_not_of(" \t\r") == std::string_view::npos)
             continue;
-        message = json::parse(line, nullptr, false);
+        message = nestedDeeper(line, kMaxDepth) ? json() : json::parse(line, nullptr, false);
         if (message.is_discarded())
             message = nullptr;
         return true;

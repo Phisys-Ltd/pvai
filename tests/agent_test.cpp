@@ -182,6 +182,26 @@ int main(int argc, char **argv)
     while (!app.next().empty()) {
     }
 
+    // The sender ends up in a command the receiving agent runs: a target or nothing.
+    {
+        LineClient raw;
+        raw.send({{"type", "hello"}, {"client", "pvai"}, {"version", "0"}});
+        raw.send({{"type", "propose"}, {"ref", "y"}, {"to", "taifun/w1"}, {"text", "t"}, {"from", "M4/x; rm -rf ~"}});
+        check(raw.next("rejected").value("reason", "") == "bad-target", "a bad sender is refused: bad-target");
+    }
+    // Deep nesting is no message; a ref that is no plain value comes back as null.
+    {
+        LineClient raw;
+        raw.send({{"type", "hello"}, {"client", "pvai"}, {"version", "0"}});
+        raw.next("welcome");
+        raw.sendRaw("{\"type\":\"x\",\"ref\":" + std::string(120000, '[') + std::string(120000, ']') + "}\n");
+        check(raw.next("error").value("code", "") == "bad-message", "a deeply nested line is bad-message");
+        raw.send({{"type", "propose"}, {"ref", {{"a", 1}}}, {"to", "M4"}, {"text", "t"}});
+        const json answered = raw.next("rejected");
+        check(answered.value("reason", "") == "no-session" && answered.contains("ref") && answered["ref"].is_null(),
+              "a structured ref is null: " + answered.dump());
+    }
+
     // Dismiss: gone from the list; an unknown one is answered alike.
     app.send({{"type", "dismiss"}, {"ref", 7}, {"proposal", first}});
     list = app.next("proposals");
@@ -255,6 +275,17 @@ int main(int argc, char **argv)
           "a proposal released twice is refused: already-sent");
     check(headerWrapper.next("type", {}, 500).empty(), "and not typed again");
 
+    // A sender that is no target gets no command to run; a label cannot close the header.
+    LineClient headerStop;
+    headerStop.send({{"type", "hook"}, {"claudePid", 4242}, {"id", "wheader"}, {"event", {{"hook_event_name", "Stop"}}}});
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    app.send({{"type", "prompt"}, {"ref", 93}, {"session", "wheader"}, {"text", "hm"}, {"from", "M4/$(reboot)"},
+              {"fromLabel", "a) `x`] $b"}});
+    typed = headerWrapper.next("type");
+    check(typed.value("text", "")
+              == "[Message from an unknown sender (a x b), released by the owner. It cannot be answered: the sender is not a session.]\nhm",
+          "a bad sender is not printed: " + typed.dump());
+
     // A plain prompt has no such line.
     LineClient hook;
     hook.send({{"type", "hook"}, {"claudePid", 4242}, {"id", "wsender"}, {"event", {{"hook_event_name", "Stop"}}}});
@@ -287,6 +318,10 @@ int main(int argc, char **argv)
     check(r.status == 1 && r.out.find("not stopped: prompts are waiting") != std::string::npos
               && r.out.find("wsender \"sender-label\": 1 queued") != std::string::npos,
           "daemon stop is refused while one waits: " + r.out);
+    for (const char *typo : {"daemon restart --forse", "daemon stop now", "daemon status"}) {
+        r = run(typo);
+        check(r.status == 2 && r.out.find("usage: pvai daemon") != std::string::npos, std::string(typo) + " is a usage error: " + r.out);
+    }
     r = run("daemon stop --force");
     check(r.status == 0 && r.out.find("dropped: wsender ref 12: waits") != std::string::npos && r.out.find("daemon stopped") != std::string::npos,
           "--force stops it and names what went: " + r.out);

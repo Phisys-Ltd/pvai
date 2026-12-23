@@ -98,15 +98,6 @@ std::string inboxFile(const std::string &session, const std::string &path)
     return real;
 }
 
-void removeInbox(const std::string &session)
-{
-    const std::string dir = inboxDir(session);
-    if (dir.empty())
-        return;
-    std::error_code ec;
-    fs::remove_all(dir, ec);
-}
-
 void cleanInbox(std::chrono::seconds maxAge, std::chrono::seconds emptyDirAge)
 {
     std::error_code ec;
@@ -328,15 +319,6 @@ std::string outboxRoot()
 std::string outboxDir(const std::string &proposal)
 {
     return goodId(proposal) ? outboxRoot() + "/" + proposal : std::string();
-}
-
-void removeOutbox(const std::string &proposal)
-{
-    const std::string dir = outboxDir(proposal);
-    if (dir.empty())
-        return;
-    std::error_code ec;
-    fs::remove_all(dir, ec);
 }
 
 void clearOutbox()

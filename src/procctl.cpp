@@ -137,7 +137,8 @@ std::vector<pid_t> childrenOf(pid_t parent)
 {
     std::vector<pid_t> out;
     std::error_code ec;
-    for (const auto &entry : std::filesystem::directory_iterator("/proc", ec)) {
+    for (std::filesystem::directory_iterator it("/proc", ec), end; !ec && it != end; it.increment(ec)) {
+        const std::filesystem::directory_entry entry = *it;
         const std::string name = entry.path().filename().string();
         if (name.empty() || !std::all_of(name.begin(), name.end(), [](unsigned char c) { return std::isdigit(c); }))
             continue;

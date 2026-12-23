@@ -587,7 +587,7 @@ std::string CodexSession::answerAsync(const std::string &choice)
     } else {
         return "bad-choice";
     }
-    asyncAnswers_.push_back("Antwort auf deine Frage \"" + question.value("question", "") + "\": " + picked);
+    asyncAnswers_.push_back("Answer to your question \"" + question.value("question", "") + "\": " + picked);
     if (current + 1 < static_cast<int>(questions.size())) {
         async_["current"] = current + 1;
         changed();
@@ -1154,14 +1154,8 @@ void CodexBackend::loadOwn()
 void CodexBackend::saveOwn() const
 {
     try {
-        const std::string path = ownPath(), temp = path + ".tmp";
-        {
-            std::ofstream out(temp, std::ios::trunc);
-            out << json{{"threads", own_}}.dump(1) << "\n";
-        }
-        ::chmod(temp.c_str(), 0600);
-        std::error_code ec;
-        std::filesystem::rename(temp, path, ec);
+        if (writeAtomically(ownPath(), json{{"threads", own_}}.dump(1) + "\n") != Written::Ok)
+            host_.log("cannot write " + ownPath());
     } catch (...) {
     }
 }

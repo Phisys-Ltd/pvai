@@ -96,7 +96,8 @@ int main(int argc, char **argv)
     const std::string realHome = ::realpath(home.path.c_str(), realBuf) ? realBuf : home.path;
 
     const std::string proj = realHome + "/proj", outside = realHome + "/outside";
-    const std::string body = std::string("line1\n{\"type\":\"shutdown\"}\n\0bin\xff", 33) + std::string(100000, 'x');
+    static const char head[] = "line1\n{\"type\":\"shutdown\"}\n\0bin\xff";
+    const std::string body = std::string(head, sizeof head - 1) + std::string(100000, 'x');
     writeFile(proj + "/src/manifest.ts", body);
     writeFile(proj + "/empty.txt", "");
     writeFile(outside + "/secret.txt", "outside the cwd");

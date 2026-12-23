@@ -435,6 +435,15 @@ int main(int argc, char **argv)
     check(unknownResult.value("ref", 0) == 3 && unknownResult["results"][0].value("reason", "") == "unknown-restorable" && !unknownResult["results"][0].value("ok", true),
           "restore: an unknown id fails per session: " + unknownResult.dump());
 
+    // A folder that cannot even be looked at (a link to itself) is bad-cwd, not the daemon's end.
+    fs::rename(box.project, box.project + ".off");
+    fs::create_symlink("proj", box.project);
+    box.a->send({{"type", "restore"}, {"ref", 31}, {"dismissRest", false}, {"sessions", json::array({{{"id", alphaToken}, {"as", "detached"}}})}});
+    check(box.a->next("restored", [](const json &m) { return m.value("ref", 0) == 31; }).value("results", json::array({json::object()}))[0].value("reason", "") == "bad-cwd",
+          "restore: an unreadable folder is bad-cwd");
+    fs::remove(box.project);
+    fs::rename(box.project + ".off", box.project);
+
     // ---- Restore detached (the app asks for a terminal, there is no graphical session: detached, and it says so).
     box.a->send({{"type", "restore"}, {"ref", 4}, {"dismissRest", false},
                  {"sessions", json::array({{{"id", alphaToken}, {"as", "terminal"}}, {{"id", betaToken}, {"as", "detached"}}})}});

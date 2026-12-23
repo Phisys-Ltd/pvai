@@ -72,6 +72,15 @@ int main(int, char **argv)
     const std::string pvaiBinary = argv[1];
     TestHome home;
 
+    // ---- oneLine: line breaks and tabs part words, other control characters are dropped.
+    check(oneLine("Fix the bug\nin foo.cpp", 100) == "Fix the bug in foo.cpp", "a line break becomes a space");
+    check(oneLine("\ta \r\n\n b  c\x01" "d\n", 100) == "a b  cd", "breaks and the spaces around them become one, others stay");
+
+    // ---- nestedDeeper: brackets outside strings.
+    check(!nestedDeeper("[[{}]]", 3) && nestedDeeper("[[{}]]", 2), "the depth is counted");
+    check(!nestedDeeper(R"({"a":"[[[[\"[[","b":["\\"]})", 2), "brackets in strings do not count");
+    check(!nestedDeeper("[][][]{}{}", 1), "siblings do not add up");
+
     // ---- compareVersions: a pre-release sorts before its release, after the one before.
     {
         check(compareVersions("0.14.0-alpha.1", "0.13.0") > 0, "alpha of 0.14.0 is newer than 0.13.0");

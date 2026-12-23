@@ -4,6 +4,8 @@
 // usage: pvai-session-screen-test /path/to/pvai
 #include "session_support.h"
 
+#include <sstream>
+
 using namespace pvai;
 using namespace pvai::test;
 
@@ -401,6 +403,43 @@ int main(int argc, char **argv)
               "late slash: done afterwards");
     }
 
+
+#ifdef __linux__
+    // The screen shows no work but the transcript says a turn runs: the daemon waits, it does not spin.
+    {
+        LineClient sw;
+        sw.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wspin"}, {"cwd", project}, {"label", "spin"}, {"restart", true}, {"verify", true}});
+        const std::string tr = home + "/spin-tr/spin-1.jsonl";
+        writeFile(tr, "");
+        hook("wspin", {{"hook_event_name", "SessionStart"}, {"session_id", "spin-1"}, {"source", "startup"}, {"transcript_path", tr}});
+        check(!waitSession(a, "wspin", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "no spin: a session");
+        auto screen = [&](bool working) { sw.send({{"type", "screen"}, {"dialog", nullptr}, {"prompt", true}, {"working", working}}); };
+        screen(true);
+        check(!waitSession(a, "wspin", [](const json &s) { return s.value("state", "") == "busy"; }, 5000).empty(), "no spin: busy by the screen");
+        json line = json::parse(userLine("go"));
+        char stamp[32];
+        const std::time_t now = std::time(nullptr);
+        std::strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%S.000Z", std::gmtime(&now));
+        line["timestamp"] = stamp;
+        writeFile(tr, line.dump() + "\n");
+        screen(false);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5000)); // past the 4 s of screen idle
+        auto ticks = [&] {
+            const std::string stat = readFile("/proc/" + std::to_string(daemon.pid()) + "/stat");
+            std::istringstream fields(stat.substr(stat.rfind(')') + 2));
+            std::string skip;
+            for (int i = 0; i < 11; ++i) // fields 3 to 13
+                fields >> skip;
+            long user = 0, system = 0;
+            fields >> user >> system;
+            return user + system;
+        };
+        const long before = ticks();
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        const long used = ticks() - before;
+        check(used < ::sysconf(_SC_CLK_TCK) / 2, "no spin: the daemon rests (" + std::to_string(used) + " ticks in a second)");
+    }
+#endif
 
     daemon.stop();
     return finish();
