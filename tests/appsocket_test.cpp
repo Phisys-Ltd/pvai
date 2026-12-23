@@ -83,6 +83,28 @@ int main(int argc, char **argv)
         c.send(helloWith("wrong"));
         check(c.next().value("code", "") == "auth", "a wrong token is refused");
     }
+    // hello.protocol: none or no number is 1, a higher one is served, below 1 is refused.
+    for (const json &protocol : {json(), json(2), json(7), json("x")}) {
+        LineClient c(app);
+        json hello = helloWith(token);
+        if (!protocol.is_null())
+            hello["protocol"] = protocol;
+        c.send(hello);
+        const json welcome = c.next("welcome");
+        check(welcome.value("protocol", 0) == 2, "hello.protocol " + protocol.dump() + " gets welcome.protocol 2: " + welcome.dump().substr(0, 120));
+        c.send({{"type", "ping"}});
+        check(!c.next("pong").empty(), "and is served");
+    }
+    {
+        LineClient c(app);
+        json hello = helloWith(token);
+        hello["protocol"] = 0;
+        c.send(hello);
+        const json reply = c.next();
+        check(reply.value("code", "") == "protocol" && reply.value("protocol", 0) == 2 && reply.value("min", 0) == 1,
+              "hello.protocol 0 is refused: " + reply.dump());
+        check(c.atEnd(), "and the connection is closed");
+    }
     // What the app socket peer must not do, as on loopback TCP.
     for (const json &message : {json{{"type", "register"}, {"version", kVersion}, {"id", "evil"}, {"cwd", "/x"}, {"label", "x"}},
                                 json{{"type", "hook"}, {"event", {{"hook_event_name", "SessionStart"}}}, {"id", "evil"}},

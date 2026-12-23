@@ -211,6 +211,7 @@ struct Peer {
     std::optional<std::chrono::steady_clock::time_point> deadline; // before login
     std::chrono::steady_clock::time_point lastReceived = std::chrono::steady_clock::now();
     std::string client;                 // apps: `hello.client`
+    int protocol = 1;                   // apps: `hello.protocol`
     std::string sessionId;              // wrappers
     std::string assistant;              // processes: whose
     std::set<std::string> subscriptions; // apps: sessions whose transcript they follow
@@ -1775,7 +1776,7 @@ private:
             if (!backend->installed().empty())
                 installed[backend->name()] = backend->installed();
         }
-        return {{"type", "welcome"}, {"host", hostName()}, {"user", userName()}, {"version", kVersion},
+        return {{"type", "welcome"}, {"host", hostName()}, {"user", userName()}, {"version", kVersion}, {"protocol", kProtocol},
                 {"assistants", assistants}, {"installed", installed}, {"conversations", true},
                 {"peers", true}, {"forget", true}, {"model", true}, {"effort", true}, {"usageReset", true}, {"logout", true}, {"rename", true}, {"tokenLogin", true}, {"restore", true}, {"unqueue", true},
                 {"upload", {{"maxFile", kMaxUploadFile}, {"maxSession", kMaxUploadSession},
@@ -1911,6 +1912,16 @@ private:
                 // Over direct access the client certificate is the login.
                 if (peer->tcp && peer->device.empty() && message.value("token", "") != token_) {
                     peer->conn->send({{"type", "error"}, {"code", "auth"}, {"text", "bad token"}});
+                    peer->conn->closeAfterFlush();
+                    return;
+                }
+                // No integer: an app from before the version, which is 1.
+                const json protocol = message.value("protocol", json());
+                peer->protocol = protocol.is_number_integer() ? static_cast<int>(std::clamp(protocol.get<double>(), 0.0, 1e9)) : 1;
+                if (peer->protocol < kProtocolMin) {
+                    peer->conn->send({{"type", "error"}, {"code", "protocol"},
+                                      {"text", std::string("This app is too old for pvai ") + kVersion + " on this host and must be updated."},
+                                      {"protocol", kProtocol}, {"min", kProtocolMin}});
                     peer->conn->closeAfterFlush();
                     return;
                 }

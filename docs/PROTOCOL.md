@@ -877,11 +877,33 @@ Wrong choices (no such option, `text:` or `next` where they do not fit,
 
 ## Messages
 
+### Protocol version
+
+Since 0.15.0. `hello` may carry `protocol`, a positive integer: the protocol
+version the app speaks. Missing, `null` or not an integer means 1. `welcome`
+carries `protocol`, the version the daemon speaks: 2.
+
+- 2 is the protocol as this document describes it at this release, including
+  everything marked "since 0.x" up to now. 1 is any peer that sends no
+  `protocol`.
+- The number goes up only for a change an older peer cannot ignore. Additions
+  an older peer can ignore do not raise it and keep being announced by
+  `welcome` members, as today.
+- `welcome.protocol` missing (a daemon before 0.15.0): treat it as 1.
+- `welcome.protocol` lower than the app's own: use only what that version has,
+  or tell the user to update pvai on the host.
+- A daemon serves an app that announces a higher version than its own as
+  usual; adapting is the app's part.
+- An app below the lowest version the daemon still serves gets, instead of
+  `welcome`, `{"type": "error", "code": "protocol", "text": "...",
+  "protocol": 2, "min": 1}` and the connection closes: tell the user to update
+  the app. `min` is 1 today, so only a `protocol` of 0 or less is refused.
+
 App to daemon:
 
 | type | fields | meaning |
 |---|---|---|
-| `hello` | `token`, `client`, `version` | first line on every connection; `token` only on loopback (see "Direct access") |
+| `hello` | `token`, `client`, `version`, `protocol` | first line on every connection; `token` only on loopback (see "Direct access"); `protocol` since 0.15.0 (see "Protocol version") |
 | `prompt` | `ref`, `session`, `text`, `voice`, `files`, `from`, `fromLabel` | type `text` into that session; `ref` is the app's id for the answer; `voice: true` when the text was spoken; the daemon types `text` inside a bracketed paste, so it cleans it first, for every peer: `\r\n` and a lone `\r` become `\n`, and every other control character (C0 except `\n` and `\t`, DEL, C1 U+0080..U+009F; an ESC sequence leaves its printable remainder) is removed; the cleaned text is what is checked (empty, too long, a guest's `/` or `!`) and typed; `files` (since 0.5.83, optional) paths of files uploaded for this session, `text` may then be empty (see "Files"); `from` and `fromLabel` only for an agent message the owner released (see "Agent messages") |
 | `upload` | `ref`, `session`, `name`, `size`, `sha256` | (since 0.5.83, `welcome.upload`) on a connection of its own, after its `hello`: one line, then exactly `size` raw bytes; answered with `uploaded` or `rejected` on that connection, which then closes (see "Files") |
 | `start` | `ref`, `cwd`, `label`, `args`, `assistant`, `resume` | start a session in `cwd` (absolute) without a terminal; `label` optional; `assistant` one of `welcome.assistants` (default `claude`); `args` optional strings: extra arguments for `claude`; for Codex and Kimi only `-m`/`--model <model>` is read; `resume` optional: an id from `conversations`, to go on with that conversation instead of a new one (see "Ended conversations") |
@@ -927,7 +949,7 @@ Daemon to app:
 
 | type | fields | meaning |
 |---|---|---|
-| `welcome` | `host`, `user`, `version`, `assistants`, `installed`, `conversations` | answer to a good `hello`; `host` is the short hostname; `user` (since 0.5.35) the login name the daemon runs as, which every session runs as too; `assistants` what `start` can start on this host, see "Assistants"; `installed` the version of each, see "Versions and updates"; `conversations: true`: the daemon answers `conversations` and `start.resume`; `peers: true`: it takes `peers`; `forget: true`: it takes `forget`; `logout: true` (since 0.5.39): it takes `logout`; `rename: true` (since 0.5.74): it takes `rename`, an older daemon ignores the request without an answer; `tokenLogin: true`: it takes `login` with `method: "token"` and `set-token`; `effort: true` (since 0.5.82): it takes `effort`, an older daemon ignores the request without an answer; `usageReset: true` (since 0.11.0): it takes `usageReset` (see "Reset credits"); `unqueue: true` (since 0.12.1): sessions list `queue` and the daemon takes `unqueue`; `restore: true` (since 0.12.0, owner devices only): it sends `restorable` and takes `restore` and `restoreDismiss` (see "Restoring sessions after a reboot"); `upload: {maxFile, maxSession}` (since 0.5.83): it takes `upload` (see "Files"), `maxFile` and `maxSession` are the limits in bytes (52428800 and 104857600); `upload.maxProposal` and `upload.maxOutbox` (since 0.6.0, 104857600 and 209715200): the limits for the files of one proposal and of all open proposals together; `proposalFiles: true` (since 0.6.0): `propose` takes `files`, proposals carry `files` and the daemon takes `download` (see "Agent messages" and "Files"); `fetch: {maxFile}` (since 0.6.2): it takes `fetch` (see "Files"), `maxFile` the largest file in bytes (52428800); `demo: true` (since 0.13.0): this is a demo host, see "Demo host"; `share: true` (since 0.7.0, owner devices, loopback, the app socket and the CLI only): it takes the `share` requests (see "Sharing a session"); `guest` (since 0.7.0, a guest's welcome only): `{session, assistant, rights, dialogs, expires, state}`, what the share allows |
+| `welcome` | `host`, `user`, `version`, `protocol`, `assistants`, `installed`, `conversations` | answer to a good `hello`; `protocol` (since 0.15.0) the version the daemon speaks (see "Protocol version"); `host` is the short hostname; `user` (since 0.5.35) the login name the daemon runs as, which every session runs as too; `assistants` what `start` can start on this host, see "Assistants"; `installed` the version of each, see "Versions and updates"; `conversations: true`: the daemon answers `conversations` and `start.resume`; `peers: true`: it takes `peers`; `forget: true`: it takes `forget`; `logout: true` (since 0.5.39): it takes `logout`; `rename: true` (since 0.5.74): it takes `rename`, an older daemon ignores the request without an answer; `tokenLogin: true`: it takes `login` with `method: "token"` and `set-token`; `effort: true` (since 0.5.82): it takes `effort`, an older daemon ignores the request without an answer; `usageReset: true` (since 0.11.0): it takes `usageReset` (see "Reset credits"); `unqueue: true` (since 0.12.1): sessions list `queue` and the daemon takes `unqueue`; `restore: true` (since 0.12.0, owner devices only): it sends `restorable` and takes `restore` and `restoreDismiss` (see "Restoring sessions after a reboot"); `upload: {maxFile, maxSession}` (since 0.5.83): it takes `upload` (see "Files"), `maxFile` and `maxSession` are the limits in bytes (52428800 and 104857600); `upload.maxProposal` and `upload.maxOutbox` (since 0.6.0, 104857600 and 209715200): the limits for the files of one proposal and of all open proposals together; `proposalFiles: true` (since 0.6.0): `propose` takes `files`, proposals carry `files` and the daemon takes `download` (see "Agent messages" and "Files"); `fetch: {maxFile}` (since 0.6.2): it takes `fetch` (see "Files"), `maxFile` the largest file in bytes (52428800); `demo: true` (since 0.13.0): this is a demo host, see "Demo host"; `share: true` (since 0.7.0, owner devices, loopback, the app socket and the CLI only): it takes the `share` requests (see "Sharing a session"); `guest` (since 0.7.0, a guest's welcome only): `{session, assistant, rights, dialogs, expires, state}`, what the share allows |
 | `sessions` | `sessions: [Session]` | the full list, sent after `welcome` and after every change of any session (state, queue, label, start, end) |
 | `accepted` | `ref`, `session`, `delivery` | `delivery` is `typed` (went in now) or `queued`; under a `pvai run` of 0.5.15 or later always `queued`, and `delivered` follows once Claude Code has the prompt |
 | `uploaded` | `ref`, `session`, `path`, `name`, `size` | (since 0.5.83) a file is in the session's inbox: `path` absolute, `name` the stored file name; sent on the upload connection and to every app on its main connection (see "Files") |
@@ -974,7 +996,7 @@ Daemon to app:
 | `dialog-answered` | `session`, `choice`, `answeredBy` | (since 0.7.0, to every app, a guest of that session too) a dialog was answered through pvai: by the guest's device name, an owner device's name, or `owner` |
 | `entry` | `session`, `entry: Entry` | one new piece of the conversation |
 | `pong` | | keepalive |
-| `error` | `code`, `text` | `auth` (then the daemon closes), `bad-message` (since 0.9.3 the connection closes after 32 of them in a row; any good message resets the count), `unknown-session` (`text` is the id) |
+| `error` | `code`, `text` | `auth` (then the daemon closes), `protocol` (since 0.15.0, with `protocol` and `min`; then the daemon closes, see "Protocol version"), `bad-message` (since 0.9.3 the connection closes after 32 of them in a row; any good message resets the count), `unknown-session` (`text` is the id) |
 
 ## Agent messages (draft)
 

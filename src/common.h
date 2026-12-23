@@ -21,6 +21,10 @@ using json = nlohmann::json;
 constexpr int kDefaultPort = 7470;
 extern const char *const kVersion; // version.cpp, generated from version.cpp.in
 constexpr std::size_t kMaxLine = 256 * 1024;
+// The protocol version the daemon speaks (`welcome.protocol`), and the lowest
+// `hello.protocol` it still serves (PROTOCOL.md, "Protocol version").
+constexpr int kProtocol = 2;
+constexpr int kProtocolMin = 1;
 // A line nested deeper than this is not parsed (nestedDeeper()).
 constexpr std::size_t kMaxDepth = 128;
 // Peers on the unix socket are the hooks and wrappers of this host: a hook

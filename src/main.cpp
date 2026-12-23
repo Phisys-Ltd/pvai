@@ -428,7 +428,7 @@ Talk talkToDaemon(bool startDaemon, bool hello, const json &first, int timeoutMs
         return Talk::NoDaemon;
     Conn conn(fd);
     if (hello)
-        conn.send({{"type", "hello"}, {"client", "pvai"}, {"version", kVersion}});
+        conn.send({{"type", "hello"}, {"client", "pvai"}, {"version", kVersion}, {"protocol", kProtocol}});
     if (!first.is_null())
         conn.send(first);
     for (;;) {
@@ -1340,7 +1340,7 @@ int runUpload(const std::string &session, const std::string &file)
         return noDaemon();
     }
     const std::string name = std::filesystem::path(file).filename().string();
-    const json hello = {{"type", "hello"}, {"client", "pvai-upload"}, {"version", kVersion}};
+    const json hello = {{"type", "hello"}, {"client", "pvai-upload"}, {"version", kVersion}, {"protocol", kProtocol}};
     const json line = {{"type", "upload"}, {"ref", "cli"}, {"session", session}, {"name", name},
                        {"size", static_cast<unsigned long long>(st.st_size)}, {"sha256", sum}};
     bool sent = writeAll(fd, Conn::line(hello)) && writeAll(fd, Conn::line(line));
@@ -1373,7 +1373,7 @@ int runDownload(const std::string &proposal, const std::string &file, const std:
     const int fd = openDaemon(false);
     if (fd < 0)
         return noDaemon();
-    const json hello = {{"type", "hello"}, {"client", "pvai-download"}, {"version", kVersion}};
+    const json hello = {{"type", "hello"}, {"client", "pvai-download"}, {"version", kVersion}, {"protocol", kProtocol}};
     const json line = {{"type", "download"}, {"ref", "cli"}, {"proposal", proposal}, {"file", file}};
     if (!writeAll(fd, Conn::line(hello)) || !writeAll(fd, Conn::line(line))) {
         sys::close(fd);
