@@ -150,19 +150,14 @@ pvai --version
 
 ### Fedora, RHEL and openSUSE (planned)
 
-An RPM spec exists (`packaging/rpm/pvai.spec`, Fedora, EPEL 9 and 10,
-openSUSE Tumbleweed) but it is not built or published yet; a COPR project
-is planned (`packaging/rpm/README.md`). Until then use the static binary
-above or build from source. Once the COPR project is live:
+The RPM spec is `packaging/rpm/pvai.spec`; one build on RHEL 9 (or Rocky 9)
+serves Fedora, RHEL 9 and 10 and openSUSE (see `packaging/rpm/README.md`). No
+package is published yet; a COPR project is planned. Until then build the RPM
+yourself, use the static binary above or build from source.
 
-```
-sudo dnf copr enable phisys/pvai
-sudo dnf install pvai
-```
-
-The firewalld service, fail2ban filter and jail and the ufw profile that
-the Debian package installs are in `/usr/share/doc/pvai/contrib` in the RPM;
-copy them to the places named in "Direct access".
+Like the Debian package, the RPM installs the firewalld service and the
+fail2ban filter and jail (off) in place. The ufw profile is only in
+`/usr/share/doc/pvai/contrib`.
 
 ### From source
 

@@ -1,15 +1,16 @@
 # pvai: Claude Code and Codex sessions reachable by voice from the PhiVoice AI app.
-# Builds on Fedora, EPEL/RHEL 9 and 10 and openSUSE Tumbleweed (x86_64, aarch64).
-# Mirrors debian/rules: Release build, tests off. The Debian package also puts
-# the firewalld service and the fail2ban filter/jail in place; here they go to
-# %%{_docdir}/pvai/contrib (docs/INSTALL.md says how to use them).
+# One build on RHEL 9 (or Rocky/Alma 9) serves every RPM distribution; see
+# packaging/rpm/README.md for how to build it and where it was tested.
+# Mirrors debian/rules: Release build, tests off, and the firewalld service and
+# fail2ban filter/jail in place. The ufw profile only goes to the docs: the RPM
+# distributions do not use ufw.
 
 Name:           pvai
 %global upstream_version 0.14.0
 Version:        0.14.0
 Release:        1%{?dist}
 Summary:        Claude Code and Codex sessions reachable by voice (PhiVoice AI host side)
-License:        Apache-2.0 AND MIT
+License:        Apache-2.0 AND MIT AND Unlicense
 URL:            https://github.com/Phisys-Ltd/pvai
 Source0:        https://github.com/Phisys-Ltd/pvai/archive/refs/tags/v%{upstream_version}.tar.gz#/%{name}-%{upstream_version}.tar.gz
 
@@ -26,6 +27,8 @@ BuildRequires:  ninja-build
 # nlohmann-json-devel.
 BuildRequires:  json-devel
 %endif
+
+Suggests:       openssh-server
 
 %description
 The host side of PhiVoice AI. "pvai run -- claude" runs Claude Code in a
@@ -52,14 +55,26 @@ cp third_party/mdns/LICENSE LICENSE-mdns
 %cmake_install
 # Shipped by %%license below.
 find %{buildroot} -name THIRD-PARTY-NOTICES -delete
+install -Dpm0644 contrib/firewalld/pvai.xml %{buildroot}%{_prefix}/lib/firewalld/services/pvai.xml
+install -Dpm0644 contrib/fail2ban/filter.d/pvai.conf %{buildroot}%{_sysconfdir}/fail2ban/filter.d/pvai.conf
+install -Dpm0644 contrib/fail2ban/jail.d/pvai.conf %{buildroot}%{_sysconfdir}/fail2ban/jail.d/pvai.conf
 install -d %{buildroot}%{_docdir}/%{name}/contrib
-cp -a contrib/firewalld contrib/fail2ban contrib/ufw %{buildroot}%{_docdir}/%{name}/contrib/
+cp -a contrib/ufw %{buildroot}%{_docdir}/%{name}/contrib/
 
 %files
 %license LICENSE LICENSE-qrcodegen LICENSE-mdns THIRD-PARTY-NOTICES
 %doc README.md docs/INSTALL.md docs/PROTOCOL.md
 %{_docdir}/%{name}/contrib
 %{_bindir}/pvai
+# firewalld and fail2ban are not required, so their directories are co-owned.
+%dir %{_prefix}/lib/firewalld
+%dir %{_prefix}/lib/firewalld/services
+%{_prefix}/lib/firewalld/services/pvai.xml
+%dir %{_sysconfdir}/fail2ban
+%dir %{_sysconfdir}/fail2ban/filter.d
+%dir %{_sysconfdir}/fail2ban/jail.d
+%config(noreplace) %{_sysconfdir}/fail2ban/filter.d/pvai.conf
+%config(noreplace) %{_sysconfdir}/fail2ban/jail.d/pvai.conf
 
 %changelog
 * Mon Dec 21 2026 Marius Schumacher <marius.schumacher@phisys.com> - 0.14.0-1
