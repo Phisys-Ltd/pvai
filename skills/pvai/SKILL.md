@@ -44,10 +44,13 @@ starting with `! ` so it can be copied in one click and runs in this session:
 One command per block, no placeholders in angle brackets, nothing else in
 the block.
 
-A link the owner is meant to open goes inline in the running text, as a plain
-URL or a markdown link: the app makes both clickable. Values the owner is
-meant to copy (an ID, a name to paste, a URL for another device) go in a
-fenced code block of their own, one per block, without the leading `!`.
+Something the owner is meant to open goes inline in the running text, never
+in a code block: a URL as a plain URL or a markdown link, a file as a markdown
+link with its absolute path as the target, like
+[DESIGN.md](/var/tmp/example/DESIGN.md). The app makes these clickable and
+opens a file in its viewer. Only what the owner is meant to copy (an ID, a
+name to paste, a URL for another device) goes in a fenced code block of its
+own, one per block, without the leading `!`.
 
 ## Other sessions and hosts
 
