@@ -126,6 +126,7 @@ build_arch() {
     install -m 644 "$SRC/LICENSE" "$stage/$name/LICENSE"
     install -m 644 "$SRC/third_party/qrcodegen/LICENSE" "$stage/$name/LICENSE-qrcodegen"
     install -m 644 "$SRC/third_party/mdns/LICENSE" "$stage/$name/LICENSE-mdns"
+    [[ ! -f "$SRC/THIRD-PARTY-NOTICES" ]] || install -m 644 "$SRC/THIRD-PARTY-NOTICES" "$stage/$name/THIRD-PARTY-NOTICES"
     cat > "$stage/$name/README.txt" <<README
 pvai $VERSION, static Linux binary ($arch)
 
@@ -139,7 +140,7 @@ Check:     pvai --version
 Setup, pairing and removal: https://github.com/Phisys-Ltd/pvai/blob/main/docs/INSTALL.md
 Licenses: LICENSE (Apache-2.0); LICENSE-qrcodegen (MIT) and LICENSE-mdns
 (public domain) cover the code bundled in the binary. OpenSSL 3 is Apache-2.0
-and musl libc is MIT.
+and musl libc is MIT. THIRD-PARTY-NOTICES has every component's notice.
 README
     tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$EPOCH" -C "$stage" -cf - "$name" \
         | gzip -9n > "$OUT/$name.tar.gz"

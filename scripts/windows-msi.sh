@@ -202,6 +202,7 @@ for exe in pvai.exe pvaiw.exe; do
 done
 # The license, as text beside the programs and as RTF for the installer's dialog.
 sed 's/$/\r/' "$SRC/LICENSE" > "$STAGE/LICENSE.txt"
+[ ! -f "$SRC/THIRD-PARTY-NOTICES" ] || sed 's/$/\r/' "$SRC/THIRD-PARTY-NOTICES" > "$STAGE/THIRD-PARTY-NOTICES.txt"
 {
     printf '{\\rtf1\\ansi\\ansicpg1252\\deff0{\\fonttbl{\\f0\\fmodern Consolas;}}\\f0\\fs16\n'
     sed -e 's/\\/\\\\/g' -e 's/{/\\{/g' -e 's/}/\\}/g' -e 's/$/\\par/' "$SRC/LICENSE"

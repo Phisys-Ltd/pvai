@@ -302,6 +302,7 @@ void Store::load(long long now)
     unconfirmed_.clear();
     rebooted_ = false;
     foreign_ = false;
+    dirty_ = true; // the next save compares
     const json version = member(file, "version");
     if (file.is_object() && version.is_number_integer() && version.get<long long>() > kVersion) {
         foreign_ = true;
@@ -368,6 +369,7 @@ void Store::sync(Record record, long long now)
     if (found == records_.end()) {
         record.since = record.since ? record.since : now;
         records_[record.id] = std::move(record);
+        dirty_ = true;
         return;
     }
     const Record &old = found->second;
@@ -381,7 +383,10 @@ void Store::sync(Record record, long long now)
     if (record.terminal.empty() && record.ran == old.ran)
         record.terminal = old.terminal;
     record.endedAt = 0;
+    if (record == old)
+        return;
     found->second = std::move(record);
+    dirty_ = true;
 }
 
 void Store::ended(const std::string &id, bool deliberate, long long now)
@@ -394,12 +399,16 @@ void Store::ended(const std::string &id, bool deliberate, long long now)
         records_.erase(found);
     else if (!found->second.endedAt)
         found->second.endedAt = now;
+    else
+        return;
+    dirty_ = true;
 }
 
 void Store::drop(const std::string &id)
 {
     unconfirmed_.erase(id);
-    records_.erase(id);
+    if (records_.erase(id))
+        dirty_ = true;
 }
 
 const Record *Store::find(const std::string &id) const
@@ -426,6 +435,7 @@ bool Store::prune(long long now)
         ++version_;
         changed = true;
     }
+    dirty_ = dirty_ || changed;
     return changed;
 }
 
@@ -463,6 +473,7 @@ std::optional<Restorable> Store::take(const std::string &token)
             Restorable out = std::move(*it);
             restorables_.erase(it);
             ++version_;
+            dirty_ = true;
             return out;
         }
     return std::nullopt;
@@ -473,8 +484,10 @@ std::size_t Store::dismiss(const std::vector<std::string> &tokens)
     const std::size_t gone = std::erase_if(restorables_, [&](const Restorable &r) {
         return !r.busy && (tokens.empty() || std::find(tokens.begin(), tokens.end(), r.token) != tokens.end());
     });
-    if (gone)
+    if (gone) {
         ++version_;
+        dirty_ = true;
+    }
     return gone;
 }
 
@@ -488,8 +501,10 @@ void Store::setBusy(const std::string &token, bool busy)
 
 void Store::removeIf(const std::function<bool(const Restorable &)> &gone)
 {
-    if (std::erase_if(restorables_, [&](const Restorable &r) { return !r.busy && gone(r); }) > 0)
+    if (std::erase_if(restorables_, [&](const Restorable &r) { return !r.busy && gone(r); }) > 0) {
         ++version_;
+        dirty_ = true;
+    }
 }
 
 json Store::toJson() const
@@ -504,16 +519,19 @@ json Store::toJson() const
 
 bool Store::save()
 {
-    if (foreign_)
+    if (foreign_ || !dirty_)
         return true;
     const std::string text = toJson().dump(1) + "\n";
-    if (text == written_)
+    if (text == written_) {
+        dirty_ = false;
         return true;
+    }
     AtomicOptions options;
     options.sync = false;
     if (writeAtomically(path_, text, options) != Written::Ok)
         return false;
     written_ = text;
+    dirty_ = false;
     return true;
 }
 

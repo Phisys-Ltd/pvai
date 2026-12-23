@@ -52,8 +52,9 @@ bool nestedDeeper(std::string_view text, std::size_t limit);
 std::string str(const json &object, const char *key);
 bool flag(const json &object, const char *key, bool fallback = false);
 long long integer(const json &object, const char *key, long long fallback = 0);
-// The member `key`, or null when there is none.
-json member(const json &object, const char *key);
+// The member `key`, or null when there is none. A reference into `object` (or
+// to a static null): copy it when `object` is a temporary or changes.
+const json &member(const json &object, const char *key);
 // Unix seconds of an ISO 8601 stamp ("2026-10-28T19:20:28.623Z"), 0 if it is none.
 long long unixTime(const std::string &stamp);
 // -1, 0 or 1: `a` before, equal to or after `b`, comparing dotted numbers

@@ -148,6 +148,7 @@
       <File Id="PvaiExe" Source="$(var.BinDir)\pvai.exe" />
       <File Id="PvaiwExe" Source="$(var.BinDir)\pvaiw.exe" />
       <File Id="License" Source="$(var.BinDir)\LICENSE.txt" />
+      <File Id="Notices" Source="$(var.BinDir)\THIRD-PARTY-NOTICES.txt" />
       <RemoveFolder Id="RemovePvaiDir" Directory="PvaiDir" On="uninstall" />
       <RemoveFolder Id="RemoveProgramsDir" Directory="ProgramsDir" On="uninstall" />
     </Component>

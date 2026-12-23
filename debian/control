@@ -23,8 +23,8 @@ Description: PhiVoice AI: Claude Code and Codex sessions reachable by voice
  pseudo-terminal, `pvai codex` runs the Codex TUI on Codex's shared app
  server; the daemon (started on demand) knows the host's live sessions and
  lets the PhiVoice AI app on the Mac send prompts, answer dialogs, follow
- the conversation and hear the end of each turn, over an ssh port forward
- to 127.0.0.1:7470.
+ the conversation and hear the end of each turn, directly over TLS once it
+ is paired (pvai listen, pvai pair) or over an ssh port forward.
  .
  Per user, once: `pvai install-hooks` adds the hooks and the status line to
  ~/.claude/settings.json.

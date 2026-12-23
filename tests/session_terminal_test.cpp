@@ -245,7 +245,11 @@ int main(int argc, char **argv)
         const std::string running = transcripts + "/running-1.jsonl";
         auto append = [&](const std::string &text) { std::ofstream(running, std::ios::app) << text; };
         hook("wterm", {{"hook_event_name", "SessionStart"}, {"session_id", "running-1"}, {"source", "resume"}, {"transcript_path", running}});
-        check(!waitSession(a, "wterm", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "idle with a transcript");
+        { // (the hook changes nothing the list shows, so none is sent: a new client reads it)
+            LineClient fresh;
+            fresh.send(app());
+            check(sessionIn(fresh.next("sessions"), "wterm").value("state", "") == "idle", "idle with a transcript");
+        }
         a.send({{"type", "model"}, {"ref", 70}, {"session", "wterm"}, {"model", "fable"}});
         check(wrapper.next("type").value("text", "") == "/model fable", "a Claude Code model switch types /model");
         a.send({{"type", "model"}, {"ref", 71}, {"session", "wterm"}, {"model", "opus"}});

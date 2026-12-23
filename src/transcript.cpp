@@ -589,21 +589,26 @@ void turnStep(const json &entry, bool &running, bool &ends, long long &noteAt, l
     }
 }
 
+} // namespace
+
 // A line that cannot produce an entry or move the turn state: a sidechain
 // line, or one of a type nothing reads. Cheap, before the JSON parse.
-bool skippable(const char *line, std::size_t n)
+bool skippableLine(std::string_view view)
 {
-    const std::string_view view(line, n);
     if (view.find("\"isSidechain\":true") != std::string_view::npos || view.find("\"isSidechain\": true") != std::string_view::npos)
         return true;
-    static const char *const kTypes[] = {"\"user\"", "\"assistant\"", "\"system\"", "\"attachment\"", "\"queue-operation\""};
-    for (const char *type : kTypes)
-        if (view.find(type) != std::string_view::npos)
-            return false;
+    // The `type` member as written, compact (Claude Code) or with a space.
+    for (std::size_t at = 0; (at = view.find("\"type\":", at)) != std::string_view::npos;) {
+        at += 7;
+        if (at < view.size() && view[at] == ' ')
+            ++at;
+        const std::string_view value = view.substr(at);
+        for (const std::string_view type : {"\"user\"", "\"assistant\"", "\"system\"", "\"attachment\"", "\"queue-operation\""})
+            if (value.starts_with(type))
+                return false;
+    }
     return true;
 }
-
-} // namespace
 
 bool turnRunning(const std::string &path, long long *runAt)
 {
@@ -614,7 +619,7 @@ bool turnRunning(const std::string &path, long long *runAt)
     for (std::size_t end; (end = data.find('\n', start)) != std::string::npos || start < data.size(); start = end + 1) {
         if (end == std::string::npos)
             end = data.size();
-        if (skippable(data.data() + start, end - start))
+        if (skippableLine(std::string_view(data).substr(start, end - start)))
             continue;
         turnStep(json::parse(data.begin() + static_cast<long>(start), data.begin() + static_cast<long>(end), nullptr, false),
                  running, ends, noteAt, runAt);
@@ -650,7 +655,7 @@ bool lastPromptSpoken(const std::string &path)
         if (end == std::string::npos)
             end = data.size();
         const std::string line = data.substr(start, end - start);
-        if (skippable(line.data(), line.size())
+        if (skippableLine(line)
             || (line.find("\"user\"") == std::string::npos && line.find("queued_command") == std::string::npos))
             continue;
         const json entry = json::parse(line, nullptr, false);
@@ -791,7 +796,7 @@ std::vector<json> TranscriptTail::poll()
         start = nl == std::string::npos ? partial_.size() : nl + 1;
     }
     for (std::size_t end; (end = partial_.find('\n', start)) != std::string::npos; start = end + 1) {
-        if (skippable(partial_.data() + start, end - start))
+        if (skippableLine(std::string_view(partial_).substr(start, end - start)))
             continue;
         const json line = json::parse(partial_.begin() + static_cast<long>(start), partial_.begin() + static_cast<long>(end), nullptr, false);
         if (!line.is_object())

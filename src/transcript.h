@@ -14,6 +14,7 @@
 #include <optional>
 #include <map>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -81,6 +82,10 @@ std::string readTailWindow(const std::string &path, std::size_t maxBytes, bool d
 // returns false. Reads in chunks; a line longer than `maxLine` is skipped
 // without being held whole.
 void forEachLine(const std::string &path, std::size_t maxBytes, std::size_t maxLine, const std::function<bool(const std::string &)> &line);
+// A line that cannot produce an entry or move the turn state: a sidechain
+// line, or one without a `type` anything reads. Cheap, before the JSON parse,
+// which has the last word on a line that passes.
+bool skippableLine(std::string_view line);
 // A line Claude Code keeps for itself: meta lines, and the summary a
 // compaction leaves as a user line (isCompactSummary).
 bool isBookkeeping(const json &line);

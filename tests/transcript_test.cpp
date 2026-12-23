@@ -572,5 +572,29 @@ int main()
                 tools += "[" + e.value("tool", "") + "]";
         check(tools == "[Bash][]", "the oldest id is evicted: " + tools);
     }
+    {
+        // The pre-filter goes by the `type` member, not by the words of a line.
+        using pvai::skippableLine;
+        for (const std::string type : {"user", "assistant", "system", "attachment", "queue-operation"}) {
+            check(!skippableLine(R"({"uuid":"a","type":")" + type + R"("})"), "read: " + type);
+            check(!skippableLine(R"({"uuid": "a", "type": ")" + type + R"("})"), "read with a space: " + type);
+        }
+        check(skippableLine(R"({"type":"api-request","request":{"role":"user","kinds":["system","attachment"]}})"), "another type");
+        check(skippableLine(R"({"type":"file-history-snapshot","owner":"assistant"})"), "another type naming a read one");
+        check(skippableLine(R"({"type":"last-prompt","text":"{\"type\":\"user\"}"})"), "a quoted line in a text");
+        check(!skippableLine(R"({"type":"progress","data":{"type":"assistant"}})"), "a nested type: the parse decides");
+        check(skippableLine(R"({"type":"user","isSidechain":true})"), "a sidechain line");
+
+        const std::string file = home.path + "/spaced.jsonl";
+        std::ofstream(file) << R"({"type": "user", "uuid": "s1", "message": {"role": "user", "content": "spaced"}})" << "\n"
+                            << R"({"type":"api-request","message":{"role":"user","content":"not mine"}})" << "\n"
+                            << userLine(2, "compact");
+        pvai::TranscriptTail t;
+        t.follow(file);
+        std::string seen;
+        for (const auto &e : t.poll())
+            seen += e.value("text", "") + "|";
+        check(seen == "spaced|compact|", "both forms are read: " + seen);
+    }
     return pvai::test::finish();
 }

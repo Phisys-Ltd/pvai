@@ -32,8 +32,8 @@ The host side of PhiVoice AI. "pvai run -- claude" runs Claude Code in a
 pseudo-terminal, "pvai codex" runs the Codex TUI on Codex's shared app
 server; the daemon (started on demand) knows the host's live sessions and
 lets the PhiVoice AI app on the Mac send prompts, answer dialogs, follow
-the conversation and hear the end of each turn, over an ssh port forward
-to 127.0.0.1:7470.
+the conversation and hear the end of each turn, directly over TLS once it
+is paired (pvai listen, pvai pair) or over an ssh port forward.
 
 Per user, once: "pvai install-hooks" adds the hooks and the status line to
 ~/.claude/settings.json.
@@ -50,11 +50,13 @@ cp third_party/mdns/LICENSE LICENSE-mdns
 
 %install
 %cmake_install
+# Shipped by %%license below.
+find %{buildroot} -name THIRD-PARTY-NOTICES -delete
 install -d %{buildroot}%{_docdir}/%{name}/contrib
 cp -a contrib/firewalld contrib/fail2ban contrib/ufw %{buildroot}%{_docdir}/%{name}/contrib/
 
 %files
-%license LICENSE LICENSE-qrcodegen LICENSE-mdns
+%license LICENSE LICENSE-qrcodegen LICENSE-mdns THIRD-PARTY-NOTICES
 %doc README.md docs/INSTALL.md docs/PROTOCOL.md
 %{_docdir}/%{name}/contrib
 %{_bindir}/pvai

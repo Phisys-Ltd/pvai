@@ -107,6 +107,7 @@ if(WIN32)
 endif()
 
 install(TARGETS pvai RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES THIRD-PARTY-NOTICES DESTINATION ${CMAKE_INSTALL_DOCDIR})
 
 # Tests: direct access against a real daemon (ctest). Off in the package.
 # On Windows off by default until the tests are ported (docs/WINDOWS-PORT.md).

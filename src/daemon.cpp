@@ -239,6 +239,7 @@ struct Peer {
     std::string sessionId;              // wrappers
     std::string assistant;              // processes: whose
     std::set<std::string> subscriptions; // apps: sessions whose transcript they follow
+    std::string sentSessions;            // apps: the last `sessions` line broadcast to it
     std::unique_ptr<UploadState> upload; // set once the connection sent `upload`: not an app any more
     std::unique_ptr<DownloadState> download; // the same for `download`
     int badMessages = 0; // bad-message answers in a row
@@ -501,13 +502,13 @@ constexpr auto kJobKillAfter = std::chrono::seconds(2);
 // `installed` is read again on a `hello` when it is older than this.
 constexpr auto kVersionAge = std::chrono::minutes(10);
 
-// `host` or `host/session`: a short hostname, then a session id or label.
 // A proposal's id as the daemon makes them: "p" and hex digits.
 bool goodProposalId(const std::string &id)
 {
     return id.size() >= 2 && id.size() <= 33 && id[0] == 'p' && isLowerHex(std::string_view(id).substr(1));
 }
 
+// `host` or `host/session`: a short hostname, then a session id or label.
 bool goodTarget(const std::string &to)
 {
     const auto slash = to.find('/');
@@ -684,6 +685,8 @@ public:
                 guarded(backend->name() + " tick", [&] { backend->tick(Clock::now()); });
             directTick();
             forceStopTick();
+            if (Clock::now() - exeChecked_ >= std::chrono::seconds(30))
+                checkInstalled();
             mdns_.tick(Clock::now());
             hashTick();
             expireProposals();
@@ -726,17 +729,27 @@ public:
     void deliver(const json &message, Wanted wanted)
     {
         std::string wire;
+        // A `sessions` list that is the one this peer got last is not sent again.
+        const bool list = str(message, "type") == "sessions";
+        const auto send = [&](Peer &peer, const std::string &line) {
+            if (list) {
+                if (peer.sentSessions == line)
+                    return;
+                peer.sentSessions = line;
+            }
+            peer.conn->sendRaw(line);
+        };
         for (auto &peer : peers_) {
             if (!wanted(*peer))
                 continue;
             if (peer->guest) {
                 if (const auto view = guestView(*peer, message))
-                    peer->conn->send(*view);
+                    send(*peer, Conn::line(*view));
                 continue;
             }
             if (wire.empty())
                 wire = Conn::line(message);
-            peer->conn->sendRaw(wire);
+            send(*peer, wire);
         }
     }
 
@@ -1832,6 +1845,8 @@ private:
         json welcome = welcomeBase();
         if (!peer.guest) {
             welcome["share"] = true;
+            if (!installedVersion_.empty())
+                welcome["installedVersion"] = installedVersion_;
             return welcome;
         }
         for (json &assistant : welcome["assistants"])
@@ -1963,6 +1978,8 @@ private:
                 }
                 peer->kind = Kind::App;
                 peer->client = message.value("client", "");
+                peer->sentSessions.clear(); // what follows is sent past the comparison
+                checkInstalled(); // the answer of a changed file comes with a later welcome
                 peer->conn->send(welcomeFor(*peer));
                 if (peer->guest) {
                     const Device *device = guestDevice(*peer);
@@ -4451,10 +4468,12 @@ private:
         });
     }
 
-    FileSig devicesSig() const
+    FileSig devicesSig() const { return fileSig(devicesFile_); }
+
+    static FileSig fileSig(const std::string &path)
     {
         struct stat st;
-        if (::stat(devicesFile_.c_str(), &st) != 0)
+        if (::stat(path.c_str(), &st) != 0)
             return {};
 #if defined(__APPLE__)
         const long long nanos = st.st_mtimespec.tv_nsec;
@@ -4465,12 +4484,33 @@ private:
 #endif
 #ifdef _WIN32
         std::uint64_t device = 0, file = 0; // st_ino is always 0 there
-        sys::fileIdentity(devicesFile_, device, file);
+        sys::fileIdentity(path, device, file);
         const long long ino = static_cast<long long>(file);
 #else
         const long long ino = static_cast<long long>(st.st_ino);
 #endif
         return {static_cast<long long>(st.st_mtime), nanos, static_cast<long long>(st.st_size), ino};
+    }
+
+    // Looks whether an update replaced the binary this daemon runs from; only a
+    // file that changed is asked for its version, in a child of its own.
+    void checkInstalled()
+    {
+        exeChecked_ = Clock::now();
+        const FileSig sig = fileSig(exe_);
+        if (sig == exeSeen_)
+            return;
+        exeSeen_ = sig;
+        installedVersion_.clear();
+        if (sig == exeStarted_ || sig == FileSig{})
+            return;
+        runProcess({exe_, "--version"}, std::chrono::seconds(10), [this, sig](int status, const std::string &output) {
+            const std::string version = trim(output, " \n\r\t");
+            // One word that starts with a digit: anything else is not an answer.
+            if (status == 0 && sig == exeSeen_ && version != kVersion && !version.empty() && version.size() <= 32
+                && std::isdigit(static_cast<unsigned char>(version[0])) && version.find_first_of(" \n\r\t") == std::string::npos)
+                installedVersion_ = version;
+        }, {});
     }
 
     // The guests of devices.json, read again when the file changed.
@@ -5065,6 +5105,7 @@ private:
         for (auto &peer : peers_)
             if (peer->guest && peer->device == device.fingerprint && !peer->conn->closing()) {
                 peer->subscriptions.clear();
+                peer->sentSessions.clear(); // it gets the list again
                 peer->conn->send({{"type", "share-state"}, {"state", "active"}, {"session", device.guest->session}});
             }
     }
@@ -5237,6 +5278,12 @@ private:
     std::vector<std::unique_ptr<Backend>> backends_;
     ClaudeBackend *claude_ = nullptr; // its sessions come from wrappers
     Clock::time_point versionsRead_;
+    // The binary on disk at this daemon's path (checkInstalled).
+    const std::string exe_ = stableExe();
+    const FileSig exeStarted_ = fileSig(exe_);
+    FileSig exeSeen_ = exeStarted_; // as last looked at
+    Clock::time_point exeChecked_ = Clock::now();
+    std::string installedVersion_; // empty while it is the running one
     std::vector<Job> jobs_;
     bool sweeping_ = false;                // the helper of the hourly inbox pass runs
     bool janitor_ = false;                 // the helper that removes directories runs

@@ -225,6 +225,10 @@ say "packaging"
 PK="$WORK/pkg"
 rm -rf "$PK"; mkdir -p "$PK/root/usr/local/bin" "$PK/scripts"
 install -m 0755 "$BIN" "$PK/root/usr/local/bin/pvai"
+DOC="$PK/root/usr/local/share/doc/pvai"
+mkdir -p "$DOC"
+install -m 0644 "$SRC/LICENSE" "$DOC/LICENSE"
+[ ! -f "$SRC/THIRD-PARTY-NOTICES" ] || install -m 0644 "$SRC/THIRD-PARTY-NOTICES" "$DOC/THIRD-PARTY-NOTICES"
 
 cat > "$PK/scripts/preinstall" <<'PREINSTALL'
 #!/bin/sh

@@ -170,5 +170,35 @@ int main(int argc, char **argv)
           "pvai listen reports the port in use: " + listen.out);
     third.stop();
     sys::close(busy);
+
+#ifndef _WIN32 // (a running .exe cannot be replaced there)
+    // An update replaces the binary under a running daemon: welcome says which
+    // version is on disk now, and nothing while that is the running one.
+    {
+        const std::string copy = home.path + "/pvai-copy", next = home.path + "/pvai-next";
+        fs::copy_file(pvai, copy);
+        DaemonProcess updated;
+        updated.start(copy, port, 500, false, {{"PVAI_CODEX", ""}});
+        auto welcome = [&] {
+            LineClient c(app);
+            c.send(helloWith(token));
+            return c.next("welcome");
+        };
+        const json before = welcome();
+        check(!before.empty() && !before.contains("installedVersion"), "no installedVersion while the binary is the running one");
+        {
+            std::ofstream(next) << "#!/bin/sh\necho 999.0.0\n";
+        }
+        fs::permissions(next, fs::perms::owner_all);
+        fs::rename(next, copy);
+        json after;
+        for (int i = 0; i < 50 && !after.contains("installedVersion"); ++i) {
+            after = welcome();
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        check(after.value("installedVersion", "") == "999.0.0", "welcome.installedVersion after an update: " + after.value("installedVersion", "(none)"));
+        updated.stop();
+    }
+#endif
     return finish();
 }

@@ -98,9 +98,13 @@ long long integer(const json &object, const char *key, long long fallback)
     return fallback;
 }
 
-json member(const json &object, const char *key)
+const json &member(const json &object, const char *key)
 {
-    return object.is_object() && object.contains(key) ? object[key] : json();
+    static const json none;
+    if (!object.is_object())
+        return none;
+    const auto it = object.find(key);
+    return it == object.end() ? none : *it;
 }
 
 long long unixTime(const std::string &stamp)

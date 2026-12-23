@@ -446,6 +446,26 @@ Talk talkToDaemon(bool startDaemon, bool hello, const json &first, int timeoutMs
     }
 }
 
+// One line on stderr when the daemon that runs is another version than this
+// binary (an update does not restart it). Asked on a connection of its own, as
+// requests without a `hello` get no `welcome`.
+void warnStaleDaemon()
+{
+    // Not inside a session: the line is for the person, and an agent that
+    // reads it is not the one to restart the daemon.
+    if (!callerSessionId().empty())
+        return;
+    std::string running;
+    talkToDaemon(false, true, nullptr, 1000, [&](Conn &, const json &message) {
+        if (!message.is_object() || str(message, "type") != "welcome")
+            return false;
+        running = str(message, "version");
+        return true;
+    });
+    if (!running.empty() && running != kVersion)
+        std::fprintf(stderr, "pvai: the running daemon is %s, this pvai is %s: restart it with `pvai daemon restart`\n", running.c_str(), kVersion);
+}
+
 // What the daemon answers a request that went through.
 bool isDone(const std::string &type)
 {
@@ -1677,6 +1697,13 @@ int main(int argc, char **argv)
     const std::vector<std::string> args(argv + 1, argv + argc);
     const std::string verb = args.empty() ? "" : args[0];
     try {
+        // The commands a person reads (not the wrapper, the hooks, the status
+        // line, `daemon`, or what programs parse: token, endpoint, upload, --json).
+        static const std::set<std::string> read = {"sessions", "watch", "answer", "forget", "clear-input", "stop", "interrupt", "effort",
+                                                   "send", "propose", "peers", "start", "install", "login", "pair", "devices", "share",
+                                                   "revoke", "listen", "announce"};
+        if (read.count(verb) && !(verb == "share" && std::find(args.begin(), args.end(), "--json") != args.end()))
+            warnStaleDaemon();
         if (verb == "run") {
             WrapperOptions options;
             bool freshStart = false; // `--new`: no continuing of a restored session

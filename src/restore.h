@@ -53,6 +53,7 @@ struct Record {
     json toJson() const;
     static Record fromJson(const json &j);
     bool wasTerminal() const { return ran != "detached"; }
+    bool operator==(const Record &) const = default;
 };
 
 struct Restorable {
@@ -102,7 +103,8 @@ public:
     // A restorable the daemon filtered out (nothing to resume, already running).
     void removeIf(const std::function<bool(const Restorable &)> &gone);
 
-    // Writes the file when something changed since the last write.
+    // Writes the file when something changed since the last write; without a
+    // change since then, nothing is serialised.
     bool save();
     const std::string &boot() const { return boot_; }
     // Counts every change of the restorables, so that the daemon sees when to say so.
@@ -120,6 +122,7 @@ private:
     unsigned version_ = 0;
     std::string written_; // what the file holds
     bool foreign_ = false; // written by a newer version: never written over
+    bool dirty_ = false;   // the file may differ from what is held
 };
 
 // ---- Opening a terminal for a restored session ----
