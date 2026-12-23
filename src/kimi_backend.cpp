@@ -305,6 +305,7 @@ void KimiSession::onUpdate(const json &update)
         json entry = {{"kind", "tool"}, {"tool", name}, {"text", cut(text, 300)}, {"id", id}, {"time", updateTime(update, replaying_)}};
         if (name == "shell")
             setCommandFiles(entry, text);
+        setCall(entry, id);
         pushEntries({std::move(entry)});
         const std::string status = str(update, "status");
         if (status == "completed" || status == "failed")
@@ -324,9 +325,12 @@ void KimiSession::onUpdate(const json &update)
             text = textOf(member(update, "content"));
         if (text.empty() && update.contains("rawOutput") && !update["rawOutput"].is_null())
             text = update["rawOutput"].is_string() ? update["rawOutput"].get<std::string>() : update["rawOutput"].dump();
-        if (!text.empty() || status == "failed")
-            pushEntries({{{"kind", "result"}, {"tool", name}, {"text", cut(text, isDiff ? kMaxLongResult : kMaxResult)}, {"error", status == "failed"},
-                          {"id", id + ":result"}, {"time", updateTime(update, replaying_)}}});
+        if (!text.empty() || status == "failed") {
+            json entry = {{"kind", "result"}, {"tool", name}, {"text", cut(text, isDiff ? kMaxLongResult : kMaxResult)}, {"error", status == "failed"},
+                          {"id", id + ":result"}, {"time", updateTime(update, replaying_)}};
+            setCall(entry, id);
+            pushEntries({std::move(entry)});
+        }
     } else if (kind == "usage_update") {
         const json used = member(update, "used"), size = member(update, "size");
         const json context = contextOf(used, size);

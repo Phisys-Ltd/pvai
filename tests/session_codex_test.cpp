@@ -514,19 +514,24 @@ int main(int argc, char **argv)
                                                  {"t-v2x", {{"status", "running"}, {"message", nullptr}}}}}};
             codex.send({{"method", "item/completed"}, {"params", {{"threadId", "t-new"}, {"item", wait}}}});
             std::string seen;
+            json calls;
             for (int i = 0; i < 20 && seen.find("result:Agent") == std::string::npos; ++i) {
                 LineClient b;
                 b.send(app());
                 b.send({{"type", "subscribe"}, {"session", "t-new"}});
                 seen.clear();
+                calls = json::array();
                 for (const auto &e : b.next("history", [](const json &m) { return m.value("session", "") == "t-new"; }).value("entries", json::array()))
-                    if (e.value("id", "") == "sp" || e.value("id", "") == "wt" || e.value("id", "") == "wt:result")
+                    if (e.value("id", "") == "sp" || e.value("id", "") == "wt" || e.value("id", "") == "wt:result") {
                         seen += e.value("kind", "") + ":" + e.value("tool", "") + ":" + e.value("text", "") + "|";
+                        calls.push_back(e.value("call", ""));
+                    }
                 if (seen.find("result:Agent") == std::string::npos)
                     std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
             check(seen == "tool:Agent:Find the bug.|tool:Agent:wait|result:Agent:It is in a.cpp.|",
                   "a subagent's task and answer are in the history: " + seen);
+            check(calls == json({"sp", "wt", "wt"}), "tool and result share the item's id as call: " + calls.dump());
         }
         endTurn("sp1");
         std::this_thread::sleep_for(std::chrono::milliseconds(500));

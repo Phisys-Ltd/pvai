@@ -821,11 +821,15 @@ std::vector<json> CodexSession::entries(const json &item, long long ms)
         json entry = {{"kind", "tool"}, {"tool", name}, {"text", cut(text, 300)}};
         if (!command.empty())
             setCommandFiles(entry, command);
+        setCall(entry, id);
         emit(std::move(entry));
     };
     auto result = [&](const std::string &name, const std::string &text, bool error, std::size_t limit = kMaxResult) {
-        if (!text.empty() || error)
-            emit({{"kind", "result"}, {"tool", name}, {"text", cut(text, limit)}, {"error", error}}, ":result");
+        if (text.empty() && !error)
+            return;
+        json entry = {{"kind", "result"}, {"tool", name}, {"text", cut(text, limit)}, {"error", error}};
+        setCall(entry, id);
+        emit(std::move(entry), ":result");
     };
     if (type == "userMessage") {
         std::string text;

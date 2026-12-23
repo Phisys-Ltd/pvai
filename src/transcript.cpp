@@ -521,6 +521,12 @@ void setCommandFiles(json &entry, const std::string &command)
         entry["files"] = files;
 }
 
+void setCall(json &entry, const std::string &id)
+{
+    if (const std::string call = oneLine(id, 128); !call.empty())
+        entry["call"] = call;
+}
+
 namespace {
 
 bool isWake(const json &line);
@@ -1166,17 +1172,21 @@ void TranscriptTail::take(const json &line, std::vector<json> &out)
                 entry["file"] = str(input, "file_path");
             else if (input.is_object() && name == "Bash")
                 setCommandFiles(entry, str(input, "command"));
+            setCall(entry, toolId);
             emit(std::move(entry));
         } else if (type == "user" && kind == "tool_result") {
-            const auto it = toolNames_.find(str(block, "tool_use_id"));
+            const std::string toolId = str(block, "tool_use_id");
+            const auto it = toolNames_.find(toolId);
             const bool error = flag(block, "is_error");
             // An edit shows what it changed rather than "The file … has been updated".
             const std::string diff = error ? std::string() : editDiff(member(line, "toolUseResult"));
             const std::string tool = it == toolNames_.end() ? "" : it->second;
             const bool subagent = tool == "Agent" || tool == "Task";
-            emit({{"kind", "result"}, {"tool", tool}, {"error", error},
-                  {"text", cut(diff.empty() ? resultText(member(block, "content")) : diff,
-                               !diff.empty() || subagent ? kMaxLongResult : kMaxResult)}});
+            json entry = {{"kind", "result"}, {"tool", tool}, {"error", error},
+                          {"text", cut(diff.empty() ? resultText(member(block, "content")) : diff,
+                                       !diff.empty() || subagent ? kMaxLongResult : kMaxResult)}};
+            setCall(entry, toolId);
+            emit(std::move(entry));
         }
     }
 }

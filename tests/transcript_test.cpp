@@ -158,6 +158,33 @@ int main()
               "Agent report and Edit diff whole, Bash output cut");
     }
 
+    // Parallel calls: `call` pairs each result with its tool entry.
+    {
+        const std::string longId(300, 'x');
+        auto use = [](const std::string &id) { return pvai::json({{"type", "tool_use"}, {"id", id}, {"name", "Bash"}, {"input", pvai::json::object()}}); };
+        auto res = [](const std::string &id) { return pvai::json({{"type", "tool_result"}, {"tool_use_id", id}, {"content", id.substr(0, 2)}}); };
+        auto line = [](const std::string &type, const pvai::json &content) {
+            return pvai::json({{"type", type}, {"uuid", "p" + type}, {"message", {{"role", type}, {"content", content}}}}).dump() + "\n";
+        };
+        const std::string file = home.path + "/parallel.jsonl";
+        std::ofstream(file) << line("assistant", pvai::json::array({use("c1"), use("c2"), use(""), use(longId)}))
+                            << line("user", pvai::json::array({res("c2"), res("c1"), res(""), res("unknown"), res(longId)}));
+        pvai::TranscriptTail t;
+        t.follow(file);
+        std::vector<pvai::json> calls, results;
+        for (const auto &e : t.poll())
+            (e.value("kind", "") == "tool" ? calls : results).push_back(e);
+        check(calls.size() == 4 && results.size() == 5, "parallel calls: all entries");
+        if (calls.size() == 4 && results.size() == 5) {
+            check(calls[0].value("call", "") == "c1" && calls[1].value("call", "") == "c2" && results[0].value("call", "") == "c2"
+                      && results[1].value("call", "") == "c1",
+                  "each result's call is its tool entry's");
+            check(!calls[2].contains("call") && !results[2].contains("call"), "no id, no call");
+            check(results[3].value("call", "") == "unknown" && results[3].value("tool", "?").empty(), "a result of an unknown call still comes");
+            check(calls[3].value("call", "").size() == 128 && calls[3]["call"] == results[4].value("call", ""), "a long id is cut the same on both");
+        }
+    }
+
     // A prompt submitted while a turn runs: only a queued_command attachment.
     {
         auto queued = [](int n, const std::string &prompt, const std::string &mode = "prompt") {

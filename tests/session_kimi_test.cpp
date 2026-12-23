@@ -136,6 +136,8 @@ int main(int argc, char **argv)
             kinds += e.value("kind", "") + ",";
         // The owner's answer to the permission dialog earlier is the daemon's own `answer` entry (since 0.7.0).
         check(kinds == "prompt,tool,answer,result,text,", "the history: prompt, tool, answer, result, text: " + hist.dump());
+        check(hist["entries"].size() == 5 && hist["entries"][1].value("call", "") == "t1" && hist["entries"][3].value("call", "") == "t1",
+              "kimi: tool and result share call: " + hist.dump());
 
         // An error with a null code and message still ends the turn.
         a.send({{"type", "prompt"}, {"ref", 48}, {"session", "k-1"}, {"text", "Nochmal"}});

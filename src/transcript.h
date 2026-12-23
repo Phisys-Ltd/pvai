@@ -33,6 +33,10 @@ std::string commandFile(const std::string &command);
 // A tool entry's `file` (exactly one) and `files` (when there are several).
 void setCommandFiles(json &entry, const std::string &command);
 
+// `call` of a `tool` entry and of the `result` that answers it: the
+// assistant's id of the call, at most 128 bytes; left out when it has none.
+void setCall(json &entry, const std::string &id);
+
 // What an edit changed, as a unified diff an app shows in red and green;
 // empty when the record holds no change. Claude Code's Edit, MultiEdit and
 // Write keep it in the transcript line's `toolUseResult` (`structuredPatch`,
