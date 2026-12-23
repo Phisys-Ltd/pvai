@@ -102,6 +102,7 @@ int main(int argc, char **argv)
         check(a.next("delivered", [](const json &m) { return m.value("ref", 0) == 202; }, 25000).value("ref", 0) == 202, "it counts as delivered, it goes in with the next one");
         const json gone = a.next("attention", [](const json &m) { return m.value("session", "") == "wqueue" && m.value("kind", "") == "stuck"; }, 25000);
         check(!gone.empty() && gone.value("text", "") == "In Claude Code's queue: drei Gradients", "a queue Claude Code never takes up is reported: " + gone.dump());
+        check(gone.value("held", false), "and marked as held, not as a prompt that did not run");
         check(a.next("dropped", {}, 300).empty(), "and is not dropped (a resend would arrive twice)");
         check(qw.next("type", {}, 3000).value("text", "") == "und vier", "and the prompt behind it goes in then");
         qw.send({{"type", "typed"}, {"ok", true}});

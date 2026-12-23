@@ -216,7 +216,9 @@ protected:
     // `exact`: `answer` is the whole text to speak (an error message), not an
     // answer to find the 🔊 line or the first sentence in.
     void say(const std::string &answer, bool exact = false);
-    void attention(const std::string &kind, const std::string &text);
+    // `held` (since 0.15.0): the prompt stays in the assistant's own queue,
+    // counts as delivered and goes in with the next one.
+    void attention(const std::string &kind, const std::string &text, bool held = false);
     // The assistant's login is gone or no longer good: `attention` of kind
     // "login", once per incident (until a turn succeeds or a login goes through).
     void loginAttention(const std::string &text);

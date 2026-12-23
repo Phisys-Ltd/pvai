@@ -2114,7 +2114,7 @@ void ClaudeSession::tick(Clock::time_point now)
             const std::string text = cut(inFlight_->text, 40);
             host_.log(id_ + ": the prompt is still in Claude Code's own queue, counted as delivered");
             delivered();
-            attention("stuck", "In Claude Code's queue: " + text);
+            attention("stuck", "In Claude Code's queue: " + text, true);
             deliver();
             changed();
         }

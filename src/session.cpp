@@ -354,9 +354,12 @@ void Session::say(const std::string &answer, bool exact)
     turnOver();
 }
 
-void Session::attention(const std::string &kind, const std::string &text)
+void Session::attention(const std::string &kind, const std::string &text, bool held)
 {
-    host_.broadcast({{"type", "attention"}, {"session", id_}, {"kind", kind}, {"text", text}, {"origin", turnOrigin()}});
+    json message = {{"type", "attention"}, {"session", id_}, {"kind", kind}, {"text", text}, {"origin", turnOrigin()}};
+    if (held)
+        message["held"] = true; // (absent otherwise: apps before 0.15.0 go by the text)
+    host_.broadcast(message);
 }
 
 void Session::loginAttention(const std::string &text)
