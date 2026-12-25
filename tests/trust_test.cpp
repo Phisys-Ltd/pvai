@@ -296,7 +296,7 @@ esac
     check(readFile(runs) == "\n", "the trust run starts Claude Code with no arguments, no prompt: [" + readFile(runs) + "]");
     check(pathTrusted(config, inboxRoot()), "untrusted: the inbox root is trusted afterwards");
     const json written = json::parse(readFile(config), nullptr, false);
-    check(written.is_object() && written["projects"].contains(inboxRoot()), "the entry is the canonical inbox root: " + readFile(config));
+    check(written.is_object() && written.value("projects", json::object()).contains(inboxRoot()), "the entry is the canonical inbox root: " + readFile(config));
 
     // The older dialog, "Yes" preselected: Return alone answers it (Down would say no).
     reset();
