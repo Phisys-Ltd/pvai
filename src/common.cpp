@@ -113,36 +113,33 @@ bool fillUnixAddress(sockaddr_un &address, const std::string &path)
     return true;
 }
 
-} // namespace
-
 #ifdef _WIN32
-std::string runtimeDir()
+// The runtime directory for that XDG_RUNTIME_DIR (null when unset); creates nothing.
+std::string runtimeDirFor(const char *xdg)
 {
     // XDG_RUNTIME_DIR as on Linux (the tests set it), else the user's local
     // application data, which roams nowhere and only the user can open.
     std::string base;
-    if (const char *xdg = std::getenv("XDG_RUNTIME_DIR"); xdg && *xdg) {
+    if (xdg && *xdg) {
         base = sys::slashes(xdg);
     } else {
         base = knownFolder(FOLDERID_LocalAppData);
         if (base.empty())
             throw std::runtime_error("cannot find the local application data folder");
         base += "/pvai";
-        makeDir(base, 0700);
     }
-    const std::string dir = base + (std::getenv("XDG_RUNTIME_DIR") ? "/pvai" : "/run");
-    makePrivateDir(dir);
-    return dir;
+    return base + (xdg ? "/pvai" : "/run");
 }
 #else
-std::string runtimeDir()
+// The runtime directory for that XDG_RUNTIME_DIR (null when unset); creates nothing.
+std::string runtimeDirFor(const char *xdg)
 {
     std::string dir;
     // Without XDG_RUNTIME_DIR (a systemd-run job, cron) the user's runtime
     // directory is still where logind made it: the same socket as a login.
     const std::string userRun = "/run/user/" + std::to_string(::getuid());
     struct stat st;
-    if (const char *xdg = std::getenv("XDG_RUNTIME_DIR"); xdg && *xdg) {
+    if (xdg && *xdg) {
         dir = std::string(xdg) + "/pvai";
     } else if (::stat(userRun.c_str(), &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == ::getuid()) {
         dir = userRun + "/pvai";
@@ -163,10 +160,30 @@ std::string runtimeDir()
             base.pop_back();
         dir = base + "/pvai-" + std::to_string(::getuid());
     }
-    makePrivateDir(dir);
     return dir;
 }
 #endif
+
+} // namespace
+
+std::string runtimeDir()
+{
+    const char *xdg = std::getenv("XDG_RUNTIME_DIR");
+    const std::string dir = runtimeDirFor(xdg);
+#ifdef _WIN32
+    if (!xdg || !*xdg)
+        makeDir(dir.substr(0, dir.rfind('/')), 0700);
+#endif
+    makePrivateDir(dir);
+    return dir;
+}
+
+bool isServiceRuntimeDir(const std::string &dir)
+{
+    // The service's daemon (systemd user unit, launch agent, logon task) has
+    // the user's default environment, not this process's XDG_RUNTIME_DIR.
+    return std::filesystem::path(dir).lexically_normal() == std::filesystem::path(runtimeDirFor(nullptr)).lexically_normal();
+}
 
 std::string daemonSocket()
 {

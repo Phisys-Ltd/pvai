@@ -220,13 +220,13 @@ void forwardSignal(int signal)
 // `exited`, so that a session ended by a reboot is not taken for one the owner ended.
 volatile std::sig_atomic_t g_hostSignal = 0;
 
+#ifndef _WIN32
 void onHostSignal(int signal)
 {
     g_hostSignal = signal;
     forwardSignal(signal);
 }
-
-#ifdef _WIN32
+#else
 // The console window closes, the user logs off or the system shuts down:
 // what SIGHUP and SIGTERM are on POSIX. Ctrl+C and Ctrl+Break belong to the
 // child (raw mode delivers Ctrl+C as a key anyway).

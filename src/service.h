@@ -21,8 +21,9 @@ std::string windowsTaskXml(const std::string &exe, const std::string &user);
 // daemon's output to. Pure; written by installService() on macOS.
 std::string launchAgentPlist(const std::string &exe, const std::string &home, const std::string &log);
 // When the user service is installed, starts the daemon through it; false
-// when there is none or systemd would not start it (the caller then starts
-// the daemon itself). On macOS the agent is kickstarted, or bootstrapped
+// when there is none, this process uses another runtime directory than the
+// service (isServiceRuntimeDir) or systemd would not start it (the caller then
+// starts the daemon itself). On macOS the agent is kickstarted, or bootstrapped
 // into the GUI domain when it is installed but not loaded.
 bool startServiceDaemon();
 // The unit or plist `text` with the program path replaced by `exe`, nullopt

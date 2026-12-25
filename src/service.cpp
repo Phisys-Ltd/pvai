@@ -670,6 +670,10 @@ bool daemonStoppedOnPurpose()
 
 bool startServiceDaemon()
 {
+    // The service is the user's, not this runtime directory's: a CLI pointed
+    // at another one (the tests) must not start the installed daemon.
+    if (!isServiceRuntimeDir(runtimeDir()))
+        return false;
 #ifdef _WIN32
     return taskInstalled() && runQuiet({"schtasks.exe", "/Run", "/TN", kTaskName}, true, 10000) == 0;
 #endif

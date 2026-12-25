@@ -42,6 +42,10 @@ std::string callerSessionId();
 constexpr const char *kEnvSocket = "PVAI_SOCK";
 
 std::string runtimeDir(); // created with mode 0700 when missing
+// Whether `dir` is the runtime directory the installed service's daemon uses:
+// the one of an environment without XDG_RUNTIME_DIR (on Linux that is
+// /run/user/<uid>/pvai, where logind made it).
+bool isServiceRuntimeDir(const std::string &dir);
 std::string daemonSocket();
 std::string appSocket(); // runtimeDir()/app.sock: the apps' socket, token like on TCP
 std::string configDir();  // ~/.config/pvai, created when missing

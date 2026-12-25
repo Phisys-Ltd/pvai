@@ -228,7 +228,9 @@ goes through the service. A daemon that already runs outside the service
 moves in with `pvai daemon restart`. The direct-access address may come
 up after the daemon starts; it binds to it anyway. `pvai uninstall-service`
 removes the unit again and leaves lingering on. Logs: `journalctl --user
--u pvai`.
+-u pvai`. Since 0.15.0 a command starts the installed service (on any system)
+only when it uses the service's runtime directory; with `XDG_RUNTIME_DIR`
+pointing elsewhere it starts a daemon of its own there.
 
 On macOS the same command writes a LaunchAgent
 `~/Library/LaunchAgents/com.phisys.pvai.plist` (the pvai binary, a `PATH`

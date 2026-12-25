@@ -284,5 +284,42 @@ int main(int, char **argv)
         check(fs::is_symlink(settings) && after.is_object() && slurp(target).find("pvai") == std::string::npos && slurp(target).find("other-tool") != std::string::npos, "a symlinked settings.json: the target is written, the link stays");
 #endif
     }
+
+    // ---- isServiceRuntimeDir: the installed service is started only for the runtime directory its daemon uses.
+    {
+        check(!isServiceRuntimeDir(runtimeDir()), "another XDG_RUNTIME_DIR: the service is not started");
+        ::unsetenv("XDG_RUNTIME_DIR");
+        check(isServiceRuntimeDir(runtimeDir()), "default environment: the service may be started");
+#ifdef __linux__
+        const std::string userRun = "/run/user/" + std::to_string(::getuid());
+        if (fs::is_directory(userRun)) {
+            ::setenv("XDG_RUNTIME_DIR", (userRun + "/").c_str(), 1);
+            check(isServiceRuntimeDir(runtimeDir()), "XDG_RUNTIME_DIR as logind sets it: the service may be started");
+        }
+#endif
+        ::setenv("XDG_RUNTIME_DIR", home.runtime.c_str(), 1);
+    }
+
+#ifdef __linux__
+    // ---- A CLI with a runtime directory of its own does not start an installed unit: a fake systemctl records its calls.
+    if (fs::is_directory("/run/systemd/system")) {
+        const std::string bin = home.path + "/bin", calls = home.path + "/systemctl.calls";
+        fs::create_directories(bin);
+        fs::create_directories(home.path + "/.config/systemd/user");
+        std::ofstream(home.path + "/.config/systemd/user/pvai.service") << "[Service]\nExecStart=/nonexistent daemon\n";
+        std::ofstream(bin + "/systemctl") << "#!/bin/sh\necho \"$@\" >>'" << calls << "'\n";
+        fs::permissions(bin + "/systemctl", fs::perms::owner_all);
+        ::setenv("PATH", (bin + ":/usr/bin:/bin").c_str(), 1);
+        const std::string program = "'" + pvaiBinary + "'";
+        runCommand(program + " token </dev/null");
+        check(!fs::exists(calls), "systemctl is not called: " + slurp(calls));
+        const int fd = connectUnix(daemonSocket());
+        check(fd >= 0, "a daemon of this runtime directory was started instead");
+        if (fd >= 0)
+            sys::close(fd);
+        runCommand(program + " daemon stop </dev/null");
+        ::setenv("PATH", "/usr/bin:/bin", 1);
+    }
+#endif
     return finish();
 }
