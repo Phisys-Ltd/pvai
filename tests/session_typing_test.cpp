@@ -119,7 +119,7 @@ int main(int argc, char **argv)
                   "        draw()\n",
                   false);
         const std::string pidFile = home + "/tui.pid";
-        (void)std::system(("cd '" + project + "' && " + g_pvai + " run --detached --id wpaste -- python3 '" + tui
+        (void)!std::system(("cd '" + project + "' && " + g_pvai + " run --detached --id wpaste -- python3 '" + tui
                            + "' >/dev/null 2>&1 & echo $! > '" + pidFile + "'").c_str());
         check(!waitSession(a, "wpaste", [](const json &) { return true; }, 15000).empty(), "paste: the wrapper registers");
         hook("wpaste", {{"hook_event_name", "SessionStart"}, {"session_id", "p-1"}, {"source", "startup"}});
@@ -134,7 +134,7 @@ int main(int argc, char **argv)
         hook("wpaste", {{"hook_event_name", "UserPromptSubmit"}, {"session_id", "p-1"}, {"prompt", "eins"}});
         check(a.next("delivered", [](const json &m) { return m.value("ref", 0) == 70; }).value("session", "") == "wpaste",
               "paste: delivered");
-        (void)std::system(("kill $(cat '" + pidFile + "') 2>/dev/null").c_str());
+        (void)!std::system(("kill $(cat '" + pidFile + "') 2>/dev/null").c_str());
     }
 
     // 0.5.63: a Return Claude Code ignores is pressed again by the wrapper;
@@ -188,7 +188,7 @@ int main(int argc, char **argv)
                   false);
         auto launch = [&](const std::string &id, const std::string &logFile, int ignore, bool newline = false) {
             const std::string pidFile = home + "/" + id + ".pid";
-            (void)std::system(("cd '" + project + "' && " + g_pvai + " run --detached --id " + id + " -- python3 '" + tui + "' '" + logFile + "' "
+            (void)!std::system(("cd '" + project + "' && " + g_pvai + " run --detached --id " + id + " -- python3 '" + tui + "' '" + logFile + "' "
                                + std::to_string(ignore) + (newline ? " newline" : "") + " >/dev/null 2>&1 & echo $! > '" + pidFile + "'").c_str());
             check(!waitSession(a, id, [](const json &) { return true; }, 15000).empty(), id + ": the wrapper registers");
             hook(id, {{"hook_event_name", "SessionStart"}, {"session_id", id + "-1"}, {"source", "startup"}});
@@ -214,7 +214,7 @@ int main(int argc, char **argv)
             check(a.next("attention", [](const json &m) { return m.value("kind", "") == "stuck"; }, 100).empty(), "ignored Return: no stuck attention");
             hook("wign1", {{"hook_event_name", "UserPromptSubmit"}, {"session_id", "wign1-1"}, {"prompt", "zwei"}});
             check(a.next("delivered", [](const json &m) { return m.value("ref", 0) == 90; }).value("session", "") == "wign1", "ignored Return: delivered");
-            (void)std::system(("kill $(cat '" + pidFile + "') 2>/dev/null").c_str());
+            (void)!std::system(("kill $(cat '" + pidFile + "') 2>/dev/null").c_str());
         }
         // (a2) the first Return becomes a new line in the box (0.5.68): the
         // box changed but still holds the prompt, so it is pressed again
@@ -228,7 +228,7 @@ int main(int argc, char **argv)
             check(lines(log) == std::vector<std::string>({"P:vier", "I:vier", "S:vier|"}), "Return as a new line: pressed again: [" + readFile(log) + "]");
             hook("wign3", {{"hook_event_name", "UserPromptSubmit"}, {"session_id", "wign3-1"}, {"prompt", "vier"}});
             check(a.next("delivered", [](const json &m) { return m.value("ref", 0) == 92; }).value("session", "") == "wign3", "Return as a new line: delivered");
-            (void)std::system(("kill $(cat '" + pidFile + "') 2>/dev/null").c_str());
+            (void)!std::system(("kill $(cat '" + pidFile + "') 2>/dev/null").c_str());
         }
         // (b) every Return is ignored: three presses, the box is emptied, the
         // owner is told; the prompt is not typed again by itself
@@ -241,7 +241,7 @@ int main(int argc, char **argv)
             const auto got = lines(log);
             const std::vector<std::string> want = {"P:drei", "I:drei", "I:drei", "I:drei", "I:drei", "I:drei"};
             check(got == want, "ignored Returns: 5 presses, not typed again: [" + readFile(log) + "]");
-            (void)std::system(("kill $(cat '" + pidFile + "') 2>/dev/null").c_str());
+            (void)!std::system(("kill $(cat '" + pidFile + "') 2>/dev/null").c_str());
         }
     }
 
@@ -304,7 +304,7 @@ int main(int argc, char **argv)
             const std::string id = "wesc-" + mode;
             const std::string log = home + "/" + id + ".log";
             const std::string pidFile = home + "/" + id + ".pid";
-            (void)std::system(("cd '" + project + "' && " + g_pvai + " run --detached --id " + id + " -- python3 '" + tui + "' '" + log + "' " + mode
+            (void)!std::system(("cd '" + project + "' && " + g_pvai + " run --detached --id " + id + " -- python3 '" + tui + "' '" + log + "' " + mode
                                + " >/dev/null 2>&1 & echo $! > '" + pidFile + "'").c_str());
             check(!waitSession(a, id, [](const json &) { return true; }, 15000).empty(), id + ": the wrapper registers");
             hook(id, {{"hook_event_name", "SessionStart"}, {"session_id", id + "-1"}, {"source", "startup"}});
@@ -325,7 +325,7 @@ int main(int argc, char **argv)
             const std::string restored = mode == "restore" ? "E:write a story about a cat" : "E:";
             check(lines(log) == std::vector<std::string>({"P:write a story about a cat", "S:write a story about a cat", restored, "P:/compact", "S:/compact"}),
                   id + ": the restored prompt is emptied before the next paste: [" + readFile(log) + "]");
-            (void)std::system(("kill $(cat '" + pidFile + "') 2>/dev/null").c_str());
+            (void)!std::system(("kill $(cat '" + pidFile + "') 2>/dev/null").c_str());
         }
     }
 
@@ -420,7 +420,7 @@ int main(int argc, char **argv)
         const std::string eventFile = home + "/bigevent.json";
         writeFile(eventFile, json({{"hook_event_name", "PermissionRequest"}, {"session_id", "r-1"}, {"tool_name", "Bash"},
                                    {"tool_input", {{"command", big}}}, {"transcript_path", ""}}).dump());
-        (void)std::system(("cat " + eventFile + " | env PVAI_ID=wretry PVAI_SOCK=" + daemonSocket() + " " + g_pvai + " hook").c_str());
+        (void)!std::system(("cat " + eventFile + " | env PVAI_ID=wretry PVAI_SOCK=" + daemonSocket() + " " + g_pvai + " hook").c_str());
         check(!waitSession(a, "wretry", [](const json &s) { return s.value("state", "") == "waiting"; }).empty(),
               "big: the real hook's PermissionRequest reaches the session");
         json event = {{"hook_event_name", "Stop"}, {"last_assistant_message", std::string(100000, 'x') + "\xC3\xA4\xC3\xA4"},

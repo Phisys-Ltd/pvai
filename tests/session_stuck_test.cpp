@@ -59,7 +59,7 @@ int main(int argc, char **argv)
                   false);
         auto launch = [&](const std::string &id, const std::string &logFile, const std::string &mode) {
             const std::string pidFile = home + "/" + id + ".pid";
-            (void)std::system(("cd '" + project + "' && " + g_pvai + " run --detached --id " + id + " -- python3 '" + tui + "' '" + logFile + "' " + mode
+            (void)!std::system(("cd '" + project + "' && " + g_pvai + " run --detached --id " + id + " -- python3 '" + tui + "' '" + logFile + "' " + mode
                                + " >/dev/null 2>&1 & echo $! > '" + pidFile + "'").c_str());
             check(!waitSession(a, id, [](const json &) { return true; }, 15000).empty(), id + ": the wrapper registers");
             hook(id, {{"hook_event_name", "SessionStart"}, {"session_id", id + "-1"}, {"source", "startup"}});
@@ -76,7 +76,7 @@ int main(int argc, char **argv)
             a.send({{"type", "answer"}, {"ref", 121}, {"session", "woffer"}, {"choice", "send"}});
             std::this_thread::sleep_for(std::chrono::milliseconds(2500));
             check(readFile(log).empty(), "the offer stands: no paste, no Return: [" + readFile(log) + "]");
-            (void)std::system(("kill $(cat '" + pidFile + "') 2>/dev/null").c_str());
+            (void)!std::system(("kill $(cat '" + pidFile + "') 2>/dev/null").c_str());
         }
         {
             // The list stands above a box that stays visible (Windows pointer):
@@ -90,7 +90,7 @@ int main(int argc, char **argv)
             a.send({{"type", "answer"}, {"ref", 125}, {"session", "wabove"}, {"choice", "send"}});
             std::this_thread::sleep_for(std::chrono::milliseconds(3000));
             check(readFile(log).empty(), "above the box: no paste, no Return, no clear keys: [" + readFile(log) + "]");
-            (void)std::system(("kill $(cat '" + pidFile + "') 2>/dev/null").c_str());
+            (void)!std::system(("kill $(cat '" + pidFile + "') 2>/dev/null").c_str());
         }
         {
             const std::string log = home + "/plain.log";
@@ -104,7 +104,7 @@ int main(int argc, char **argv)
                   "sent anyway, still not in the box: undelivered again");
             check(readFile(log).find('R') == std::string::npos && readFile(log).find("P:") != std::string::npos,
                   "pasted, but no Return was pressed: [" + readFile(log) + "]");
-            (void)std::system(("kill $(cat '" + pidFile + "') 2>/dev/null").c_str());
+            (void)!std::system(("kill $(cat '" + pidFile + "') 2>/dev/null").c_str());
         }
     }
 

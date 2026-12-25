@@ -55,9 +55,9 @@ int main(int argc, char **argv)
         DaemonProcess daemon;
         daemon.start(std::filesystem::canonical(argv[1]).string(), freePortPair(), 300);
         // A process that left every group and session, as a daemon's session does.
-        (void)std::system("setsid sleep 300 >/dev/null 2>&1 &");
+        (void)!std::system("setsid sleep 300 >/dev/null 2>&1 &");
         const std::string line = home.path + "\n";
-        (void)::write(fds[1], line.data(), line.size());
+        (void)!::write(fds[1], line.data(), line.size());
         ::pause();
         return 0;
     }

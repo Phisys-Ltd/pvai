@@ -289,7 +289,7 @@ int main(int argc, char **argv)
             const std::string program = kind == "claude" ? "'" + home + "/alt/claude' '" + out + "'"
                                         : kind == "binary" ? "'" + home + "/alt/agent' '" + out + "'"
                                                            : "sh -c 'echo \"${CLAUDE_CODE_OAUTH_TOKEN-unset}\" > " + out + "; exec sleep 20'";
-            (void)std::system(("cd '" + project + "' && " + (kind == "binary" ? "PVAI_CLAUDE='" + home + "/alt/agent' " : std::string())
+            (void)!std::system(("cd '" + project + "' && " + (kind == "binary" ? "PVAI_CLAUDE='" + home + "/alt/agent' " : std::string())
                                + (inheritedToken.empty() ? "" : "CLAUDE_CODE_OAUTH_TOKEN='" + inheritedToken + "' ") + g_pvai + " run --detached --id " + id
                                + " -- " + program + " >/dev/null 2>&1 &")
                                   .c_str());
@@ -383,7 +383,7 @@ int main(int argc, char **argv)
                 const std::string program = claude ? "'" + home + "/alt/claude' '" + out + "'"
                                                    : "sh -c 'echo \"${CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION-unset}\" > " + out + "; exec sleep 20'";
                 writeFile(home + "/alt/claude", "#!/bin/sh\necho \"${CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION-unset}\" > \"$1\"; exec sleep 20\n", true);
-                (void)std::system(("cd '" + project + "' && "
+                (void)!std::system(("cd '" + project + "' && "
                                    + (inheritedValue.empty() ? "" : "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION='" + inheritedValue + "' ") + g_pvai
                                    + " run --detached --id " + id + " -- " + program + " >/dev/null 2>&1 &")
                                       .c_str());

@@ -270,7 +270,7 @@ std::string typeOf(const std::string &line)
 static bool blockDirectory(const std::string &dir)
 {
     if (::geteuid() == 0)
-        (void)std::system(("chattr +i '" + dir + "' 2>/dev/null").c_str());
+        (void)!std::system(("chattr +i '" + dir + "' 2>/dev/null").c_str());
     else
         ::chmod(dir.c_str(), 0500);
     const std::string probe = dir + "/probe";
@@ -285,7 +285,7 @@ static bool blockDirectory(const std::string &dir)
 static void unblockDirectory(const std::string &dir)
 {
     if (::geteuid() == 0)
-        (void)std::system(("chattr -i '" + dir + "' 2>/dev/null").c_str());
+        (void)!std::system(("chattr -i '" + dir + "' 2>/dev/null").c_str());
     else
         ::chmod(dir.c_str(), 0700);
 }
@@ -341,7 +341,10 @@ int main(int argc, char **argv)
     g_port = freePortPair();
     // What the daemon says goes to a file: some cases read it.
     g_daemonLog = home + "/daemon-stderr.log";
-    std::freopen(g_daemonLog.c_str(), "a", stderr);
+    if (!std::freopen(g_daemonLog.c_str(), "a", stderr)) {
+        std::printf("FAIL the daemon's output goes to %s\n", g_daemonLog.c_str());
+        return 1;
+    }
     // PVAI_TEST_NO_ALIASES=1 takes the macOS way on Linux too.
     g_aliases = canBind(2) && !std::getenv("PVAI_TEST_NO_ALIASES");
     if (!g_aliases)

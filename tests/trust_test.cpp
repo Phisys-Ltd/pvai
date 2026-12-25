@@ -272,7 +272,7 @@ esac
 #ifdef _WIN32
         writeFile(bin + "/claude.stop", ""); // the stand-ins leave on their own
 #else
-        (void)std::system(("pkill -f -- '" + bin + "/claude' >/dev/null 2>&1").c_str());
+        (void)!std::system(("pkill -f -- '" + bin + "/claude' >/dev/null 2>&1").c_str());
 #endif
         // The daemon's own word that they are gone.
         check(!app.next("sessions", [](const json &m) { return !m.value("sessions", json::array()).empty(); }, 10000).empty(),
