@@ -572,11 +572,22 @@ int main(int argc, char **argv)
                   std::string("a protected file is not proposed: ") + name + ": " + r.out);
         }
         std::error_code ec;
+#ifdef _WIN32
+        // A junction needs no privilege, a symlink does.
+        std::string junction = src + "/innocent", target = h + "/.ssh";
+        std::replace(junction.begin(), junction.end(), '/', '\\');
+        std::replace(target.begin(), target.end(), '/', '\\');
+        check(std::system(("mklink /J \"" + junction + "\" \"" + target + "\" >NUL").c_str()) == 0, "a junction");
+        r = run("propose testhost/wtarget --file '" + src + "/innocent/id_x' 'x'", "PVAI_ID=wsec");
+        check(r.status == 1 && r.out.find("not-allowed") != std::string::npos, "nor through a link: " + r.out);
+        RemoveDirectoryA(junction.c_str()); // the link only, before anything removes the tree
+#else
         fs::create_symlink(h + "/.npmrc", src + "/innocent.txt", ec);
         if (!ec) {
             r = run("propose testhost/wtarget --file '" + src + "/innocent.txt' 'x'", "PVAI_ID=wsec");
             check(r.status == 1 && r.out.find("not-allowed") != std::string::npos, "nor through a link: " + r.out);
         }
+#endif
         writeFile(h + "/.npmrc-notes.txt", "fine");
         r = run("propose testhost/wtarget --file '" + h + "/.npmrc-notes.txt' 'x'", "PVAI_ID=wsec");
         check(r.status == 0, "a file beside them is proposed: " + r.out);
@@ -607,6 +618,60 @@ int main(int argc, char **argv)
         check(r.status == 2 && r.out.find("needs a value") != std::string::npos, std::string(line) + ": " + r.out);
     }
     daemon3.stop();
+
+#ifdef _WIN32
+    // ---- Windows: the AppData stores, the profile beside HOME, and paths spelled another way.
+    {
+        const std::string profile = home.path + "/profile";
+        DaemonProcess d;
+        // The known folders (Roaming, Local) follow USERPROFILE.
+        d.start(g_pvai, appPort + 8, 500, false, {{"PVAI_CODEX", ""}, {"USERPROFILE", profile}});
+        LineClient c;
+        c.send(hello());
+        c.next("welcome");
+        int n = 0;
+        // Sent as it is: the CLI would rewrite a UNC path before the daemon sees it.
+        auto propose = [&](const std::string &path) {
+            c.send({{"type", "propose"}, {"ref", "w"}, {"to", "testhost/wtarget"}, {"text", "t"}, {"from", "wwin" + std::to_string(n++)}, {"files", {path}}});
+            for (;;) {
+                const json answer = c.next(4000);
+                const std::string type = answer.value("type", "");
+                if (type == "proposed" || type == "rejected")
+                    return type == "proposed" ? std::string("proposed") : answer.value("reason", "");
+                if (type.empty())
+                    return std::string("no answer");
+            }
+        };
+        const std::vector<std::string> stores = {
+            "profile/.ssh/id_x", "profile/.gcm/x", "profile/.m2/settings.xml", "profile/AppData/Roaming/pvai/token",
+            "profile/AppData/Local/pvai/run/x", "profile/AppData/Roaming/rclone/rclone.conf",
+            "profile/AppData/Roaming/Microsoft/Windows/PowerShell/PSReadLine/ConsoleHost_history.txt",
+            "profile/AppData/Local/Microsoft/Vault/x", "profile/AppData/Roaming/Microsoft/Vault/x",
+            "profile/AppData/Roaming/Microsoft/Crypto/k", "profile/AppData/Local/Microsoft/TokenBroker/t",
+            "profile/AppData/Local/.IdentityService/msal.cache", "profile/AppData/Local/Google/Chrome/User Data/Default/Cookies",
+            "profile/AppData/Local/Google/Chrome Beta/User Data/Default/Cookies", "profile/AppData/Roaming/Claude/Cookies",
+            "profile/AppData/Roaming/FileZilla/sitemanager.xml", "profile/AppData/Roaming/WinSCP.ini"};
+        for (const auto &name : stores) {
+            writeFile(home.path + "/" + name, "secret");
+            const std::string got = propose(home.path + "/" + name);
+            check(got == "not-allowed", "protected on Windows: " + name + ": " + got);
+        }
+        writeFile(profile + "/AppData/Roaming/plain.txt", "fine");
+        const std::string plain = propose(profile + "/AppData/Roaming/plain.txt");
+        check(plain == "proposed", "a file beside them is proposed: " + plain);
+        // The administrative share of the drive: skipped where this account cannot open it.
+        const std::string key = home.path + "/.ssh/id_x";
+        for (const char *host : {"localhost", "127.0.0.1"}) {
+            const std::string unc = "//" + std::string(host) + "/" + key.substr(0, 1) + "$" + key.substr(2);
+            std::error_code missing;
+            if (fs::exists(fs::path(unc), missing))
+                check(propose(unc) == "not-allowed", "nor as a UNC path: " + unc);
+            else
+                std::printf("skip nor as a UNC path: %s is not reachable\n", unc.c_str());
+        }
+        d.stop();
+    }
+#endif
 
     // ---- A fault in one request or one job's callback does not end the daemon (PVAI_TEST_THROW).
     {

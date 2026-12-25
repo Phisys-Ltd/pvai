@@ -25,6 +25,10 @@
 #include "tls.h"
 
 #include "sys.h"
+#ifdef _WIN32
+#include <shlobj.h>
+#include <knownfolders.h>
+#endif
 #ifndef _WIN32
 #include <ifaddrs.h>
 #include <net/if.h>
@@ -108,9 +112,106 @@ std::string realOr(const std::string &path)
     return ::realpath(path.c_str(), buf) ? std::string(buf) : path;
 }
 
+#ifdef _WIN32
+// A known folder of the profile, forward slashes; empty when there is none.
+std::string profileFolder(REFKNOWNFOLDERID id)
+{
+    PWSTR path = nullptr;
+    std::string out;
+    if (SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, nullptr, &path) == S_OK)
+        out = sys::slashes(sys::narrow(path));
+    CoTaskMemFree(path);
+    return out;
+}
+
+// What Windows adds to the protected paths, and the dot entries of `home` once
+// more under the profile folder: HOME, which homeDir() prefers, may point elsewhere.
+void addWindowsProtected(std::vector<std::string> &paths, const std::string &home)
+{
+    for (const char *name : {"/.gcm", "/.m2/settings.xml", "/.terraform.d"})
+        paths.push_back(home + name);
+    std::string profile = home;
+    if (const char *env = std::getenv("USERPROFILE"); env && *env)
+        profile = sys::slashes(env);
+    if (profile != home) {
+        const std::size_t count = paths.size();
+        for (std::size_t i = 0; i < count; ++i)
+            if (paths[i].rfind(home + "/", 0) == 0)
+                paths.push_back(profile + paths[i].substr(home.size()));
+    }
+    std::string roaming = profileFolder(FOLDERID_RoamingAppData), local = profileFolder(FOLDERID_LocalAppData);
+    if (roaming.empty())
+        roaming = profile + "/AppData/Roaming";
+    if (local.empty())
+        local = profile + "/AppData/Local";
+    // pvai's own are here whatever XDG_* says: the installed daemon's keys and sockets.
+    for (const char *name : {"pvai", "gnupg", "gcloud", "GitHub CLI", "rclone", "terraform.d", "NuGet/NuGet.Config", "WinSCP.ini", "FileZilla",
+                             "Mozilla", "librewolf", "Waterfox", "Thunderbird", "Opera Software", "Claude", "discord", "Slack",
+                             "Microsoft/Credentials", "Microsoft/Protect", "Microsoft/Vault", "Microsoft/Crypto", "Microsoft/Outlook",
+                             "Microsoft/Teams", "Microsoft/Windows/PowerShell/PSReadLine"})
+        paths.push_back(roaming + "/" + name);
+    for (const char *name : {"pvai", ".IdentityService", "Google/Chrome/User Data", "Google/Chrome Beta/User Data",
+                             "Google/Chrome Dev/User Data", "Google/Chrome SxS/User Data", "Chromium/User Data",
+                             "Microsoft/Edge/User Data", "Microsoft/Edge Beta/User Data", "Microsoft/Edge Dev/User Data",
+                             "Microsoft/Edge SxS/User Data", "BraveSoftware", "Vivaldi/User Data", "librewolf", "Waterfox",
+                             "Microsoft/Credentials", "Microsoft/Vault", "Microsoft/TokenBroker", "Microsoft/Outlook", "Microsoft/Olk",
+                             "Packages/MSTeams_8wekyb3d8bbwe"})
+        paths.push_back(local + "/" + name);
+}
+
+// Whether `real` or a directory above it is one of `paths` by file identity: a
+// UNC path to this machine (\\localhost\D$\...) has another prefix, not another file.
+bool sameFileAsOne(const std::string &real, const std::vector<std::string> &paths)
+{
+    std::set<std::pair<std::uint64_t, std::uint64_t>> protectedFiles;
+    std::uint64_t device = 0, file = 0;
+    // 0 and all ones: a file system that gives no identity.
+    for (const std::string &path : paths)
+        if (sys::fileIdentity(path, device, file) && file != 0 && file != ~std::uint64_t{0})
+            protectedFiles.emplace(device, file);
+    for (std::string at = real; !at.empty() && at.back() != ':';) {
+        if (sys::fileIdentity(at, device, file) && protectedFiles.count({device, file}))
+            return true;
+        const std::size_t slash = at.find_last_of('/');
+        if (slash == std::string::npos || slash < 2)
+            break;
+        at.resize(slash);
+    }
+    return false;
+}
+
+// The same dot entries in the homes of a WSL distribution
+// (//wsl.localhost/<distro>/home/<user> and /root).
+bool inWslHome(const std::string &real, const std::string &home, const std::vector<std::string> &paths)
+{
+    std::string start = real.substr(0, 16);
+    for (char &c : start)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (start != "//wsl.localhost/" && start.rfind("//wsl$/", 0) != 0)
+        return false;
+    std::size_t at = real.find('/', real.find('/', 2) + 1); // after the distribution
+    if (at == std::string::npos)
+        return false;
+    if (real.compare(at, 6, "/home/") == 0)
+        at = real.find('/', at + 6);
+    else if (real.compare(at, 6, "/root/") == 0)
+        at += 5;
+    else
+        return false;
+    if (at == std::string::npos)
+        return false;
+    const std::string rest = real.substr(at);
+    return std::any_of(paths.begin(), paths.end(), [&](const std::string &path) {
+        return path.rfind(home + "/.", 0) == 0 && underDir(rest, path.substr(home.size()));
+    });
+}
+#endif
+
 // Files and directories fetch never serves, wherever they lie (also inside a
 // working directory, also when a session printed them), and `propose` never
-// takes as an attachment.
+// takes as an attachment. The list guards against an agent being talked into
+// sending a known file, not against an agent that wants to (which can copy or
+// hard link it).
 bool protectedPath(const std::string &real)
 {
     const std::string home = homeDir();
@@ -136,14 +237,6 @@ bool protectedPath(const std::string &real)
         home + "/Library/Application Support/Microsoft Edge", home + "/Library/Application Support/Vivaldi",
         home + "/Library/Application Support/com.operasoftware.Opera",
 #endif
-#ifdef _WIN32
-        home + "/AppData/Roaming/gnupg", home + "/AppData/Roaming/gcloud", home + "/AppData/Roaming/GitHub CLI",
-        home + "/AppData/Roaming/Mozilla", home + "/AppData/Roaming/Thunderbird", home + "/AppData/Roaming/Opera Software",
-        home + "/AppData/Roaming/Microsoft/Credentials", home + "/AppData/Local/Microsoft/Credentials",
-        home + "/AppData/Roaming/Microsoft/Protect", home + "/AppData/Local/Google/Chrome/User Data",
-        home + "/AppData/Local/Chromium/User Data", home + "/AppData/Local/Microsoft/Edge/User Data",
-        home + "/AppData/Local/BraveSoftware", home + "/AppData/Local/Vivaldi/User Data",
-#endif
     };
     // What lives in the configuration home, also where XDG_CONFIG_HOME puts it.
     std::vector<std::string> bases = {home + "/.config"};
@@ -153,6 +246,11 @@ bool protectedPath(const std::string &real)
         for (const char *name : {"gcloud", "gh", "hub", "git/credentials", "rclone", "phi-secrets", "pvai", "google-chrome", "chromium",
                                  "BraveSoftware", "microsoft-edge", "vivaldi", "opera"})
             paths.push_back(base + "/" + name);
+#ifdef _WIN32
+    addWindowsProtected(paths, home);
+    if (sameFileAsOne(real, paths) || inWslHome(real, home, paths))
+        return true;
+#endif
     for (const std::string &path : paths)
         if (underDir(real, realOr(path)) || underDir(real, path))
             return true;
