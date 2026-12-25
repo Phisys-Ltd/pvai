@@ -265,6 +265,9 @@ int main(int argc, char **argv)
         check(sw.next("type").value("text", "") == "/compact", "/compact is typed");
         sw.send({{"type", "typed"}, {"ok", true}});
         check(!waitSession(a, "wstuck", [](const json &s) { return s.value("state", "") == "busy"; }).empty(), "busy while /compact is pending");
+        // Busy comes before the daemon has read `typed`; a boundary written
+        // by then counts as older than the command. `delivered` follows it.
+        check(a.next("delivered", [](const json &m) { return m.value("ref", 0) == 82; }).value("ref", 0) == 82, "and it is delivered");
         std::ofstream(stuckTr, std::ios::app) << R"({"type":"system","subtype":"compact_boundary","uuid":"cb1","compactMetadata":{"trigger":"auto"}})" "\n";
         check(!waitSession(a, "wstuck", [](const json &s) { return s.value("state", "") == "idle"; }, 5000).empty(), "an auto compaction ends a pending /compact");
         const std::string turnEnd = R"({"type":"system","subtype":"turn_duration","durationMs":5})" "\n";
