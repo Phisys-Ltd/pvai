@@ -17,6 +17,77 @@ include(GNUInstallDirs)
 find_package(nlohmann_json REQUIRED)
 find_package(OpenSSL 3 REQUIRED)
 
+# Hardening, for what the compiler or the distribution does not switch on by
+# itself (the deb and rpm builds get most of it from their own flags). Each flag
+# is checked, so that a compiler only gets what it knows.
+if(CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo)$")
+    set(PVAI_HARDENING_DEFAULT ON)
+else()
+    set(PVAI_HARDENING_DEFAULT OFF)
+endif()
+option(PVAI_HARDENING "Build with hardening flags" ${PVAI_HARDENING_DEFAULT})
+if(PVAI_HARDENING)
+    include(CheckCXXCompilerFlag)
+    include(CheckCXXSourceCompiles)
+    include(CheckLinkerFlag)
+    include(CheckPIESupported)
+    string(TOUPPER "${CMAKE_BUILD_TYPE}" PVAI_CONFIG)
+    set(PVAI_GIVEN_FLAGS "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${PVAI_CONFIG}}")
+
+    # Windows executables are relocatable without it (the linker's ASLR).
+    if(CMAKE_EXE_LINKER_FLAGS MATCHES "(^| )-static")
+        # A static link names its kind itself (-static-pie, scripts/linux-static.sh):
+        # CMake's -pie after it would make the program dynamic again.
+        if(NOT WIN32)
+            add_compile_options(-fPIE)
+        endif()
+    elseif(NOT WIN32)
+        check_pie_supported(LANGUAGES CXX)
+        if(CMAKE_CXX_LINK_PIE_SUPPORTED)
+            set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+        endif()
+    endif()
+
+    if(NOT PVAI_GIVEN_FLAGS MATCHES "-fstack-protector")
+        # On the link line too: MinGW takes its libssp from there.
+        set(CMAKE_REQUIRED_LINK_OPTIONS -fstack-protector-strong)
+        check_cxx_compiler_flag(-fstack-protector-strong PVAI_HAS_STACK_PROTECTOR)
+        unset(CMAKE_REQUIRED_LINK_OPTIONS)
+        if(PVAI_HAS_STACK_PROTECTOR)
+            add_compile_options(-fstack-protector-strong)
+            add_link_options(-fstack-protector-strong)
+        endif()
+    endif()
+
+    add_compile_definitions(_GLIBCXX_ASSERTIONS) # libstdc++ only
+
+    # Only with optimisation, and not over a level given or built into the compiler.
+    # Not on MinGW (not tried there).
+    if(NOT MINGW AND NOT PVAI_GIVEN_FLAGS MATCHES "_FORTIFY_SOURCE")
+        set(CMAKE_REQUIRED_FLAGS -O2)
+        check_cxx_source_compiles("
+            #ifdef _FORTIFY_SOURCE
+            #error given
+            #endif
+            int main() { return 0; }" PVAI_NEEDS_FORTIFY)
+        unset(CMAKE_REQUIRED_FLAGS)
+        if(PVAI_NEEDS_FORTIFY)
+            add_compile_definitions($<$<CONFIG:Release,RelWithDebInfo,MinSizeRel>:_FORTIFY_SOURCE=2>)
+        endif()
+    endif()
+
+    if(NOT APPLE AND NOT WIN32) # ELF: read-only relocations, bound at start; no executable stack
+        check_linker_flag(CXX "LINKER:-z,relro,-z,now" PVAI_HAS_RELRO_NOW)
+        if(PVAI_HAS_RELRO_NOW)
+            add_link_options("LINKER:-z,relro,-z,now")
+        endif()
+        check_linker_flag(CXX "LINKER:-z,noexecstack" PVAI_HAS_NOEXECSTACK)
+        if(PVAI_HAS_NOEXECSTACK)
+            add_link_options("LINKER:-z,noexecstack")
+        endif()
+    endif()
+endif()
+
 # The daemon's code as one library: a change recompiles its file only, and
 # the programs and tests link it instead of compiling their own copies.
 # The version is generated into its own file: a release recompiles that one.

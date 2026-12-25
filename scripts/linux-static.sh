@@ -9,14 +9,18 @@
 # root file system is the official minirootfs tarball, checked against the
 # sha256 in Alpine's latest-releases.yaml. No container engine is needed.
 #
-# Needs: root (chroot, mount), git, curl, tar, sha256sum, network. Another
+# The Alpine release is pinned (ALPINE_VERSION below); move it to the current one
+# with a release. ALPINE_BRANCH=latest-stable or v3.xx overrides it.
+#
+# Needs: root (chroot, mount), git, curl, tar, gzip, sha256sum, readelf, network. Another
 # architecture than the host's runs under qemu-user: install qemu-user-static
 # (provides /usr/bin/qemu-x86_64-static or qemu-aarch64-static and registers
 # binfmt_misc) on a Debian host; the host's own architecture needs nothing.
 set -euo pipefail
 
 ALPINE_MIRROR="${ALPINE_MIRROR:-https://dl-cdn.alpinelinux.org/alpine}"
-ALPINE_BRANCH="${ALPINE_BRANCH:-latest-stable}"
+ALPINE_VERSION="3.25"
+ALPINE_BRANCH="${ALPINE_BRANCH:-v$ALPINE_VERSION}"
 
 usage() {
     cat <<USAGE
@@ -46,6 +50,12 @@ done
 [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "Tag must look like v1.2.3 or v1.2.3-alpha.1: $TAG" >&2; exit 2; }
 [[ $EUID -eq 0 ]] || { echo "Run as root (chroot and mount)." >&2; exit 1; }
 VERSION="${TAG#v}"
+
+# Before anything is downloaded. chroot is in /usr/sbin, which a root shell
+# from plain `su` does not have in PATH.
+for tool in chroot mount umount git curl tar gzip sha256sum readelf awk; do
+    command -v "$tool" >/dev/null || { echo "Missing tool: $tool (not found in PATH=$PATH)" >&2; exit 1; }
+done
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 mkdir -p "$OUT"; OUT="$(cd "$OUT" && pwd)"
@@ -79,7 +89,7 @@ build_arch() {
         [[ -x "$qemu" ]] || { echo "Building $arch on a $host host needs $qemu (apt install qemu-user-static)." >&2; exit 1; }
     fi
 
-    local root="$WORK/alpine-$alpine"
+    local root="$WORK/alpine-$ALPINE_BRANCH-$alpine"
     if [[ ! -x "$root/sbin/apk" ]]; then
         echo "== $arch: fetching the Alpine minirootfs"
         local yaml file sum tarball
@@ -106,7 +116,7 @@ build_arch() {
         apk add --no-cache g++ musl-dev linux-headers cmake ninja openssl-dev openssl-libs-static nlohmann-json
         rm -rf /build
         cmake -S /src -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
-            -DOPENSSL_USE_STATIC_LIBS=ON -DCMAKE_EXE_LINKER_FLAGS=-static
+            -DOPENSSL_USE_STATIC_LIBS=ON -DCMAKE_EXE_LINKER_FLAGS=-static-pie
         cmake --build /build --target pvai
         strip /build/pvai
         /build/pvai --version
