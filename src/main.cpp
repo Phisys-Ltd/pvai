@@ -1606,7 +1606,7 @@ int runCodex(std::vector<std::string> args)
         else if (failed)
             return 1;
     }
-    std::vector<std::string> argv = {"codex"};
+    std::vector<std::string> argv(1, "codex");
     std::size_t at = 0;
     if (tui && !args.empty() && (args[0] == "resume" || args[0] == "fork" || args[0] == "agents"))
         argv.push_back(args[at++]);
