@@ -21,10 +21,10 @@ pvai (0.15.0-1) trixie; urgency=medium
   * Direct access: an address blocked after repeated refusals no longer shuts out paired devices that share it (an ssh tunnel, a port forward, one router): they log in as always, and only devices that are not paired are refused there, also in a pairing window.
   * Files: protected files and directories are also recognised by file identity on every system (another spelling of the path such as /System/Volumes/Data on macOS, or a hard link to a protected file); more places are protected (database and build-tool credentials, on macOS app containers, mail, messages, more browsers, Claude's application data and signing keys); a fetch or download whose last bytes went out late no longer keeps its connection open for a minute.
   * Claude Code: a running subagent is no longer missed when the daemon looked into its folder just as its files were being written (it stayed unlisted until another agent came or went).
-  * More Windows: the daemon's task runs at normal priority (as priority 7 it ran every session it started, with Claude Code and its builds, at below-normal CPU and low I/O and memory priority); a session that ended is no longer listed as running while the console host takes seconds to exit; pvai log -f no longer holds the log rotation up and pvai log adds no second CR; Claude Code's folder for a working directory longer than 200 characters is found by its exact name.
+  * More Windows: the daemon's task runs at normal priority (as priority 7 it ran every session it started, with Claude Code and its builds, at below-normal CPU and low I/O and memory priority; after the upgrade, sessions that already run keep the old priority until they are started again or you sign out once, and pvai daemon restart moves a daemon that came back from the old task); a session that ended is no longer listed as running while the console host takes seconds to exit; pvai log -f no longer holds the log rotation up and pvai log adds no second CR; Claude Code's folder for a working directory longer than 200 characters is found by its exact name.
   * Builds: release builds carry hardening flags (stack protector, checked standard containers, fortify, position-independent, read-only relocations); the static Linux build pins its Alpine release.
 
- -- Marius Schumacher <marius.schumacher@phisys.com>  Fri, 25 Dec 2026 20:42:05 +0100
+ -- Marius Schumacher <marius.schumacher@phisys.com>  Fri, 25 Dec 2026 21:12:04 +0100
 
 pvai (0.14.0-1) trixie; urgency=medium
 
