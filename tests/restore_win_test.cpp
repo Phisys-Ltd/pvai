@@ -1,4 +1,5 @@
-// The Windows side of a restore with hostile names: the terminal launch starts
+// The Windows side of a restore. The boot identity is the boot count, and a file
+// of an older pvai still matches. Hostile names: the terminal launch starts
 // the program itself in a console of its own (no cmd, no wt), and a batch file
 // (an npm shim) gets its arguments verbatim. Folders, labels and arguments with
 // cmd's characters arrive as they are and nothing else runs. A console window
@@ -88,6 +89,37 @@ int main(int argc, char **argv)
     // What a folder name may hold of these (no < > | " there).
     const std::string folder = home.path + "/a&md,pwned ^%PVAI_TEST_HOSTILE% !x! (1) %USERNAME%;b";
     check(fs::create_directory(wide(folder)), "a folder with cmd's characters in its name");
+
+    // ---- The boot identity: the boot count, no clock in it.
+    {
+        ::unsetenv("PVAI_TEST_BOOT_ID");
+        const std::string boot = restore::bootId();
+        check(boot.rfind("bootid-", 0) == 0 && boot.size() > 7 && boot.find_first_not_of("0123456789", 7) == std::string::npos,
+              "the boot identity is the boot count: " + boot);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        check(restore::bootId() == boot && restore::sameBoot(boot, restore::bootId()), "the same at a second call");
+        const long long count = std::atoll(boot.c_str() + 7);
+        check(!restore::sameBoot(boot, "bootid-" + std::to_string(count + 1)) && !restore::sameBoot("bootid-" + std::to_string(count - 1), boot),
+              "the next boot and the last one are others, however close the numbers");
+        // What pvai up to 0.14.0 wrote: the wall clock's boot time.
+        const long long byClock = static_cast<long long>(std::time(nullptr)) - static_cast<long long>(GetTickCount64() / 1000);
+        check(restore::sameBoot(std::to_string(byClock), boot) && restore::sameBoot(std::to_string(byClock - 4), boot),
+              "an older file of this boot is this boot");
+        check(!restore::sameBoot(std::to_string(byClock - 3600), boot), "an older file of another boot is not");
+        for (const auto &[stored, rebooted] : {std::pair{std::to_string(byClock), false}, {std::to_string(byClock - 3600), true}}) {
+            const std::string file = home.path + "/restore.json";
+            std::ofstream(wide(file), std::ios::binary)
+                << json({{"version", 1}, {"boot", stored}, {"sessions", json::array({{{"id", "w1"}, {"assistant", "claude"}, {"cwd", folder}, {"conversation", "c1"}}})},
+                         {"restorable", json::array()}}).dump();
+            restore::Store store(file, boot);
+            store.load(1000);
+            check(store.rebooted() == rebooted && store.restorables().size() == (rebooted ? 1u : 0u),
+                  std::string("an older file of ") + (rebooted ? "another boot offers its session" : "this boot offers nothing"));
+            check(store.save(), "saved");
+            std::ifstream in(wide(file), std::ios::binary);
+            check(json::parse(std::string(std::istreambuf_iterator<char>(in), {}), nullptr, false).value("boot", "") == boot, "and then holds the boot count");
+        }
+    }
 
     // ---- The terminal a restore opens.
     {

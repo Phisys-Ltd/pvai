@@ -164,6 +164,16 @@ std::string quoteScript(const std::string &text)
 }
 #endif
 
+#ifdef _WIN32
+// The boot time as pvai up to 0.14.0 stored it: it moves with every step of
+// the wall clock. Only for comparing with such a file, and when there is no
+// boot counter to read.
+long long bootTimeByClock()
+{
+    return static_cast<long long>(std::time(nullptr)) - static_cast<long long>(GetTickCount64() / 1000);
+}
+#endif
+
 } // namespace
 
 // ---- Boot identity ----
@@ -173,7 +183,14 @@ std::string bootId()
     if (const char *test = env("PVAI_TEST_BOOT_ID"))
         return test;
 #if defined(_WIN32)
-    return std::to_string(static_cast<long long>(std::time(nullptr)) - static_cast<long long>(GetTickCount64() / 1000));
+    // The OS loader's count of boots: no clock in it, readable without elevated
+    // rights. A shutdown with Fast Startup does not count (nor did it restart
+    // the tick count). Not a bare number: sameBoot() allows numbers to drift.
+    DWORD count = 0, size = sizeof count;
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters",
+                     L"BootId", RRF_RT_REG_DWORD, nullptr, &count, &size) == ERROR_SUCCESS)
+        return "bootid-" + std::to_string(count);
+    return std::to_string(bootTimeByClock());
 #elif defined(__APPLE__)
     timeval boot{};
     std::size_t size = sizeof boot;
@@ -200,6 +217,14 @@ bool sameBoot(const std::string &a, const std::string &b)
 {
     if (a == b)
         return true;
+#ifdef _WIN32
+    // One side from an older pvai (a boot time), the other this boot's count:
+    // the boot time is checked against the one of now, as the older pvai did,
+    // so that an update alone does not look like a reboot.
+    const bool countA = a.rfind("bootid-", 0) == 0, countB = b.rfind("bootid-", 0) == 0;
+    if ((countA && numeric(b)) || (countB && numeric(a)))
+        return std::llabs(std::atoll((countA ? b : a).c_str()) - bootTimeByClock()) <= 5;
+#endif
     if (numeric(a) && numeric(b))
         return std::llabs(std::atoll(a.c_str()) - std::atoll(b.c_str())) <= 5;
     return false;
