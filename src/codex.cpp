@@ -37,44 +37,53 @@ CodexLink::~CodexLink()
 bool CodexLink::open()
 {
     close();
-    // Not blocking: the daemon has one loop, and a full backlog would hold it.
+    // Not blocking, neither here nor for the answer: the daemon has one loop.
     const int fd = connectUnix(codexSocket(), true);
     if (fd < 0)
         return false;
-    // The key is fixed: the server is local and only checks the form.
-    const std::string upgrade = "GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-                                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
-    // A server that accepts and then hangs must not hang the daemon: the
-    // whole upgrade has this long, and the next try waits (tick()).
-    constexpr auto kUpgradeWait = std::chrono::milliseconds(500);
-    const auto deadline = std::chrono::steady_clock::now() + kUpgradeWait;
-    std::string reply;
-    if (writeAll(fd, upgrade)) {
-        char buffer[2048];
-        while (reply.size() < 8192 && reply.find("\r\n\r\n") == std::string::npos) {
-            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
-            pollfd waiting{fd, POLLIN, 0};
-            if (left <= 0 || ::poll(&waiting, 1, static_cast<int>(left)) <= 0)
-                break;
-            const ssize_t n = sys::read(fd, buffer, sizeof buffer);
-            if (n <= 0 && !(n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)))
-                break;
-            if (n > 0)
-                reply.append(buffer, static_cast<std::size_t>(n));
-        }
-    }
-    if (reply.rfind("HTTP/1.1 101", 0) != 0) {
-        sys::close(fd);
-        return false;
-    }
     setNonBlocking(fd); // on Windows the connect was still a blocking one
     fd_ = fd;
     nextId_ = 1;
-    // Frames that came right behind the reply belong to the stream.
-    in_.clear();
-    if (const auto end = reply.find("\r\n\r\n"); end != std::string::npos)
-        in_ = reply.substr(end + 4);
+    upgrading_ = true;
+    // A server that accepts and then hangs holds nothing up: it may take its time.
+    upgradeBy_ = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    // The key is fixed: the server is local and only checks the form.
+    out_ = "GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+           "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+    if (!flush()) {
+        close();
+        return false;
+    }
     return true;
+}
+
+CodexLink::Upgrade CodexLink::upgrade()
+{
+    if (!upgrading_)
+        return fd_ >= 0 ? Upgrade::done : Upgrade::failed;
+    if (!flush())
+        return Upgrade::failed;
+    char buffer[2048];
+    bool ended = false;
+    while (in_.size() < 8192 && in_.find("\r\n\r\n") == std::string::npos) {
+        const ssize_t n = sys::read(fd_, buffer, sizeof buffer);
+        if (n > 0) {
+            in_.append(buffer, static_cast<std::size_t>(n));
+            continue;
+        }
+        if (n < 0 && errno == EINTR)
+            continue;
+        ended = n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK);
+        break;
+    }
+    const auto end = in_.find("\r\n\r\n");
+    if (end == std::string::npos)
+        return ended || in_.size() >= 8192 ? Upgrade::failed : Upgrade::pending;
+    if (in_.rfind("HTTP/1.1 101", 0) != 0)
+        return Upgrade::failed;
+    in_.erase(0, end + 4); // frames that came right behind the reply belong to the stream
+    upgrading_ = false;
+    return Upgrade::done;
 }
 
 void CodexLink::close()
@@ -82,6 +91,7 @@ void CodexLink::close()
     if (fd_ >= 0)
         sys::close(fd_);
     fd_ = -1;
+    upgrading_ = false;
     in_.clear();
     out_.clear();
     message_.clear();
@@ -120,7 +130,7 @@ void CodexLink::sendText(const std::string &payload)
 // A client frame: final, masked.
 void CodexLink::sendFrame(unsigned char opcode, const std::string &payload)
 {
-    if (fd_ < 0)
+    if (!isOpen())
         return;
     std::string frame;
     frame += static_cast<char>(0x80 | opcode);

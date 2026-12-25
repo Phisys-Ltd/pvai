@@ -1455,22 +1455,29 @@ void CodexBackend::tick(Clock::time_point now)
             lost();
         return;
     }
-    if (!retryDue(now))
-        return;
-    if (!link_.open()) {
-        // A server that keeps failing is asked less often: 10 s, 20 s, 30 s.
-        nextTry_ = now + kRetry * std::min(++openFailures_, 3);
-        if (!lastStart_ || now - *lastStart_ > std::chrono::minutes(1)) {
-            lastStart_ = now;
-            spawnDetached(homeDir(), {bin_, "app-server", "daemon", "start"});
-            nextTry_ = now + std::chrono::seconds(3);
-        }
+    if (link_.upgrading()) {
+        // service() reads the answer; here only the time it may take.
+        if (now >= link_.upgradeBy())
+            openFailed(now);
         return;
     }
-    openFailures_ = 0;
-    ready_ = false;
-    initialize({{"clientInfo", {{"name", "pvai"}, {"title", "PhiVoice AI"}, {"version", kVersion}}},
-                {"capabilities", {{"experimentalApi", true}}}});
+    if (!retryDue(now))
+        return;
+    if (!link_.open())
+        openFailed(now);
+}
+
+// No app server, or one that did not answer the upgrade.
+void CodexBackend::openFailed(Clock::time_point now)
+{
+    link_.close();
+    // A server that keeps failing is asked less often: 10 s, 20 s, 30 s.
+    nextTry_ = now + kRetry * std::min(++openFailures_, 3);
+    if (!lastStart_ || now - *lastStart_ > std::chrono::minutes(1)) {
+        lastStart_ = now;
+        spawnDetached(homeDir(), {bin_, "app-server", "daemon", "start"});
+        nextTry_ = now + std::chrono::seconds(3);
+    }
 }
 
 void CodexBackend::initialized(const json &result)
@@ -1505,7 +1512,7 @@ std::optional<Clock::time_point> CodexBackend::deadline() const
 {
     if (bin_.empty())
         return std::nullopt;
-    auto next = link_.isOpen() ? nextRescan_ : nextTry_;
+    auto next = link_.isOpen() ? nextRescan_ : link_.upgrading() ? link_.upgradeBy() : nextTry_;
     if (auth_.active)
         next = std::min(next, auth_.sent ? auth_.until : std::min(auth_.until, auth_.connectBy));
     if (const auto call = callDeadline())
@@ -1527,6 +1534,17 @@ void CodexBackend::onLost()
 
 void CodexBackend::service()
 {
+    if (link_.upgrading()) {
+        const CodexLink::Upgrade answer = link_.upgrade();
+        if (answer == CodexLink::Upgrade::failed)
+            openFailed(Clock::now());
+        if (answer != CodexLink::Upgrade::done)
+            return;
+        openFailures_ = 0;
+        ready_ = false;
+        initialize({{"clientInfo", {{"name", "pvai"}, {"title", "PhiVoice AI"}, {"version", kVersion}}},
+                    {"capabilities", {{"experimentalApi", true}}}});
+    }
     std::vector<json> messages;
     const bool alive = link_.read(messages);
     for (const auto &message : messages) {

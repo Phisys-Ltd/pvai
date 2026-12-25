@@ -774,6 +774,26 @@ int main(int argc, char **argv)
         }
     }
 
+    // A handshake that throws is closed; the daemon goes on.
+    {
+        stopDaemon();
+        startDaemon({{"PVAI_TEST_THROW", "handshake"}});
+        const int fd = sys::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in to{};
+        to.sin_family = AF_INET;
+        to.sin_port = htons(static_cast<uint16_t>(g_port));
+        to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        check(sys::connect(fd, reinterpret_cast<sockaddr *>(&to), sizeof to) == 0, "throwing handshake: connected");
+        (void)sys::write(fd, "x", 1);
+        pvai::pollfd closed{fd, POLLIN, 0};
+        char byte;
+        check(::poll(&closed, 1, 3000) == 1 && sys::read(fd, &byte, 1) <= 0, "throwing handshake: its connection is closed");
+        sys::close(fd);
+        LineClient local;
+        local.send({{"type", "hello"}, {"client", "cli"}, {"protocol", 2}});
+        check(!local.next("welcome").empty(), "throwing handshake: the daemon still answers");
+    }
+
     stopDaemon();
 #ifdef _WIN32
     // The log file must be closed for the test home to go (Windows removes

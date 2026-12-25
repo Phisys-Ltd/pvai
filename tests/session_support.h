@@ -257,6 +257,7 @@ public:
         loadedMore_.erase(std::remove(loadedMore_.begin(), loadedMore_.end(), id), loadedMore_.end());
     }
 
+    std::atomic<int> upgradeDelayMs{0}; // the next WebSocket upgrades are answered this much later
     std::atomic<int> threadListCalls{0};
     std::atomic<int> rejectTurn{0}; // turn/start answers an error: 1 a model the account may not use, 2 a login problem
     std::atomic<bool> holdTurn{false};     // turn/start is not answered
@@ -285,6 +286,7 @@ protected:
         char c;
         while (request.find("\r\n\r\n") == std::string::npos && sys::read(fd, &c, 1) == 1)
             request += c;
+        std::this_thread::sleep_for(std::chrono::milliseconds(upgradeDelayMs.load()));
         const std::string reply = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n";
         (void)sys::write(fd, reply.data(), reply.size());
     }

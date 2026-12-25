@@ -154,6 +154,9 @@ struct ChildOptions {
     bool newSession = false; // setsid
     bool ownGroup = false;   // setpgid(0, 0), so that kill(-pid) reaches the child and its children
     bool dropEnv = true;     // dropClaudeEnvironment() first
+    // For a server only this process can talk to: the child gets SIGTERM when
+    // this process dies, however it dies. Linux only; not with `detach`.
+    bool endWithParent = false;
     std::vector<std::pair<std::string, std::string>> env; // set after that
     Stdio in, out, err;
     // The child's terminal: a pseudo-terminal of this size, its master in

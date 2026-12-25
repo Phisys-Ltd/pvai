@@ -471,6 +471,8 @@ bool KimiLink::open(const std::string &program, const std::vector<std::string> &
     // A group of its own (on Windows a job): close() ends what the agent started too.
     options.newSession = true;
     options.ownGroup = true;
+    // A new daemon cannot reach it again (its stdio is this one's socket).
+    options.endWithParent = true;
     options.cwd = homeDir();
     options.in = options.out = Stdio::descriptor(pair[1]);
     options.err = Stdio::append(log);

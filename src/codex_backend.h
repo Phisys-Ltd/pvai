@@ -231,6 +231,7 @@ private:
     bool subagentEvent(const std::string &method, const json &params);
 
     CodexLink link_;
+    void openFailed(Clock::time_point now);
     int openFailures_ = 0;
     Clock::time_point nextRescan_ = Clock::now();
     std::optional<Clock::time_point> lastStart_;

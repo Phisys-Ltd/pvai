@@ -11,6 +11,7 @@
 #else
 #include <pwd.h>
 #if defined(__linux__)
+#include <sys/prctl.h>
 #include <sys/random.h>
 #endif
 #ifdef __APPLE__
@@ -729,9 +730,16 @@ void redirect(const Stdio &stdio, int target)
 }
 
 // What the child does between fork and exec.
-[[noreturn]] void runChild(const ChildOptions &options)
+[[noreturn]] void runChild(const ChildOptions &options, [[maybe_unused]] pid_t parent)
 {
     resetChildSignals();
+#ifdef __linux__
+    if (options.endWithParent) {
+        ::prctl(PR_SET_PDEATHSIG, SIGTERM);
+        if (::getppid() != parent) // it died before that took effect
+            ::_exit(0);
+    }
+#endif
     if (options.newSession || options.detach)
         ::setsid();
     if (options.detach && ::fork() != 0)
@@ -759,6 +767,7 @@ void redirect(const Stdio &stdio, int target)
 
 pid_t spawnChild(const ChildOptions &options)
 {
+    const pid_t parent = ::getpid();
     pid_t pid;
     if (options.ptyMaster) {
         winsize size{};
@@ -769,7 +778,7 @@ pid_t spawnChild(const ChildOptions &options)
         pid = ::fork();
     }
     if (pid == 0)
-        runChild(options);
+        runChild(options, parent);
     if (pid > 0 && options.detach) {
         sys::waitpid(pid, nullptr, 0);
         return 0;

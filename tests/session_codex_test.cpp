@@ -833,6 +833,22 @@ int main(int argc, char **argv)
         check(!has("t-new"), "and its id leaves codex-threads.json: " + ownIds().dump());
     }
 
+    // ---- An app server that is slow to answer the upgrade is waited for, and holds nothing up.
+    {
+        daemon.stop();
+        codex.clearReceived();
+        codex.upgradeDelayMs = 1500;
+        daemon.start(g_pvai, appPort, 0, true);
+        const auto asked = std::chrono::steady_clock::now();
+        LineClient b;
+        b.send(app());
+        check(!b.next("welcome").empty(), "codex: welcome while the upgrade is pending");
+        const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - asked).count();
+        check(took < 350, "codex: and at once: " + std::to_string(took) + " ms");
+        check(!codex.call("initialize", {}, 6000).is_null(), "codex: a server that takes 1.5 s is connected to");
+        codex.upgradeDelayMs = 0;
+    }
+
 
     daemon.stop();
     return finish();

@@ -459,7 +459,7 @@ int main(int argc, char **argv)
         check(noClear.value("reason", "") == "not-supported", "an older wrapper cannot clear: " + noClear.dump());
     }
 
-#ifdef __linux__
+#ifndef _WIN32
     // ---- A `pvai run` that is killed leaves its files; the next daemon removes them (PVAI_STALE_SWEEP: after 2 s).
     {
         const std::string id = "w0000dead", base = runtimeDir() + "/" + id;

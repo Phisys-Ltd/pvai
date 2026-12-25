@@ -580,9 +580,9 @@ bool Store::save()
         dirty_ = false;
         return true;
     }
-    AtomicOptions options;
-    options.sync = false;
-    if (writeAtomically(path_, text, options) != Written::Ok)
+    // Synced (the default): this is the file a power cut must leave behind. It
+    // is written only when its content changed.
+    if (writeAtomically(path_, text) != Written::Ok)
         return false;
     written_ = text;
     dirty_ = false;

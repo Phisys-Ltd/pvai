@@ -7,6 +7,7 @@
 #include "common.h"
 #include "rpc_backend.h"
 
+#include <chrono>
 #include <string>
 #include <vector>
 
@@ -23,11 +24,19 @@ public:
     CodexLink(const CodexLink &) = delete;
     CodexLink &operator=(const CodexLink &) = delete;
 
-    // Connects and upgrades to a WebSocket (a local socket, waits half a
-    // second at most); false when no app server listens.
+    // Connects to a local socket and asks for the WebSocket upgrade, without
+    // waiting; false when no app server listens. isOpen() only once upgrade()
+    // has read the answer.
     bool open();
     void close() override;
-    bool isOpen() const override { return fd_ >= 0; }
+    bool isOpen() const override { return fd_ >= 0 && !upgrading_; }
+    bool upgrading() const { return upgrading_; }
+    // Reads what there is of the answer: `failed` when the server refuses or
+    // hangs up.
+    enum class Upgrade { pending, done, failed };
+    Upgrade upgrade();
+    // When an answer that has not come counts as failed.
+    std::chrono::steady_clock::time_point upgradeBy() const { return upgradeBy_; }
     int fd() const override { return fd_; }
     bool wantsWrite() const override { return !out_.empty(); }
 
@@ -50,6 +59,8 @@ private:
     std::string in_;
     std::string out_;
     std::string message_; // a fragmented message so far
+    bool upgrading_ = false;
+    std::chrono::steady_clock::time_point upgradeBy_;
 };
 
 } // namespace pvai

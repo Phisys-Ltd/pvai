@@ -254,6 +254,43 @@ int main(int argc, char **argv)
     }
     check(welcome.value("conversations", false), "welcome.conversations");
 
+#ifdef __linux__
+    // ---- A daemon that is killed takes its Kimi with it; a `pvai run` stays.
+    {
+        daemon.stop();
+        const std::string pidFile = home + "/kimi.pid";
+        // An agent that does not notice its input ending.
+        writeFile(bin + "/kimi", "#!/bin/sh\ncase \"$1\" in\n--version) echo 2.4.1;;\nacp) echo $$ > '" + pidFile + "'; exec sleep 60;;\nesac\n",
+                  true);
+        daemon.start(g_pvai, appPort, 500, true);
+        LineClient b;
+        b.send(app());
+        b.next("welcome");
+        const std::string wrapper = "w0000beef";
+        const pid_t run = spawnProgram(g_pvai, {"run", "--detached", "--id", wrapper, "--", "claude"}, false);
+        check(!waitSession(b, wrapper, [](const json &) { return true; }, 10000).empty(), "a detached Claude session beside it");
+        pid_t agent = 0;
+        for (int i = 0; i < 100 && agent <= 0; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            agent = static_cast<pid_t>(std::atol(readFile(pidFile).c_str()));
+        }
+        check(agent > 0 && !processGone(agent), "the daemon runs kimi acp");
+        ::kill(daemon.pid(), SIGKILL);
+        daemon.wait();
+        check(agent > 0 && processGone(agent, 1500), "kill -9 of the daemon ends it");
+        if (agent > 0)
+            ::kill(agent, SIGKILL); // (when it did not)
+        daemon.start(g_pvai, appPort, 500, true);
+        LineClient c;
+        c.send(app());
+        c.next("welcome");
+        check(!processGone(run) && !waitSession(c, wrapper, [](const json &) { return true; }, 10000).empty(),
+              "while the pvai run stays and comes back to the next daemon");
+        c.send({{"type", "stop"}, {"ref", 301}, {"session", wrapper}});
+        c.next("stopping");
+        check(processGone(run, 10000), "and ends when stopped");
+    }
+#endif
 
     daemon.stop();
     return finish();

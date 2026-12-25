@@ -18,13 +18,25 @@
 #endif
 
 #ifdef __linux__
+#include <atomic>
 #include <pty.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #endif
 
 using namespace pvai;
 using namespace pvai::test;
 namespace fs = std::filesystem;
+
+#ifdef __linux__
+// The test's own fsync, in front of the C library's: counts what reaches the disk.
+static std::atomic<int> g_fsyncs{0};
+extern "C" int fsync(int fd)
+{
+    ++g_fsyncs;
+    return static_cast<int>(::syscall(SYS_fsync, fd));
+}
+#endif
 
 namespace {
 
@@ -93,7 +105,14 @@ void storeTests(const std::string &dir)
         store.ended("w2", false, t0 + 5);  // an unexplained one: stays
         check(store.records().count("w3") == 0 && store.records().count("w2") == 1 && store.find("w2")->endedAt == t0 + 5,
               "store: a normal end leaves, an unexplained one is marked");
+#ifdef __linux__
+        const int synced = g_fsyncs;
         check(store.save(), "store: saved");
+        check(g_fsyncs == synced + 1, "store: and on disk before it takes the old file's place (fsync)");
+        check(store.save() && g_fsyncs == synced + 1, "store: nothing changed, nothing written");
+#else
+        check(store.save(), "store: saved");
+#endif
     }
     {
         Store store(file, "boot-A");

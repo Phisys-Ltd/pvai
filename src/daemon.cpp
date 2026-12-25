@@ -661,8 +661,17 @@ public:
         }
     }
 
-    // Tests only: PVAI_TEST_THROW=<request type, or "job"> makes that handler
-    // throw, as a fault in it would.
+    // guarded(), with the tests' hook under the step's label.
+    template <class F> void step(const std::string &what, F &&body)
+    {
+        guarded(what, [&] {
+            testThrow(what);
+            body();
+        });
+    }
+
+    // Tests only: PVAI_TEST_THROW=<request type, "job", "handshake" or a step's
+    // label> makes that handler throw, as a fault in it would.
     static void testThrow(const std::string &where)
     {
         static const char *wanted = std::getenv("PVAI_TEST_THROW");
@@ -700,7 +709,7 @@ public:
                 fds.push_back({fd, POLLIN, 0});
             if (::poll(fds.data(), fds.size(), nextTimeout()) < 0 && errno != EINTR)
                 return 1;
-            refreshGuests();
+            step("guest list", [&] { refreshGuests(); });
             const auto now = Clock::now();
             for (Session *session : sessions())
                 guarded("session " + session->id() + " tick", [&] { session->tick(now); });
@@ -708,16 +717,16 @@ public:
                 if (fds[firstBackend + i].fd >= 0 && fds[firstBackend + i].revents)
                     guarded(backends_[i]->name() + " service", [&] { backends_[i]->service(); });
             if (fds[0].revents & POLLIN)
-                accept(unixFd_, false);
+                step("accept", [&] { accept(unixFd_, false); });
             if (fds[1].revents & POLLIN)
-                accept(tcpFd_, true, true);
+                step("accept", [&] { accept(tcpFd_, true, true); });
             if (direct_.fd >= 0 && fds[2].fd == direct_.fd && (fds[2].revents & POLLIN))
-                acceptDirect();
+                step("direct accept", [&] { acceptDirect(); });
             if (appFd_ >= 0 && fds[3].fd == appFd_ && (fds[3].revents & POLLIN))
-                accept(appFd_, true, false);
+                step("accept", [&] { accept(appFd_, true, false); });
             for (std::size_t i = firstMdns; i < fds.size(); ++i)
                 if (fds[i].revents) {
-                    mdns_.service();
+                    step("mdns", [&] { mdns_.service(); });
                     break;
                 }
             // Peers, jobs and handshakes may be added or dropped while
@@ -739,7 +748,7 @@ public:
                 if (fds[i].revents)
                     shaking.push_back(&handshakes_[i - firstHandshake]);
             for (Handshake *h : shaking)
-                stepHandshake(*h);
+                shakeHands(*h);
             for (Peer *peer : ready)
                 servicePeer(peer);
             serviceJobs(readable);
@@ -748,27 +757,29 @@ public:
             guarded("setup tick", [&] { setup_->tick(Clock::now()); });
             for (const auto &backend : backends_)
                 guarded(backend->name() + " tick", [&] { backend->tick(Clock::now()); });
-            directTick();
-            forceStopTick();
+            step("connection tick", [&] { directTick(); });
+            step("force stop tick", [&] { forceStopTick(); });
             if (Clock::now() - exeChecked_ >= std::chrono::seconds(30))
-                checkInstalled();
-            mdns_.tick(Clock::now());
-            hashTick();
-            expireProposals();
-            expireKept();
-            sweepSessions();
-            sweepInbox();
-            sweepStaleSessionFiles();
-            shareTick();
-            reap();
-            if (prompts_->dirty() && !prompts_->save())
-                logLine("guest prompts: cannot write " + configDir() + "/guest-prompts.json");
+                step("installed version check", [&] { checkInstalled(); });
+            step("mdns tick", [&] { mdns_.tick(Clock::now()); });
+            step("download hashing", [&] { hashTick(); });
+            step("proposal expiry", [&] { expireProposals(); });
+            step("kept prompt expiry", [&] { expireKept(); });
+            step("session sweep", [&] { sweepSessions(); });
+            step("inbox sweep", [&] { sweepInbox(); });
+            step("stale file sweep", [&] { sweepStaleSessionFiles(); });
+            step("share tick", [&] { shareTick(); });
+            step("peer cleanup", [&] { reap(); });
+            step("guest prompts save", [&] {
+                if (prompts_->dirty() && !prompts_->save())
+                    logLine("guest prompts: cannot write " + configDir() + "/guest-prompts.json");
+            });
             if (sessionsDirty_) {
                 sessionsDirty_ = false;
-                restoreSync();
-                broadcast(sessionsMessage());
+                step("restore sync", [&] { restoreSync(); });
+                step("session list", [&] { broadcast(sessionsMessage()); });
             }
-            restoreTick();
+            step("restore tick", [&] { restoreTick(); });
             if (stopping_) {
                 // What was said goes out before the sockets close.
                 const auto until = Clock::now() + std::chrono::seconds(2);
@@ -1379,42 +1390,57 @@ private:
         for (auto &peer : peers_) {
             if (!peer->download || !peer->download->hash || peer->conn->closing())
                 continue;
-            DownloadState &down = *peer->download;
-            bool failed = false;
-            char chunk[65536];
-            for (std::size_t slice = 0; down.toHash > 0 && slice < kHashSlice && !failed;) {
-                const ssize_t n = sys::read(down.fd, chunk, static_cast<std::size_t>(std::min<unsigned long long>(sizeof chunk, down.toHash)));
-                if (n < 0 && errno == EINTR)
-                    continue;
-                if (n <= 0) {
-                    failed = true; // shorter than it was
-                    break;
-                }
-                down.hash->update(chunk, static_cast<std::size_t>(n));
-                down.toHash -= static_cast<unsigned long long>(n);
-                slice += static_cast<std::size_t>(n);
-            }
-            down.progress = Clock::now();
-            if (!failed && down.toHash == 0) {
-                struct stat after;
-                failed = ::fstat(down.fd, &after) != 0 || after.st_size != down.before.st_size
-                    || after.st_mtime != down.before.st_mtime || ::lseek(down.fd, 0, SEEK_SET) != 0;
-            }
+            // A download that throws loses its connection: it must not stay
+            // "hashing", which keeps the loop from waiting.
+            bool failed = true;
+            guarded("download hashing", [&] {
+                hashSlice(*peer);
+                failed = false;
+            });
             if (failed) {
-                logLine("fetch of " + str(down.header, "session") + " " + str(down.header, "path") + " rejected: read-failed");
-                rejectWith(peer.get(), down.header["ref"], "read-failed", {{"session", down.header["session"]}});
                 peer->conn->closeAfterFlush();
-                down.hash.reset();
-            } else if (down.toHash == 0) {
-                down.header["sha256"] = down.hash->finish();
-                down.hash.reset();
-                down.remaining = down.header["size"].get<unsigned long long>();
-                peer->conn->send(down.header);
-                pumpDownload(peer.get());
-            }
-            if (!peer->conn->flush() || (peer->conn->closing() && !peer->conn->wantsWrite()))
                 dead_.push_back(peer.get());
+            }
         }
+    }
+
+    void hashSlice(Peer &peer)
+    {
+        DownloadState &down = *peer.download;
+        bool failed = false;
+        char chunk[65536];
+        for (std::size_t slice = 0; down.toHash > 0 && slice < kHashSlice && !failed;) {
+            const ssize_t n = sys::read(down.fd, chunk, static_cast<std::size_t>(std::min<unsigned long long>(sizeof chunk, down.toHash)));
+            if (n < 0 && errno == EINTR)
+                continue;
+            if (n <= 0) {
+                failed = true; // shorter than it was
+                break;
+            }
+            down.hash->update(chunk, static_cast<std::size_t>(n));
+            down.toHash -= static_cast<unsigned long long>(n);
+            slice += static_cast<std::size_t>(n);
+        }
+        down.progress = Clock::now();
+        if (!failed && down.toHash == 0) {
+            struct stat after;
+            failed = ::fstat(down.fd, &after) != 0 || after.st_size != down.before.st_size
+                || after.st_mtime != down.before.st_mtime || ::lseek(down.fd, 0, SEEK_SET) != 0;
+        }
+        if (failed) {
+            logLine("fetch of " + str(down.header, "session") + " " + str(down.header, "path") + " rejected: read-failed");
+            rejectWith(&peer, down.header["ref"], "read-failed", {{"session", down.header["session"]}});
+            peer.conn->closeAfterFlush();
+            down.hash.reset();
+        } else if (down.toHash == 0) {
+            down.header["sha256"] = down.hash->finish();
+            down.hash.reset();
+            down.remaining = down.header["size"].get<unsigned long long>();
+            peer.conn->send(down.header);
+            pumpDownload(&peer);
+        }
+        if (!peer.conn->flush() || (peer.conn->closing() && !peer.conn->wantsWrite()))
+            dead_.push_back(&peer);
     }
 
     bool hashing() const
@@ -1556,42 +1582,44 @@ private:
         // A peer may have been marked twice: it is handled once.
         std::sort(dead_.begin(), dead_.end());
         dead_.erase(std::unique(dead_.begin(), dead_.end()), dead_.end());
-        for (Peer *peer : dead_) {
-            // A device that left in the middle of a comparison request.
-            if (attempt_ && attempt_->app == peer->serial)
-                refuseAttempt("cancelled");
-            // A `pvai pair` that gave up closes its window.
-            if (window_ && window_->waiter && window_->waiter == peer->serial) {
-                closeWindow();
-                logLine("pairing window closed");
-            }
-            // The session holds the wrapper's connection: it goes first.
-            if (peer->kind == Kind::Wrapper) {
-                if (const auto found = sessions_.find(peer->sessionId); found != sessions_.end()) {
-                    const std::optional<StartRequest> again = found->second->replacement();
-                    const std::string gone = found->first;
-                    sessionGone(*found->second);
-                    if (!again) { // a replacement takes the session's id and its files
-                        restoreSessionEnded(*found->second);
-                        releaseSession(gone);
-                    }
-                    sessions_.erase(found);
-                    sessionsDirty_ = true;
-                    if (again && claude_) { // a restart that replaces the wrapper
-                        if (!again->resume.empty()) // no `start` of its conversation meanwhile
-                            resuming_[again->id] = {again->resume, Clock::now()};
-                        claude_->start(*again, [this, id = again->id](const std::string &, const std::string &reason) {
-                            if (!reason.empty())
-                                resuming_.erase(id);
-                            logLine(id + (reason.empty() ? ": a new pvai run takes over" : ": no new pvai run: " + reason));
-                        });
+        // One guard each: a peer whose end throws is removed all the same.
+        for (Peer *peer : dead_)
+            guarded("end of a connection", [&] {
+                // A device that left in the middle of a comparison request.
+                if (attempt_ && attempt_->app == peer->serial)
+                    refuseAttempt("cancelled");
+                // A `pvai pair` that gave up closes its window.
+                if (window_ && window_->waiter && window_->waiter == peer->serial) {
+                    closeWindow();
+                    logLine("pairing window closed");
+                }
+                // The session holds the wrapper's connection: it goes first.
+                if (peer->kind == Kind::Wrapper) {
+                    if (const auto found = sessions_.find(peer->sessionId); found != sessions_.end()) {
+                        const std::optional<StartRequest> again = found->second->replacement();
+                        const std::string gone = found->first;
+                        sessionGone(*found->second);
+                        if (!again) { // a replacement takes the session's id and its files
+                            restoreSessionEnded(*found->second);
+                            releaseSession(gone);
+                        }
+                        sessions_.erase(found);
+                        sessionsDirty_ = true;
+                        if (again && claude_) { // a restart that replaces the wrapper
+                            if (!again->resume.empty()) // no `start` of its conversation meanwhile
+                                resuming_[again->id] = {again->resume, Clock::now()};
+                            claude_->start(*again, [this, id = again->id](const std::string &, const std::string &reason) {
+                                if (!reason.empty())
+                                    resuming_.erase(id);
+                                logLine(id + (reason.empty() ? ": a new pvai run takes over" : ": no new pvai run: " + reason));
+                            });
+                        }
                     }
                 }
-            }
-            if (peer->kind == Kind::Process)
-                if (Backend *owner = backend(peer->assistant))
-                    owner->processEnded(peer->serial);
-        }
+                if (peer->kind == Kind::Process)
+                    if (Backend *owner = backend(peer->assistant))
+                        owner->processEnded(peer->serial);
+            });
         std::erase_if(peers_, [&](const auto &p) { return std::find(dead_.begin(), dead_.end(), p.get()) != dead_.end(); });
         dead_.clear();
     }
@@ -2856,9 +2884,7 @@ private:
 
     void saveLabels()
     {
-        AtomicOptions options;
-        options.sync = false;
-        writeAtomically(labelsPath(), savedLabels_.dump(1) + "\n", options);
+        writeAtomically(labelsPath(), savedLabels_.dump(1) + "\n");
     }
 
     void forgetLabel(const std::string &assistant, const std::string &id)
@@ -4144,6 +4170,19 @@ private:
         }
     }
 
+    // A handshake that throws is closed, nothing else.
+    void shakeHands(Handshake &h)
+    {
+        bool failed = true;
+        guarded("handshake of " + h.address, [&] {
+            testThrow("handshake");
+            stepHandshake(h);
+            failed = false;
+        });
+        if (failed)
+            h.done = true;
+    }
+
     void stepHandshake(Handshake &h)
     {
         switch (h.accept->step()) {
@@ -5417,8 +5456,8 @@ private:
         const auto now = Clock::now();
         for (auto &h : handshakes_)
             if (!h.done && now >= h.deadline) {
+                h.done = true; // first: a timed out one must not stay
                 directFailure(h.address, "handshake timed out");
-                h.done = true;
             }
         std::erase_if(handshakes_, [](const Handshake &h) { return h.done; });
         for (auto &peer : peers_) {

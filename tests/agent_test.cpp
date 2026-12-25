@@ -636,5 +636,13 @@ int main(int argc, char **argv)
         next.send(hello());
         check(!next.next("welcome").empty(), "the daemon survived the job callback");
     }
+    // ---- Nor does a fault in one of the loop's own steps, here one that throws on every turn.
+    for (const char *step : {"proposal expiry", "share tick", "restore tick", "peer cleanup", "connection tick"}) {
+        DaemonProcess d;
+        d.start(g_pvai, appPort + 7, 300, false, {{"PVAI_CODEX", ""}, {"PVAI_TEST_THROW", step}});
+        LineClient c;
+        c.send(hello());
+        check(!c.next("welcome").empty(), std::string(step) + " throws: the daemon still answers");
+    }
     return finish();
 }
