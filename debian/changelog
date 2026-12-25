@@ -1,3 +1,19 @@
+pvai (0.15.0-1) trixie; urgency=medium
+
+  * The protocol has a version: apps send hello.protocol (absent counts as 1), the daemon answers welcome.protocol 2 and refuses a version below its minimum with error protocol; older apps keep working.
+  * A start of a Claude Code conversation that already runs, starts or is being restored (also named by --resume ID in the arguments) is rejected with already-running, and a restore of a conversation a start has taken fails that item, so that two processes no longer write one transcript after a reboot; the log names who asked for a start.
+  * A model's weekly limit leaves the session idle with one limited notice instead of busy; a queue entry that Claude Code only records no longer ends a limit; a session back in busy after an answered screen dialog goes idle after 30 s of a free prompt; the log names a screen dialog's options and the chosen one.
+  * For the app: attention stuck carries held: true when the prompt stays in Claude Code's own queue; a tool entry and its result in the history carry the same call id.
+  * Agent messages: the sender is checked, and a body line that reads as a message header or a spoken prompt is quoted.
+  * Pairing: a wrong proof or a refused or timed-out comparison request no longer closes the window (the eighth wrong proof does); accepting or denying a request names its code.
+  * Robustness: deeply nested lines are refused instead of overflowing the stack, no more spinning on a held-back timer or crash on unreadable folders, calls to Codex and Kimi time out, ending a Kimi session ends the agent's process group, and state files are written atomically (ones that do not parse are kept as .corrupt).
+  * When the installed pvai is another version than the running daemon, welcome.installedVersion tells the app and the commands say so on stderr; a pvai run newer than the daemon is not stale; pvai daemon with a mistyped word is a usage error.
+  * A command started with another runtime directory (XDG_RUNTIME_DIR) no longer starts the installed service; it starts a daemon of its own there.
+  * Packaging: third-party notices ship with every package; one RPM spec (built on RHEL 9) serves the RPM distributions and puts the firewalld service and the fail2ban filter and jail in place.
+  * The skill gives a file to open as a markdown link.
+
+ -- Marius Schumacher <marius.schumacher@phisys.com>  Fri, 25 Dec 2026 11:31:30 +0100
+
 pvai (0.14.0-1) trixie; urgency=medium
 
   * Second server identity, ECDSA P-256 (fp2 in pairing and share links, the mDNS TXT and listen/share output), for clients that cannot do Ed25519 (the Mac App Store app on Network.framework); existing Ed25519 pairings are kept.

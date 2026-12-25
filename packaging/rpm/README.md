@@ -15,11 +15,11 @@ the source RPM from a checkout.
 
 In a `rockylinux:9` container. `json-devel` comes from EPEL and `ninja-build`
 from CRB, so both must be enabled. From the top of a checkout (replace
-`0.14.0` by the spec's `Version`):
+`0.15.0` by the spec's `Version`):
 
 ```
 mkdir -p /tmp/pvai-rpm
-git archive --prefix=pvai-0.14.0/ -o /tmp/pvai-rpm/pvai-0.14.0.tar.gz HEAD
+git archive --prefix=pvai-0.15.0/ -o /tmp/pvai-rpm/pvai-0.15.0.tar.gz HEAD
 cp packaging/rpm/pvai.spec /tmp/pvai-rpm/
 podman run --rm -v /tmp/pvai-rpm:/w:Z rockylinux:9 bash -ec '
     dnf -y install rpm-build dnf-plugins-core epel-release
