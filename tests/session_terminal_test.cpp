@@ -459,6 +459,36 @@ int main(int argc, char **argv)
         check(noClear.value("reason", "") == "not-supported", "an older wrapper cannot clear: " + noClear.dump());
     }
 
+#ifdef __linux__
+    // ---- A `pvai run` that is killed leaves its files; the next daemon removes them (PVAI_STALE_SWEEP: after 2 s).
+    {
+        const std::string id = "w0000dead", base = runtimeDir() + "/" + id;
+        const pid_t killed = spawnProgram(g_pvai, {"run", "--detached", "--id", id, "--", "claude"}, false);
+        check(!waitSession(a, id, [](const json &) { return true; }, 10000).empty(), "stale files: a detached session registers");
+        for (int i = 0; i < 100 && claudePidOf(id) == 4242; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        hook(id, {{"hook_event_name", "SessionStart"}, {"session_id", "stale-1"}, {"source", "startup"}});
+        for (int i = 0; i < 100 && !fs::exists(base + ".claude"); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        ::kill(killed, SIGKILL);
+        check(processGone(killed, 3000), "stale files: its pvai run is killed");
+        check(fs::exists(base + ".sock") && fs::exists(base + ".claude"), "stale files: and leaves its socket and .claude file");
+        daemon.stop();
+        const int saved = ::dup(STDERR_FILENO);
+        const int logFd = ::open(daemonLog.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
+        if (logFd >= 0)
+            ::dup2(logFd, STDERR_FILENO);
+        sys::close(logFd);
+        daemon.start(g_pvai, fixture.appPort, 500, true, {{"PVAI_STALE_SWEEP", "2"}});
+        ::dup2(saved, STDERR_FILENO);
+        sys::close(saved);
+        for (int i = 0; i < 100 && (fs::exists(base + ".sock") || fs::exists(base + ".claude")); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        check(!fs::exists(base + ".sock") && !fs::exists(base + ".claude"), "stale files: the next daemon removes them");
+        check(readFile(daemonLog).find("removed the files of 1 dead session(s): " + id) != std::string::npos, "stale files: and logs it");
+        check(fs::exists(daemonSocket()) && fs::exists(appSocket()), "stale files: its own sockets stay");
+    }
+#endif
 
     daemon.stop();
     return finish();

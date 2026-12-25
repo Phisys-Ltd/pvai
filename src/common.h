@@ -7,9 +7,11 @@
 #include "sys.h"
 
 #include <cctype>
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -174,6 +176,12 @@ bool readAvailable(int fd, std::string &out, std::size_t cap = std::string::npos
 // connect, which then fails instead of waiting for room at the server.
 int connectUnix(const std::string &path, bool nonBlocking = false);
 int listenUnix(const std::string &path);  // -1 on failure
+// Removes what a `pvai run` that crashed or was cut off by a reboot left in
+// `dir`: `<id>.sock` and `<id>.claude` of a session that is not in
+// `registered`, both at least `minAge` old, nobody answering on the socket.
+// Only ids pvai makes itself (`w` and eight hex digits) are looked at.
+// Returns the ids something was removed of.
+std::vector<std::string> removeStaleSessionFiles(const std::string &dir, const std::set<std::string> &registered, std::chrono::seconds minAge);
 int listenTcp(const std::string &address, int port);
 void keepAlive(int fd); // SO_KEEPALIVE: a dead network path ends the connection
 void setNonBlocking(int fd);

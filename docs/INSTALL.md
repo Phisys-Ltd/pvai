@@ -540,7 +540,9 @@ Then the program:
   `pkill -f '^pvai daemon'; pvai token >/dev/null`.
   Its log is `daemon.log` in `$XDG_RUNTIME_DIR/pvai/` (without
   `XDG_RUNTIME_DIR`: `/run/user/<uid>/pvai/` where that directory exists,
-  else, as on macOS, `$TMPDIR/pvai-<uid>/`).
+  else, as on macOS, `$TMPDIR/pvai-<uid>/`). Since 0.15.0 the daemon removes
+  the `<id>.sock` and `<id>.claude` files that a `pvai run` which crashed or was
+  cut off by a reboot left there.
 - **The daemon dies when the ssh connection ends.** On systems where
   logind kills a user's processes at logout (`KillUserProcesses=yes`),
   allow them to linger: `sudo loginctl enable-linger USER`.

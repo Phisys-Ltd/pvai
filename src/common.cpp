@@ -20,6 +20,9 @@
 #endif
 #endif
 
+#include <algorithm>
+#include <ctime>
+#include <map>
 #include <cerrno>
 #include <climits>
 #include <cstdio>
@@ -833,6 +836,67 @@ int listenUnix(const std::string &path)
     }
     ::chmod(path.c_str(), 0600);
     return fd;
+}
+
+namespace {
+
+// How long ago `path` was last written; nullopt when that cannot be told.
+std::optional<std::chrono::seconds> fileAge(const std::string &path)
+{
+#ifdef _WIN32
+    // A socket file is a reparse point there, which stat() may fail to follow: ask for the entry itself.
+    WIN32_FILE_ATTRIBUTE_DATA data;
+    if (!GetFileAttributesExW(sys::widen(path).c_str(), GetFileExInfoStandard, &data))
+        return std::nullopt;
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    const auto ticks = [](const FILETIME &t) { return (static_cast<long long>(t.dwHighDateTime) << 32) | t.dwLowDateTime; };
+    return std::chrono::seconds((ticks(now) - ticks(data.ftLastWriteTime)) / 10000000); // ticks of 100 ns
+#else
+    struct stat st{};
+    if (::lstat(path.c_str(), &st) != 0)
+        return std::nullopt;
+    return std::chrono::seconds(std::time(nullptr) - st.st_mtime);
+#endif
+}
+
+bool socketAnswers(const std::string &path)
+{
+    errno = 0;
+    const int fd = connectUnix(path, true);
+    if (fd < 0)
+        return errno == EAGAIN; // a listener too busy to take another connection
+    sys::close(fd);
+    return true;
+}
+
+} // namespace
+
+std::vector<std::string> removeStaleSessionFiles(const std::string &dir, const std::set<std::string> &registered, std::chrono::seconds minAge)
+{
+    std::map<std::string, std::vector<std::string>> files; // id -> its files
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::filesystem::path name = it->path().filename();
+        const std::string suffix = name.extension().string(), id = name.stem().string();
+        if ((suffix == ".sock" || suffix == ".claude") && id.size() == 9 && id[0] == 'w' && isLowerHex(std::string_view(id).substr(1)))
+            files[id].push_back(dir + "/" + id + suffix);
+    }
+    std::vector<std::string> removed;
+    for (const auto &[id, paths] : files) {
+        const bool young = std::any_of(paths.begin(), paths.end(), [&](const std::string &path) {
+            const auto age = fileAge(path);
+            return !age || *age < minAge;
+        });
+        if (registered.count(id) || young || socketAnswers(dir + "/" + id + ".sock"))
+            continue;
+        bool any = false;
+        for (const auto &path : paths)
+            any = ::unlink(path.c_str()) == 0 || any;
+        if (any)
+            removed.push_back(id);
+    }
+    return removed;
 }
 
 int listenTcp(const std::string &host, int port)

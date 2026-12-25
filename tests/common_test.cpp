@@ -300,6 +300,57 @@ int main(int, char **argv)
         ::setenv("XDG_RUNTIME_DIR", home.runtime.c_str(), 1);
     }
 
+    // ---- removeStaleSessionFiles: what a dead `pvai run` left goes, everything else stays.
+    {
+        const std::string dir = home.path + "/stale";
+        fs::create_directories(dir);
+        auto file = [&](const std::string &name) { std::ofstream(dir + "/" + name) << "{}\n"; };
+        // A socket file nobody listens on, as a killed process leaves it.
+        auto deadSocket = [&](const std::string &name) {
+            const int fd = listenUnix(dir + "/" + name);
+            if (fd >= 0)
+                sys::close(fd);
+        };
+        // By name in the listing: Windows may refuse to stat a socket file.
+        auto there = [&](const std::string &name) {
+            for (const auto &entry : fs::directory_iterator(dir))
+                if (entry.path().filename().string() == name)
+                    return true;
+            return false;
+        };
+        const std::vector<std::string> others = {"daemon.lock", "daemon.log", "notes.claude", "w1234.claude", "w0000000g.claude",
+                                                 "w00000001.log", "w00000001.claude.Ab12cd"};
+        for (const auto &name : others)
+            file(name);
+        deadSocket("daemon.sock");
+        deadSocket("app.sock");
+        deadSocket("w00000001.sock"); // both files
+        file("w00000001.claude");
+        deadSocket("w00000002.sock"); // the socket only
+        file("w00000003.claude");     // the .claude only: a terminal session
+        const int live = listenUnix(dir + "/w00000004.sock");
+        check(live >= 0, "a listening session socket");
+        file("w00000004.claude");
+        file("w00000005.claude"); // a session the daemon has
+        std::this_thread::sleep_for(std::chrono::milliseconds(3100));
+        deadSocket("w00000006.sock"); // just written: a `pvai run` that is starting
+        file("w00000006.claude");
+        const auto removed = removeStaleSessionFiles(dir, {"w00000005"}, std::chrono::seconds(2));
+        check(removed == std::vector<std::string>{"w00000001", "w00000002", "w00000003"}, "stale: the three dead sessions are removed");
+        check(!there("w00000001.sock") && !there("w00000001.claude") && !there("w00000002.sock") && !there("w00000003.claude"),
+              "stale: both suffixes, also when only one of the two exists");
+        check(there("w00000004.sock") && there("w00000004.claude"), "stale: a live listener keeps its files");
+        check(there("w00000005.claude"), "stale: a registered session keeps its file");
+        check(there("w00000006.sock") && there("w00000006.claude"), "stale: a young pair stays");
+        bool kept = there("daemon.sock") && there("app.sock");
+        for (const auto &name : others)
+            kept = kept && there(name);
+        check(kept, "stale: the daemon's files and unrelated names stay");
+        check(removeStaleSessionFiles(dir, {"w00000005"}, std::chrono::seconds(60)).empty(), "stale: nothing more to remove");
+        if (live >= 0)
+            sys::close(live);
+    }
+
 #ifdef __linux__
     // ---- A CLI with a runtime directory of its own does not start an installed unit: a fake systemctl records its calls.
     if (fs::is_directory("/run/systemd/system")) {

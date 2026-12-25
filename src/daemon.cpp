@@ -333,6 +333,26 @@ constexpr std::size_t kMaxHandshakesPerAddress = 4;
 constexpr unsigned long long kMaxDrain = 16ull * 1024 * 1024;
 constexpr auto kInboxSweep = std::chrono::hours(1);
 
+// The files a `pvai run` that died left in the runtime directory: removed once
+// they are `age` old, by a pass `first` after the daemon's start and then
+// `every` so often (PVAI_STALE_SWEEP seconds replaces all three, for tests).
+// Not right at the start: a terminal session has only its `.claude` file, and
+// its wrapper needs a few seconds to register with a new daemon.
+struct StaleSweep {
+    std::chrono::seconds first, every, age;
+};
+
+StaleSweep staleSweep()
+{
+    static const StaleSweep sweep = [] {
+        const char *text = std::getenv("PVAI_STALE_SWEEP");
+        if (const long seconds = text ? std::atol(text) : 0; seconds > 0)
+            return StaleSweep{std::chrono::seconds(seconds), std::chrono::seconds(seconds), std::chrono::seconds(seconds)};
+        return StaleSweep{std::chrono::minutes(1), std::chrono::minutes(10), std::chrono::minutes(5)};
+    }();
+    return sweep;
+}
+
 // An upload connection that sends nothing for this long is short (60 s;
 // PVAI_UPLOAD_IDLE seconds overrides it, for tests).
 std::chrono::seconds uploadIdle()
@@ -589,6 +609,7 @@ public:
         cleanInbox(kInboxLife);
         clearOutbox(); // proposals live in memory only: no copy outlives the daemon
         nextSweep_ = Clock::now() + inboxSweepEvery();
+        nextStaleSweep_ = Clock::now() + staleSweep().first;
     }
 
     // One step of the loop that reads what other programs wrote (a transcript,
@@ -693,6 +714,7 @@ public:
             expireKept();
             sweepSessions();
             sweepInbox();
+            sweepStaleSessionFiles();
             shareTick();
             reap();
             if (prompts_->dirty() && !prompts_->save())
@@ -1397,6 +1419,23 @@ private:
                 return std::string();
             },
             std::chrono::minutes(10), [this](int, const std::string &) { sweeping_ = false; });
+    }
+
+    void sweepStaleSessionFiles()
+    {
+        if (Clock::now() < nextStaleSweep_)
+            return;
+        nextStaleSweep_ = Clock::now() + staleSweep().every;
+        std::set<std::string> registered;
+        for (const auto &entry : sessions_)
+            registered.insert(entry.first);
+        const std::vector<std::string> removed = removeStaleSessionFiles(runtimeDir(), registered, staleSweep().age);
+        if (removed.empty())
+            return;
+        std::string ids;
+        for (const auto &id : removed)
+            ids += " " + id;
+        logLine("removed the files of " + std::to_string(removed.size()) + " dead session(s):" + ids);
     }
 
     // A directory that goes: renamed away at once (it is no inbox or proposal
@@ -3739,6 +3778,7 @@ private:
             take(kept_.front().expires);
         take(restoreDeadline());
         take(nextSweep_);
+        take(nextStaleSweep_);
         if (!next)
             return -1;
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(*next - Clock::now()).count();
@@ -5369,6 +5409,7 @@ private:
     unsigned long long keptSeq_ = 0;
     bool sessionsDirty_ = false;
     Clock::time_point nextSweep_; // the next pass over the inbox
+    Clock::time_point nextStaleSweep_; // the next pass over the runtime directory
     unsigned long long serial_ = 0;
     std::vector<std::unique_ptr<Backend>> backends_;
     ClaudeBackend *claude_ = nullptr; // its sessions come from wrappers
