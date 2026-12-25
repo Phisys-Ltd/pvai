@@ -11,8 +11,18 @@ pvai (0.15.0-1) trixie; urgency=medium
   * A command started with another runtime directory (XDG_RUNTIME_DIR) no longer starts the installed service; it starts a daemon of its own there.
   * Packaging: third-party notices ship with every package; one RPM spec (built on RHEL 9) serves the RPM distributions and puts the firewalld service and the fail2ban filter and jail in place.
   * The skill gives a file to open as a markdown link.
+  * The daemon removes the socket and state files that a pvai run which crashed or was cut off by a reboot left in the runtime directory (a minute after its start, then every ten).
+  * Files: fetch protects more places (package and cloud credentials, password stores, browser and mail profiles; on Windows the AppData stores under any spelling of the path), and pvai propose --file refuses the same files with not-allowed; a guest's prompt line that reads as a message header or a spoken prompt is quoted.
+  * Names, labels and upload names lose hidden control and direction characters; log lines show control characters as escapes; the local token and the comparison code are compared in constant time.
+  * More robustness: a fault in any step of the daemon's loop ends that connection and not the daemon; restore.json and labels.json are synced to disk; a hanging Codex app-server no longer stalls the daemon; Kimi ends with its daemon on Linux; a new session id is never one in use; daemon.log is rotated while the daemon runs; a second identity that cannot be loaded is named in the log.
+  * Claude Code: a /clear, /resume or compaction while a prompt is being typed no longer types it twice; an answer containing an ellipsis before a bracket no longer counts as working; conversations are found for folders with umlauts, emoji or very long paths.
+  * Windows: a restore opens the session in a console window of its own (the default terminal shows it) and no folder, label or argument is read by cmd; the boot identity is the boot count with the sign-in time, so a clock change is no reboot and a sign-out or a shutdown with Fast Startup is one.
+  * Commands: pvai propose and pvai send take everything after -- as text; an option without its value is an error; a restart leaves a newer pvai run alone; the first spoken sentence no longer ends at a colon; pvai log reads only what it shows.
+  * Direct access: an address blocked after repeated refusals no longer shuts out paired devices that share it (an ssh tunnel, a port forward, one router): they log in as always, and only devices that are not paired are refused there, also in a pairing window.
+  * Files: protected files and directories are also recognised by file identity on every system (another spelling of the path such as /System/Volumes/Data on macOS, or a hard link to a protected file); more places are protected (database and build-tool credentials, on macOS app containers, mail, messages, more browsers, Claude's application data and signing keys); a fetch or download whose last bytes went out late no longer keeps its connection open for a minute.
+  * Builds: release builds carry hardening flags (stack protector, checked standard containers, fortify, position-independent, read-only relocations); the static Linux build pins its Alpine release.
 
- -- Marius Schumacher <marius.schumacher@phisys.com>  Fri, 25 Dec 2026 11:31:30 +0100
+ -- Marius Schumacher <marius.schumacher@phisys.com>  Fri, 25 Dec 2026 17:00:00 +0100
 
 pvai (0.14.0-1) trixie; urgency=medium
 
