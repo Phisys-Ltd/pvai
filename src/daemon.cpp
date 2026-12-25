@@ -112,6 +112,37 @@ std::string realOr(const std::string &path)
     return ::realpath(path.c_str(), buf) ? std::string(buf) : path;
 }
 
+// Whether `real` or a directory above it is one of `paths` by file identity:
+// another spelling of a path (a UNC path to this machine, a macOS firmlink
+// under /System/Volumes/Data) is not another file.
+bool sameFileAsOne(const std::string &real, const std::vector<std::string> &paths)
+{
+    std::set<std::pair<std::uint64_t, std::uint64_t>> protectedFiles;
+    std::uint64_t device = 0, file = 0;
+    // 0 and all ones: a file system that gives no identity.
+    for (const std::string &path : paths)
+        if (sys::fileIdentity(path, device, file) && file != 0 && file != ~std::uint64_t{0})
+            protectedFiles.emplace(device, file);
+    for (std::string at = real; !at.empty();) {
+#ifdef _WIN32
+        if (at.back() == ':') // a drive
+            break;
+#endif
+        if (sys::fileIdentity(at, device, file) && protectedFiles.count({device, file}))
+            return true;
+        const std::size_t slash = at.find_last_of('/');
+#ifdef _WIN32
+        if (slash == std::string::npos || slash < 2) // "//" of a UNC path is no directory
+            break;
+#else
+        if (slash == std::string::npos || slash == 0) // "/" itself is never listed
+            break;
+#endif
+        at.resize(slash);
+    }
+    return false;
+}
+
 #ifdef _WIN32
 // A known folder of the profile, forward slashes; empty when there is none.
 std::string profileFolder(REFKNOWNFOLDERID id)
@@ -128,8 +159,7 @@ std::string profileFolder(REFKNOWNFOLDERID id)
 // more under the profile folder: HOME, which homeDir() prefers, may point elsewhere.
 void addWindowsProtected(std::vector<std::string> &paths, const std::string &home)
 {
-    for (const char *name : {"/.gcm", "/.m2/settings.xml", "/.terraform.d"})
-        paths.push_back(home + name);
+    paths.push_back(home + "/.gcm");
     std::string profile = home;
     if (const char *env = std::getenv("USERPROFILE"); env && *env)
         profile = sys::slashes(env);
@@ -157,27 +187,6 @@ void addWindowsProtected(std::vector<std::string> &paths, const std::string &hom
                              "Microsoft/Credentials", "Microsoft/Vault", "Microsoft/TokenBroker", "Microsoft/Outlook", "Microsoft/Olk",
                              "Packages/MSTeams_8wekyb3d8bbwe"})
         paths.push_back(local + "/" + name);
-}
-
-// Whether `real` or a directory above it is one of `paths` by file identity: a
-// UNC path to this machine (\\localhost\D$\...) has another prefix, not another file.
-bool sameFileAsOne(const std::string &real, const std::vector<std::string> &paths)
-{
-    std::set<std::pair<std::uint64_t, std::uint64_t>> protectedFiles;
-    std::uint64_t device = 0, file = 0;
-    // 0 and all ones: a file system that gives no identity.
-    for (const std::string &path : paths)
-        if (sys::fileIdentity(path, device, file) && file != 0 && file != ~std::uint64_t{0})
-            protectedFiles.emplace(device, file);
-    for (std::string at = real; !at.empty() && at.back() != ':';) {
-        if (sys::fileIdentity(at, device, file) && protectedFiles.count({device, file}))
-            return true;
-        const std::size_t slash = at.find_last_of('/');
-        if (slash == std::string::npos || slash < 2)
-            break;
-        at.resize(slash);
-    }
-    return false;
 }
 
 // The same dot entries in the homes of a WSL distribution
@@ -210,8 +219,9 @@ bool inWslHome(const std::string &real, const std::string &home, const std::vect
 // Files and directories fetch never serves, wherever they lie (also inside a
 // working directory, also when a session printed them), and `propose` never
 // takes as an attachment. The list guards against an agent being talked into
-// sending a known file, not against an agent that wants to (which can copy or
-// hard link it).
+// sending a known file, not against an agent that wants to (which can copy
+// it). Paths are compared as text and by file identity: a hard link to a listed
+// file is refused too, a hard link to a file inside a listed directory is not.
 bool protectedPath(const std::string &real)
 {
     const std::string home = homeDir();
@@ -222,6 +232,8 @@ bool protectedPath(const std::string &real)
         home + "/.netrc", home + "/.git-credentials", home + "/.npmrc", home + "/.pypirc", home + "/.vault-token",
         home + "/.cargo/credentials", home + "/.cargo/credentials.toml", home + "/.gem/credentials",
         home + "/.password-store", home + "/.local/share/keyrings", home + "/.local/share/kwalletd",
+        home + "/.terraform.d", home + "/.gradle/gradle.properties", home + "/.m2/settings.xml",
+        home + "/.pgpass", home + "/.my.cnf",
         home + "/.bash_history", home + "/.zsh_history", home + "/.local/share/fish",
         home + "/.claude", home + "/.claude.json", home + "/.codex", home + "/.kimi", home + "/.kimi-code",
         home + "/.cache/pvai/outbox", // copies of files other sessions proposed
@@ -232,10 +244,23 @@ bool protectedPath(const std::string &real)
         home + "/.var/app/com.google.Chrome", home + "/.var/app/com.brave.Browser",
 #ifdef __APPLE__
         home + "/Library/Keychains", home + "/Library/Cookies", home + "/Library/Safari",
-        home + "/Library/Application Support/Google/Chrome", home + "/Library/Application Support/Chromium",
+        home + "/Library/Application Support/Google", home + "/Library/Application Support/Chromium",
         home + "/Library/Application Support/Firefox", home + "/Library/Application Support/BraveSoftware",
         home + "/Library/Application Support/Microsoft Edge", home + "/Library/Application Support/Vivaldi",
         home + "/Library/Application Support/com.operasoftware.Opera",
+        home + "/Library/Application Support/com.operasoftware.OperaGX",
+        home + "/Library/Application Support/Microsoft Edge Beta", home + "/Library/Application Support/Microsoft Edge Dev",
+        home + "/Library/Application Support/Microsoft Edge Canary", home + "/Library/Application Support/Arc",
+        home + "/Library/Application Support/zen", home + "/Library/Application Support/LibreWolf",
+        home + "/Library/Application Support/Waterfox", home + "/Library/Application Support/Orion",
+        home + "/Library/Application Support/Claude",
+        // Mail, messages, accounts and what apps keep in their containers.
+        home + "/Library/Containers", home + "/Library/Group Containers", home + "/Library/Mail",
+        home + "/Library/Messages", home + "/Library/Accounts", home + "/Library/HTTPStorages",
+        home + "/Library/WebKit", home + "/Library/Thunderbird",
+        // Signing keys and shell session histories.
+        home + "/.appstoreconnect", home + "/.private_keys", home + "/private_keys", home + "/.fastlane",
+        home + "/.zsh_sessions", home + "/.bash_sessions",
 #endif
     };
     // What lives in the configuration home, also where XDG_CONFIG_HOME puts it.
@@ -244,13 +269,15 @@ bool protectedPath(const std::string &real)
         bases.push_back(xdg);
     for (const std::string &base : bases)
         for (const char *name : {"gcloud", "gh", "hub", "git/credentials", "rclone", "phi-secrets", "pvai", "google-chrome", "chromium",
-                                 "BraveSoftware", "microsoft-edge", "vivaldi", "opera"})
+                                 "BraveSoftware", "microsoft-edge", "vivaldi", "opera", "op", "sops"})
             paths.push_back(base + "/" + name);
 #ifdef _WIN32
     addWindowsProtected(paths, home);
-    if (sameFileAsOne(real, paths) || inWslHome(real, home, paths))
+    if (inWslHome(real, home, paths))
         return true;
 #endif
+    if (sameFileAsOne(real, paths))
+        return true;
     for (const std::string &path : paths)
         if (underDir(real, realOr(path)) || underDir(real, path))
             return true;

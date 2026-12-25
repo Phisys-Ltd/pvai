@@ -548,6 +548,30 @@ int main(int argc, char **argv)
                   std::string("a protected file is not proposed: ") + name + ": " + r.out);
         }
         std::error_code ec;
+        // A hard link is the same file.
+        writeFile(h + "/.netrc", "secret");
+        writeFile(src + "/plain.txt", "fine");
+        std::error_code plainLink;
+        fs::create_hard_link(h + "/.netrc", src + "/netrc-link", ec);
+        fs::create_hard_link(src + "/plain.txt", src + "/plain-link", plainLink);
+        check(!ec && !plainLink, "hard links made");
+        r = run("propose testhost/wtarget --file '" + src + "/netrc-link' 'x'", "PVAI_ID=wsec");
+        check(r.status == 1 && r.out.find("not-allowed") != std::string::npos, "a hard link to a protected file is not proposed: " + r.out);
+        r = run("propose testhost/wtarget --file '" + src + "/plain-link' 'x'", "PVAI_ID=wsec");
+        check(r.status == 0, "a hard link to an ordinary file is proposed: " + r.out);
+#ifdef __APPLE__
+        // /System/Volumes/Data is another spelling of the same files, which realpath keeps.
+        {
+            char buf[PATH_MAX];
+            const std::string data = "/System/Volumes/Data" + std::string(::realpath(h.c_str(), buf) ? buf : h.c_str()) + "/.ssh/id_x";
+            if (!fs::exists(data)) {
+                std::printf("skip the data volume spelling (not on this machine)\n");
+            } else {
+                r = run("propose testhost/wtarget --file '" + data + "' 'x'", "PVAI_ID=wsec");
+                check(r.status == 1 && r.out.find("not-allowed") != std::string::npos, "nor under /System/Volumes/Data: " + r.out);
+            }
+        }
+#endif
 #ifdef _WIN32
         // A junction needs no privilege, a symlink does.
         std::string junction = src + "/innocent", target = h + "/.ssh";

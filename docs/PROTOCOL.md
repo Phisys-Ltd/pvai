@@ -2105,14 +2105,22 @@ certificate, `token`, `claude-token`) and its runtime directory. Since
 `~/.cargo/credentials` (and `.toml`), `~/.gem/credentials`,
 `~/.config/hub`, `~/.config/git/credentials`, `~/.config/rclone/`,
 `~/.password-store/`, `~/.local/share/keyrings/`, `~/.local/share/kwalletd/`,
-`~/.cache/pvai/outbox/`, and browser and mail profiles: `~/.mozilla/`,
+`~/.cache/pvai/outbox/`, `~/.terraform.d/`, `~/.gradle/gradle.properties`,
+`~/.m2/settings.xml`, `~/.pgpass`, `~/.my.cnf`, `~/.config/op/`,
+`~/.config/sops/`, and browser and mail profiles: `~/.mozilla/`,
 `~/.thunderbird/`, Chrome, Chromium, Brave, Edge, Vivaldi and Opera under
 `~/.config/`, Firefox and Chromium as snap, Firefox, Chromium, Chrome and
-Brave as Flatpak; on macOS the keychains, cookies and the browsers'
-directories under `~/Library/`; on Windows `gnupg`, `gcloud`, `GitHub CLI`,
+Brave as Flatpak; on macOS the keychains, cookies, the browsers'
+directories, app containers, mail, messages, accounts, web storage and
+Claude's application data under `~/Library/`, and `~/.appstoreconnect/`,
+`~/.private_keys/`, `~/private_keys/`, `~/.fastlane/`, `~/.zsh_sessions/`
+and `~/.bash_sessions/`; on Windows `gnupg`, `gcloud`, `GitHub CLI`,
 Windows' credential and protection stores and the browser profiles under
 `~/AppData/`. What lies in `~/.config/` is protected under
-`$XDG_CONFIG_HOME` too.
+`$XDG_CONFIG_HOME` too. Protected files and directories are recognised by
+file identity as well as by path, so another spelling of the path, or a
+hard link to a protected file (not to a file inside a protected
+directory), is refused like the file itself.
 Within reach: the real path lies inside the session's working directory
 (links resolved, compared by path components; a symlink that leads out of it
 does not count) or inside the session's inbox; or the path as sent, or its

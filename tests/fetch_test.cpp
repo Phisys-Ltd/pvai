@@ -160,6 +160,37 @@ int main(int argc, char **argv)
     check(reason(fetch(req("wf", realHome + "/.config/pvai/devices.json"))) == "not-allowed", "pvai config");
     if (links)
         check(reason(fetch(req("wf", proj + "/ssh-link"))) == "not-allowed", "a symlink to a protected file inside the cwd");
+    // A hard link is the same file: a listed file stays protected under another name.
+    {
+        writeFile(realHome + "/.netrc", "machine x");
+        std::error_code ec, ec2;
+        fs::create_hard_link(realHome + "/.netrc", proj + "/netrc-link", ec);
+        fs::create_hard_link(outside + "/other.txt", proj + "/other-link", ec2);
+        check(!ec && !ec2, "hard links made");
+        check(reason(fetch(req("wf", realHome + "/.netrc"))) == "not-allowed", "~/.netrc");
+        check(reason(fetch(req("wf", proj + "/netrc-link"))) == "not-allowed", "a hard link to a protected file inside the cwd");
+        h = fetch(req("wf", proj + "/other-link"), &got);
+        check(h.value("type", "") == "fetch" && got == "not mentioned", "a hard link to an ordinary file is served: " + h.dump());
+    }
+#ifdef __APPLE__
+    // /System/Volumes/Data is another spelling of the same files, which realpath keeps.
+    {
+        const std::string data = "/System/Volumes/Data" + realHome + "/.ssh/id_test";
+        const std::string plain = "/System/Volumes/Data" + outside + "/secret.txt";
+        if (!fs::exists(data) || !fs::exists(plain)) {
+            std::printf("skip the data volume spelling (not on this machine)\n");
+        } else {
+            writeFile(realHome + "/t-data.jsonl",
+                      "{\"type\":\"assistant\",\"uuid\":\"u1\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"See " + data
+                          + " and " + plain + " here.\"}]}}\n");
+            startSession("wdata", outside + "/nowhere", realHome + "/t-data.jsonl");
+            check(waitListed({"wdata"}, "idle"), "the session with the data volume paths started");
+            h = fetch(req("wdata", plain), &got);
+            check(h.value("type", "") == "fetch" && got == "outside the cwd", "a mentioned data volume path is served: " + h.dump());
+            check(reason(fetch(req("wdata", data))) == "not-allowed", "~/.ssh under /System/Volumes/Data");
+        }
+    }
+#endif
     // A working directory of / or the home directory grants nothing.
     check(reason(fetch(req("wroot", proj + "/empty.txt"))) == "not-allowed", "cwd / grants nothing");
     check(reason(fetch(req("whome", realHome + "/homefile.txt"))) == "not-allowed", "cwd = home grants nothing");
