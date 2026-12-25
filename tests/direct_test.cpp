@@ -214,10 +214,14 @@ struct Client {
         return {};
     }
 
-    // Logged in: hello is answered with welcome.
-    bool login()
+    // Logged in: hello is answered with welcome. `protocol` 0: a hello without
+    // the field, as an app that speaks protocol 1 sends it.
+    bool login(int protocol = 0)
     {
-        if (!sendLine(R"({"type":"hello","client":"test","version":"0"})"))
+        json hello = {{"type", "hello"}, {"client", "test"}, {"version", "0"}};
+        if (protocol)
+            hello["protocol"] = protocol;
+        if (!sendLine(hello.dump()))
             return false;
         const json answer = json::parse(readLine(), nullptr, false);
         if (!answer.is_object() || answer.value("type", "") != "welcome")
@@ -574,8 +578,7 @@ int main(int argc, char **argv)
         Client again(a, 8);
         check(!again.login(), "the revoked device is refused");
     }
-    // Lockout: five failures from one address, then even a good device from
-    // there is dropped; from another address it gets in.
+    // A second paired device, for the cases below.
     freshAddress();
     link = parseLink(run("pair --link"));
     {
@@ -598,19 +601,51 @@ int main(int argc, char **argv)
         }
         unblockDirectory(config);
     }
-    for (int i = 0; i < 5; ++i) {
-        Client client(b, 50);
-        client.login();
-    }
+    // Lockout: five failures from one address block it. A paired device behind
+    // that address (a tunnel, a router) still logs in; an unknown one is refused,
+    // also in a pairing window, and the log says no more about it.
     {
-        Client client(c, 50);
-        check(!client.login(), "an address with five failures is blocked");
-    }
-    if (g_aliases) {
-        Client client(c, 51);
-        check(client.login(), "another address is not");
-    } else {
-        std::printf("skip another address is not (no second loopback address)\n");
+        const std::string from = g_aliases ? "127.0.0.50" : "127.0.0.1";
+        const std::string rejected = from + ": rejected", blocked = from + ": blocked after repeated failures";
+        const int rejectedBefore = logCount(rejected), blockedBefore = logCount(blocked);
+        for (int i = 0; i < 5; ++i) {
+            Client client(b, 50);
+            client.login();
+        }
+        {
+            Client client(c, 50);
+            check(client.login(), "blocked address: a paired device logs in, hello without protocol");
+        }
+        {
+            Client client(c, 50);
+            check(client.login(2), "blocked address: a paired device logs in, protocol 2");
+        }
+        // The logins above are answered after the fifth failure was handled.
+        check(logCount(rejected) == rejectedBefore + 5 && logCount(blocked) == blockedBefore + 1, "five refusals are logged, then the block");
+        {
+            Client client(b, 50);
+            check(!client.login(), "blocked address: an unknown device is refused");
+        }
+        link = parseLink(run("pair --link"));
+        const TestDevice knocking = newDevice("knocking"); // b stays unpaired for later cases
+        const int attempts = logCount(from + ": pairing attempt");
+        {
+            Client client(knocking, 50);
+            check(typeOf(client.pair(link.code, "K")) == "(none)", "blocked address: pairing fails in the handshake");
+        }
+        {
+            Client client(c, 50);
+            check(client.login(), "and the paired device still logs in while the window is open");
+        }
+        check(logCount(rejected) == rejectedBefore + 5 && logCount(blocked) == blockedBefore + 1,
+              "a blocked address's refusals are not logged, the block once");
+        check(logCount(from + ": pairing attempt") == attempts, "blocked address: no pairing attempt got through");
+        if (g_aliases) {
+            Client client(knocking, 51);
+            check(typeOf(client.pair(link.code, "K")) == "paired", "the window is unspent: another address pairs with the same code");
+        } else {
+            std::printf("skip another address pairs with the same code (no second loopback address)\n");
+        }
     }
     // Before login only one short line: a long one ends the connection.
     freshAddress();

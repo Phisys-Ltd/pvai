@@ -126,8 +126,10 @@ ListenSetting readListenSetting(const std::string &path);
 bool writeListenSetting(const std::string &path, const ListenSetting &setting);
 
 // Failed handshakes and proofs per source address: after kFailures within
-// a minute the address is dropped for 60 s, doubling up to an hour. An IPv6
-// source counts as its /64.
+// a minute the address is blocked for 60 s, doubling up to an hour. The daemon
+// then admits only paired devices from it (several devices may share one
+// address) and says nothing about its refusals. An IPv6 source counts as its
+// /64.
 class Lockout {
 public:
     using Clock = std::chrono::steady_clock;

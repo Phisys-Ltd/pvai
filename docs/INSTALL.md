@@ -426,9 +426,10 @@ pvai[1234]: rejected 203.0.113.7: unknown device
 
 The reasons: `unknown device`, `no client certificate`, `handshake
 failed`, `handshake timed out`, `no pairing window`, `bad proof`,
-`pairing timed out`. pvai itself drops an address for a minute after 5
+`pairing timed out`. pvai itself blocks an address for a minute after 5
 failures within a minute (`blocked <address>: repeated failures`, doubling
-up to an hour). fail2ban bans it at the firewall for longer: the Debian
+up to an hour): only paired devices get in from it, and its refusals are
+not logged. fail2ban bans it at the firewall for longer: the Debian
 package brings `/etc/fail2ban/filter.d/pvai.conf` and
 `/etc/fail2ban/jail.d/pvai.conf` (port 7471, the journal, 5 failures in
 10 minutes, banned for an hour), off until you turn it on:

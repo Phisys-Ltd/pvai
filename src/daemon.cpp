@@ -4218,14 +4218,19 @@ private:
     };
     std::optional<Admitted> admitted_;
 
-    // In the handshake: a paired device, or anyone while a window is open.
+    // Whether the address of the handshake being stepped is blocked: admit()
+    // runs inside that step and gets only the certificate.
+    bool admitBlocked_ = false;
+
+    // In the handshake: a paired device, or, from an address that is not
+    // blocked, anyone while a window is open.
     bool admit(const std::string &print)
     {
         if (const auto device = Devices(devicesPath()).find(print)) {
             admitted_ = {print, *device, Clock::now()};
             return true;
         }
-        return (window_ && Clock::now() < window_->until) || invitesOpen();
+        return !admitBlocked_ && ((window_ && Clock::now() < window_->until) || invitesOpen());
     }
 
     static std::string peerAddress(const sockaddr_storage &address)
@@ -4248,23 +4253,25 @@ private:
             return;
         }
         const std::string address = peerAddress(from);
-        const auto now = Clock::now();
         const auto fromThere = std::count_if(handshakes_.begin(), handshakes_.end(), [&](const Handshake &h) { return h.address == address; });
-        if (lockout_.blocked(address, now) || !tls_ || handshakes_.size() >= kMaxHandshakes
+        if (!tls_ || handshakes_.size() >= kMaxHandshakes
             || static_cast<std::size_t>(fromThere) >= kMaxHandshakesPerAddress || peers_.size() >= kMaxPeers) {
             sys::close(fd);
             return;
         }
         keepAlive(fd);
-        handshakes_.push_back({std::make_unique<TlsAccept>(tls_->context(), fd), address, now + preAuth()});
+        handshakes_.push_back({std::make_unique<TlsAccept>(tls_->context(), fd), address, Clock::now() + preAuth()});
     }
 
     // A refused direct access: the daemon's log, and one line for fail2ban
     // in the system log (ident pvai, facility auth):
     // "rejected <address>: <reason>", the reason one of a fixed few words,
-    // never a fingerprint or anything the client sent.
+    // never a fingerprint or anything the client sent. Nothing is said or
+    // counted while the address is blocked.
     void directFailure(const std::string &address, const std::string &reason, const std::string &detail = {})
     {
+        if (lockout_.blocked(address, Clock::now()))
+            return;
         logLine(address + ": rejected: " + reason + (detail.empty() ? "" : " (" + detail + ")"));
 #ifndef _WIN32 // no system log for fail2ban on Windows: the daemon's log has the line
         ::syslog(LOG_NOTICE, "rejected %s: %s", address.c_str(), reason.c_str());
@@ -4292,6 +4299,7 @@ private:
 
     void stepHandshake(Handshake &h)
     {
+        admitBlocked_ = lockout_.blocked(h.address, Clock::now());
         switch (h.accept->step()) {
         case TlsAccept::Step::Again:
             return;

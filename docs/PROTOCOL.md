@@ -259,9 +259,13 @@ terminal on the host, after comparing the codes.
   most 4 KiB are read, all within 10 s of the connection. (A comparison
   request, since 0.9.6, extends this to 60 s and one more line of at most 256 bytes.)
 - Failed handshakes, proofs and pre-login timeouts count per source
-  address: after 5 in a minute that address is dropped for 60 s, doubling
-  up to an hour; a blocked address is closed right after `accept`, before
-  any TLS.
+  address: after 5 in a minute that address is blocked for 60 s, doubling
+  up to an hour. A blocked address still gets the TLS handshake, and a
+  paired device logs in from it as always (through a tunnel, a port
+  forward or a router many devices share one address). A device that is
+  not paired is refused in the handshake there, also while a pairing
+  window or an invitation is open, so it cannot pair from it or spend a
+  proof. Refusals of a blocked address are neither logged nor counted.
 - Every login, pairing, revoke and failure goes to the daemon's log with the
   peer address.
 
