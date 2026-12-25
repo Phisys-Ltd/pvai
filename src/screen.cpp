@@ -1338,6 +1338,24 @@ bool promptStands(const Screen &screen, const std::string &text)
     return false;
 }
 
+// A status line: its spinner glyph in the first column, "\xE2\x80\xA6 (" after
+// it. The conversation's own rows are indented or start with their mark (an
+// answer "\xE2\x8F\xBA" or "\xE2\x97\x8F", a tool result "\xE2\x8E\xBF", a prompt
+// "\xE2\x9D\xAF"), so an ellipsis in them is no work going on.
+static bool statusLine(const std::string &row)
+{
+    if (row.find("\xE2\x80\xA6 (") == std::string::npos)
+        return false;
+    if (row[0] == '*') // one of the spinner's frames on some terminals
+        return row.size() > 1 && row[1] == ' ';
+    if (static_cast<unsigned char>(row[0]) < 0x80)
+        return false;
+    for (const char *mark : {"\xE2\x8F\xBA", "\xE2\x97\x8F", "\xE2\x8E\xBF", "\xE2\x9D\xAF", "\xE2\x80\xA6"})
+        if (row.compare(0, 3, mark) == 0)
+            return false;
+    return true;
+}
+
 bool workingShown(const Screen &screen)
 {
     std::string box;
@@ -1345,7 +1363,7 @@ bool workingShown(const Screen &screen)
     if (!promptBox(screen, box, nullptr, &top))
         return false;
     for (int r = 0; r < top; ++r)
-        if (screen.row(r).find("\xE2\x80\xA6 (") != std::string::npos)
+        if (statusLine(screen.row(r)))
             return true;
     return false;
 }

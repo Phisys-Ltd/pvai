@@ -168,7 +168,19 @@ int main()
     pvai::Screen done(14, 70);
     feed(done, "\x1b[2J\x1b[H\xE2\x8F\xBA Das sp\xC3\xA4ter\xE2\x80\xA6 (siehe unten) bleibt offen.\r\n\r\n\xE2\x9C\xBB Cogitated for 1m 19s\r\n\r\n" + rules2
                      + "\r\n\xE2\x9D\xAF\xC2\xA0\r\n" + rules2);
-    check(!pvai::turnWorkingShown(done) && pvai::workingShown(done), "an answer with an ellipsis: workingShown is fooled, the gate is not");
+    check(!pvai::turnWorkingShown(done) && !pvai::workingShown(done), "an answer with an ellipsis is no work going on");
+    pvai::Screen listing(14, 70);
+    feed(listing, "\x1b[2J\x1b[H\xE2\x9D\xAF was steht\xE2\x80\xA6 (hier)\r\n\r\n\xE2\x8F\xBA Bash(ls)\r\n  \xE2\x8E\xBF  Entwurf\xE2\x80\xA6 (2).txt\r\n  notes\xE2\x80\xA6 (old)\r\n\r\n"
+                  "\xE2\x97\x8F Mehr\xE2\x80\xA6 (unten)\r\n  und noch\xE2\x80\xA6 (hier)\r\n" + rules2 + "\r\n\xE2\x9D\xAF\xC2\xA0\r\n" + rules2);
+    check(!pvai::workingShown(listing), "a prompt, a file listing and an answer with ellipses are no work going on");
+    // A real one with the task list under its status line, and the "*" frame.
+    for (const char *glyph : {"\xC2\xB7", "\xE2\x9C\xA2", "\xE2\x9C\xB3", "\xE2\x9C\xB6", "\xE2\x9C\xBB", "\xE2\x9C\xBD", "*"}) {
+        pvai::Screen busy(20, 70);
+        feed(busy, "\x1b[2J\x1b[H\xE2\x8F\xBA Ich fange an.\r\n\r\n" + std::string(glyph)
+                       + " Thinking\xE2\x80\xA6 (4s \xC2\xB7 \xE2\x86\x93 257 tokens)\r\n  \xE2\x8E\xBF  \xE2\x98\x90 eins\r\n     \xE2\x98\x90 zwei\r\n     \xE2\x98\x90 drei\r\n     \xE2\x98\x90 vier\r\n     \xE2\x98\x90 f\xC3\xBCnf\r\n     \xE2\x98\x90 sechs\r\n\r\n"
+                       + rules2 + "\r\n\xE2\x9D\xAF\xC2\xA0\r\n" + rules2);
+        check(pvai::workingShown(busy), std::string("a status line with the glyph ") + glyph + " above a task list: Claude Code works");
+    }
     pvai::Screen closing(14, 70);
     feed(closing, "\x1b[2J\x1b[H\xE2\x8F\xBA Fertig.\r\n\r\n\xC2\xB7 Running stop hooks\xE2\x80\xA6 (3s)\r\n\r\n" + rules2
                       + "\r\n\xE2\x9D\xAF\xC2\xA0\r\n" + rules2);

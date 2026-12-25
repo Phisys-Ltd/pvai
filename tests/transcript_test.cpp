@@ -1,5 +1,7 @@
 // What the transcript tail makes of the user lines Claude Code writes.
+#include "claude.h"
 #include "support.h"
+#include <filesystem>
 #include "transcript.h"
 
 #include <cstdio>
@@ -23,6 +25,22 @@ std::string userLine(int n, const std::string &text)
 
 int main()
 {
+    // ---- Claude Code's folder name for a working directory: per UTF-16 code unit, long ones cut and hashed.
+    {
+        const auto name = [](const std::string &cwd) { return std::filesystem::path(pvai::ClaudeBackend::projectDir(cwd)).filename().string(); };
+        // The expected names come from Claude Code's own two functions run in Node.
+        check(name("/home/x/B\xC3\xBCro") == "-home-x-B-ro", "projects: one dash for an umlaut: " + name("/home/x/B\xC3\xBCro"));
+        check(name("/tmp/a \xF0\x9F\x98\x80" "b/\xE4\xB8\xAD_x.y") == "-tmp-a---b---x-y", "projects: two for an emoji, one for a CJK character");
+        check(name("/home/x/" + std::string(192, 'd')) == "-home-x-" + std::string(192, 'd'), "projects: 200 stay whole");
+        check(name("/home/x/" + std::string(193, 'd')) == "-home-x-" + std::string(192, 'd') + "-bl1rws", "projects: longer is cut and hashed");
+        std::string deep = "/home/x/", cut = "-home-x-";
+        for (int i = 0; i < 40; ++i)
+            deep += "B\xC3\xBCro\xF0\x9F\x98\x80/";
+        while (cut.size() < 200)
+            cut += "B-ro---";
+        cut.resize(200);
+        check(name(deep) == cut + "-af0nko", "projects: the hash is over the code units: " + name(deep));
+    }
     // The files a shell command shows, for the app's colours.
     using pvai::commandFiles;
     check(commandFiles("sed -n 1,40p src/a.cpp") == std::vector<std::string>{"src/a.cpp"}, "one file");

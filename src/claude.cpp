@@ -1043,7 +1043,7 @@ void ClaudeSession::onHook(const json &event, long long claudePid)
         workingSince_ = Clock::now(); // the status line may outlive the hook by a moment
     if (name == "UserPromptSubmit" || stopLike || name == "SessionStart")
         held_ = false; // Claude Code works again: a queue held back after refused Returns may go on
-    bool typingNow = false; // a Stop while our prompt is still being typed by the wrapper
+    bool typingNow = false; // a Stop or SessionStart while our prompt is still being typed by the wrapper
     std::optional<Prompt> confirmed; // the prompt this hook confirms, when the daemon typed it
     const bool refused = blocked_; // a check said no to a typed prompt, and the retry is pending
     if (name == "UserPromptSubmit" || stopLike || name == "SessionStart") {
@@ -1052,11 +1052,15 @@ void ClaudeSession::onHook(const json &event, long long claudePid)
         blockReason_.clear();
         quietRetry_ = false;
         retryAt_.reset();
-        // A Stop of an earlier turn while the wrapper is still typing our
-        // prompt says nothing about it: the wrapper's answer decides.
+        // A Stop of an earlier turn, or a SessionStart (a compaction, /clear),
+        // while the wrapper is still typing our prompt says nothing about it:
+        // the wrapper's answer decides.
         if (name == "StopFailure" && str(event, "error") == "authentication_failed")
             keepForLogin(); // the login ran out: the prompt of this turn is kept for after the login
-        typingNow = stopLike && inFlight_ && typedDeadline_;
+        typingNow = (stopLike || name == "SessionStart") && inFlight_ && typedDeadline_;
+        // A compaction Claude Code starts on the Return, before it takes the
+        // prompt: it holds the prompt, as after a Stop of an earlier turn.
+        const bool compacting = name == "SessionStart" && str(event, "source") == "compact";
         if (!typingNow)
             typedDeadline_.reset();
         if (name == "UserPromptSubmit") {
@@ -1076,7 +1080,7 @@ void ClaudeSession::onHook(const json &event, long long claudePid)
             delivered();
         } else if (typingNow) {
             // kept in flight: pushed back and typed again it would run twice
-        } else if (inFlight_ && (queuedInClaude_ || returnWent_) && stopLike) {
+        } else if (inFlight_ && (queuedInClaude_ || returnWent_) && (stopLike || compacting)) {
             // The wrapper pressed Return (`submitted`) while a turn was still
             // running: this Stop is that turn's, not proof that ours failed.
             // Claude Code holds it in its own queue even when the transcript
@@ -1099,6 +1103,8 @@ void ClaudeSession::onHook(const json &event, long long claudePid)
         const std::string source = str(event, "source");
         if (state_ == "starting" || (state_ == "waiting" && (trust || screenDialog)) || source == "clear" || source == "resume")
             state_ = "idle";
+        if (typingNow)
+            state_ = "busy"; // the wrapper still holds our prompt: nothing else may go in
         if (source == "clear") { // a new transcript: its output count starts at 0
             endSlash();
         } else if (source == "compact" && slashPending_ && slashCompact_) {
@@ -2846,13 +2852,60 @@ void ClaudeSession::scanSubagents(Clock::time_point)
         changed();
 }
 
+// Claude Code's name for the folder of `cwd` (2.1.358), in JavaScript:
+// cwd.replace(/[^a-zA-Z0-9]/g, "-"), one dash for each UTF-16 code unit; past
+// 200 of them the first 200, "-" and a hash of the whole path in base 36.
 std::string ClaudeBackend::projectDir(const std::string &cwd)
 {
-    std::string name = cwd;
-    for (char &c : name)
-        if (!std::isalnum(static_cast<unsigned char>(c)))
-            c = '-';
-    return homeDir() + "/.claude/projects/" + name;
+    constexpr std::size_t kMaxName = 200;
+    std::string name;
+    std::uint32_t hash = 0; // h * 31 + unit over the code units, wrapping
+    const auto unit = [&](std::uint32_t u) {
+        hash = hash * 31 + u;
+        name += u < 0x80 && std::isalnum(static_cast<int>(u)) ? static_cast<char>(u) : '-';
+    };
+    for (std::size_t i = 0; i < cwd.size();) {
+        const auto lead = static_cast<unsigned char>(cwd[i]);
+        const std::size_t length = lead < 0x80 ? 1 : (lead & 0xe0) == 0xc0 ? 2 : (lead & 0xf0) == 0xe0 ? 3 : (lead & 0xf8) == 0xf0 ? 4 : 0;
+        std::uint32_t code = length <= 1 ? lead : lead & (0x7f >> length);
+        std::size_t used = 1;
+        for (; used < length && i + used < cwd.size() && (static_cast<unsigned char>(cwd[i + used]) & 0xc0) == 0x80; ++used)
+            code = (code << 6) | (static_cast<unsigned char>(cwd[i + used]) & 0x3f);
+        i += used;
+        if (length == 0 || used < length)
+            unit(0xfffd); // not UTF-8: Node reads it as this
+        else if (code >= 0x10000) {
+            unit(0xd800 + ((code - 0x10000) >> 10));
+            unit(0xdc00 + ((code - 0x10000) & 0x3ff));
+        } else {
+            unit(code);
+        }
+    }
+    const std::string projects = homeDir() + "/.claude/projects/";
+    if (name.size() <= kMaxName)
+        return projects + name;
+    long long value = static_cast<std::int32_t>(hash);
+    value = value < 0 ? -value : value;
+    std::string digits;
+    do {
+        digits.insert(digits.begin(), "0123456789abcdefghijklmnopqrstuvwxyz"[value % 36]);
+        value /= 36;
+    } while (value);
+    const std::string start = name.substr(0, kMaxName) + "-";
+    const std::string exact = projects + start + digits;
+    std::error_code ec;
+    if (std::filesystem::is_directory(exact, ec))
+        return exact;
+    // A Claude Code that hashes the rest differently: the one folder that
+    // starts like this, as its own SDK looks it up.
+    std::string other;
+    int found = 0;
+    for (std::filesystem::directory_iterator it(projects, ec), end; !ec && it != end; it.increment(ec))
+        if (it->path().filename().string().rfind(start, 0) == 0) {
+            other = it->path().generic_string();
+            ++found;
+        }
+    return found == 1 ? other : exact;
 }
 
 // The transcripts of `cwd`, newest first, without the sessions that run.

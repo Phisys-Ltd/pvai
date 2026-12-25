@@ -1630,7 +1630,9 @@ closed, the host restarted):
    after a daemon restart a running Claude Code session can still show up
    here: the daemon learns its session id with its next hook.
    - Claude Code: the transcripts in `~/.claude/projects/<cwd with every
-     character but letters and digits as ->/*.jsonl`; `id` is the
+     character but ASCII letters and digits as ->/*.jsonl` (one `-` per UTF-16
+     code unit; past 200 of them cut there and followed by `-` and a hash, as
+     Claude Code does); `id` is the
      session id, `title` the first prompt the owner wrote (without a
      leading 🎙; transcripts with none, such as only a `/model`, are left
      out). Sessions that run now are left out.

@@ -135,6 +135,8 @@ int promptLinesShown(const Screen &screen, const std::string &text);
 // Claude Code works (a turn or a compaction runs): a status line above the
 // prompt box such as "✻ Compacting conversation… (0s)" or "· Thinking… (4s
 // · ↓ 257 tokens)", an ellipsis followed by " (".
+// Only a row that starts with a spinner glyph counts, not one of the
+// conversation.
 // The prompt box still holds the start of `text` (a paste not sent yet).
 bool promptHolds(const Screen &screen, const std::string &text);
 // The prompt box holds `text` itself, not just its start: the whole text

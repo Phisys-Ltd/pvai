@@ -45,6 +45,34 @@ int main(int argc, char **argv)
         check(bw.next("type", {}, 800).empty(), "bang: a stray failed answer types nothing");
     }
 
+    // A SessionStart (a compaction, /clear or /resume in the terminal) while
+    // the wrapper is still pasting the prompt says nothing about that prompt:
+    // it is not typed a second time.
+    for (const std::string source : {"compact", "clear", "resume"}) {
+        LineClient sw;
+        const std::string id = "wstart" + source;
+        const int ref = 9100 + static_cast<int>(source.size());
+        sw.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", id}, {"cwd", project}, {"label", "start " + source}, {"restart", true}, {"verify", true}});
+        hook(id, {{"hook_event_name", "SessionStart"}, {"session_id", id + "-1"}, {"source", "startup"}});
+        check(!waitSession(a, id, [](const json &s) { return s.value("state", "") == "idle"; }).empty(), source + ": the session is idle");
+        a.send({{"type", "prompt"}, {"ref", ref}, {"session", id}, {"text", "once"}});
+        check(sw.next("type").value("text", "") == "once", source + ": the prompt is typed");
+        hook(id, {{"hook_event_name", "SessionStart"}, {"session_id", source == "compact" ? id + "-1" : id + "-2"}, {"source", source}});
+        check(sw.next("type", {}, 1200).empty(), source + ": a SessionStart while it is pasted does not type it again");
+        sw.send({{"type", "typed"}, {"ok", true}, {"how", "shown"}});
+        check(sw.next("type", {}, 800).empty(), source + ": and not after the paste is confirmed");
+        if (source == "compact") {
+            // A compaction Claude Code starts on the Return, before it takes the prompt.
+            sw.send({{"type", "submitted"}, {"ok", true}});
+            hook(id, {{"hook_event_name", "SessionStart"}, {"session_id", id + "-1"}, {"source", "compact"}, {"timestamp", "2"}});
+            check(sw.next("type", {}, 800).empty(), "compact: nor when it follows the Return");
+        }
+        hook(id, {{"hook_event_name", "UserPromptSubmit"}, {"session_id", source == "compact" ? id + "-1" : id + "-2"}, {"prompt", "once"}});
+        check(a.next("delivered", [&](const json &m) { return m.value("ref", 0) == ref; }, 2000).value("ref", 0) == ref, source + ": delivered");
+        hook(id, {{"hook_event_name", "Stop"}, {"session_id", source == "compact" ? id + "-1" : id + "-2"}, {"last_assistant_message", "Done."}});
+        check(sw.next("type", {}, 800).empty(), source + ": nothing is left in the queue to type after the turn");
+    }
+
     // 0.5.60: a paste the check did not see in time stays in the box; the
     // wrapper empties it before the retry, else the prompt goes in twice.
     // A fake Claude Code draws the box, shows the first paste only after
