@@ -11,6 +11,9 @@
 
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef _WIN32
+#include <io.h>
+#endif
 
 #include <fstream>
 #include <functional>
@@ -75,6 +78,50 @@ int main(int, char **argv)
 {
     const std::string pvaiBinary = argv[1];
     TestHome home;
+
+#ifdef _WIN32
+    // ---- Windows: the daemon's log is renamed while it is open, its own stderr only.
+    {
+        const std::string log = home.path + "/own.log", other = home.path + "/other.log";
+        const std::string big(9u << 20, 'x');
+        auto size = [](const std::string &path) {
+            std::error_code ec;
+            const auto n = fs::file_size(path, ec);
+            return ec ? std::uintmax_t{0} : n;
+        };
+        const int saved = ::_dup(::_fileno(stderr));
+        check(logToFile(other, false), "stderr onto a file");
+        std::ofstream(log, std::ios::binary) << big;
+        check(!rotateOwnLog(log) && size(log) == big.size(), "a log that is not stderr's is left alone");
+        fs::remove(log);
+        check(logToFile(log, false), "stderr onto the log");
+        std::fputs("small\n", stderr);
+        check(!rotateOwnLog(log), "a small log stays");
+        std::fputs(big.c_str(), stderr);
+        std::fflush(stderr);
+        check(rotateOwnLog(log) && size(log + ".old") > big.size() && size(log) == 0, "a big one moves while it is open");
+        std::fputs("after\n", stderr);
+        std::fflush(stderr);
+        check(slurp(log) == "after\r\n" || slurp(log) == "after\n", "and stderr goes on in a new one: " + slurp(log));
+        std::fputs(big.c_str(), stderr);
+        std::fflush(stderr);
+        {
+            std::ifstream reader(log, std::ios::binary); // shares no delete
+            check(!rotateOwnLog(log) && size(log) > big.size(), "a reader holds it: nothing moves");
+            std::fputs("still here\n", stderr);
+            std::fflush(stderr);
+        }
+        check(rotateOwnLog(log) && slurp(log + ".old").find("still here") != std::string::npos, "the next pass moves it, over the old one");
+        // A second writer's short append (pvai run) goes to the file of that name.
+        const int fd = openLogAppend(log);
+        check(fd >= 0 && writeAll(fd, "appended\n", 9), "a short append");
+        if (fd >= 0)
+            sys::close(fd);
+        check(slurp(log).find("appended") != std::string::npos, "it is in the log");
+        ::_dup2(saved, ::_fileno(stderr));
+        ::_close(saved);
+    }
+#endif
 
     // ---- oneLine: line breaks and tabs part words, other control characters are dropped.
     check(oneLine("Fix the bug\nin foo.cpp", 100) == "Fix the bug in foo.cpp", "a line break becomes a space");

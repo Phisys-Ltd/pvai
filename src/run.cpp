@@ -789,7 +789,7 @@ int runWrapper(const WrapperOptions &options)
     bool addDirDone = false;
     auto addDirUntil = Clock::now() + std::chrono::minutes(10);
     auto addDirLog = [&](const std::string &what) {
-        if (const int fd = ::open((runtimeDir() + "/daemon.log").c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600); fd >= 0) {
+        if (const int fd = openLogAppend(runtimeDir() + "/daemon.log"); fd >= 0) {
             const std::string line = "pvai: session " + id + ": add-dir dialog: " + what + "\n";
             writeAll(fd, line.data(), line.size());
             sys::close(fd);
@@ -801,7 +801,7 @@ int runWrapper(const WrapperOptions &options)
     bool startScreenLogged = false;
     const auto startedAt = Clock::now();
     auto startLog = [&](const std::string &what) {
-        if (const int fd = ::open((runtimeDir() + "/daemon.log").c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600); fd >= 0) {
+        if (const int fd = openLogAppend(runtimeDir() + "/daemon.log"); fd >= 0) {
             const std::string line = "pvai: session " + id + ": start dialog: " + what + "\n";
             writeAll(fd, line.data(), line.size());
             sys::close(fd);

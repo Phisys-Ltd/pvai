@@ -8,6 +8,8 @@
 #ifdef _WIN32
 #include <bcrypt.h>
 #include <shlobj.h>
+#include <fcntl.h>
+#include <io.h>
 #else
 #include <pwd.h>
 #if defined(__linux__)
@@ -1104,11 +1106,80 @@ void rotateLog(const std::string &path)
         std::filesystem::rename(path, path + ".old", ec);
 }
 
+int openLogAppend(const std::string &path)
+{
+#ifdef _WIN32
+    // FILE_SHARE_DELETE, which the CRT's open does not ask for: a rename works while this is open.
+    const HANDLE file = CreateFileW(sys::widen(path).c_str(), FILE_APPEND_DATA | SYNCHRONIZE,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        sys::setErrnoFromWin32();
+        return -1;
+    }
+    const int fd = ::_open_osfhandle(reinterpret_cast<intptr_t>(file), _O_WRONLY | _O_APPEND | _O_TEXT | _O_NOINHERIT);
+    if (fd < 0)
+        CloseHandle(file);
+    return fd;
+#else
+    return ::open(path.c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+#endif
+}
+
+#ifdef _WIN32
+bool logToFile(const std::string &path, bool withStdout)
+{
+    const int fd = openLogAppend(path);
+    if (fd < 0)
+        return false;
+    bool done = true;
+    for (FILE *stream : {stderr, stdout}) {
+        if (stream == stdout && !withStdout)
+            continue;
+        const DWORD which = stream == stderr ? STD_ERROR_HANDLE : STD_OUTPUT_HANDLE;
+        const bool had = GetStdHandle(which) != nullptr;
+        std::fflush(stream);
+        // A GUI program's streams have no descriptor until they are opened on something.
+        if ((::_fileno(stream) < 0 && !std::freopen("NUL", "a", stream)) || ::_dup2(fd, ::_fileno(stream)) != 0) {
+            done = false;
+            continue;
+        }
+        // The process's handle too where there was one (else children would newly get the log).
+        if (had)
+            SetStdHandle(which, reinterpret_cast<HANDLE>(::_get_osfhandle(::_fileno(stream))));
+    }
+    if (fd != ::_fileno(stderr) && fd != ::_fileno(stdout))
+        ::_close(fd);
+    return done;
+}
+
+namespace {
+
+// Whether `stream` writes to the file that is at `path` now.
+bool writesTo(FILE *stream, const std::string &path)
+{
+    if (::_fileno(stream) < 0)
+        return false;
+    BY_HANDLE_FILE_INFORMATION open;
+    std::uint64_t device = 0, file = 0;
+    return GetFileInformationByHandle(reinterpret_cast<HANDLE>(::_get_osfhandle(::_fileno(stream))), &open)
+        && sys::fileIdentity(path, device, file) && device == open.dwVolumeSerialNumber
+        && file == ((static_cast<std::uint64_t>(open.nFileIndexHigh) << 32) | open.nFileIndexLow);
+}
+
+} // namespace
+#endif
+
 bool rotateOwnLog(const std::string &path)
 {
 #ifdef _WIN32
-    (void)path; // no way here to tell that stderr is this file, nor to rename it while it is open
-    return false;
+    // A redirection of a shell's own is another file, or one a rename does not get.
+    if (!writesTo(stderr, path))
+        return false;
+    const bool both = writesTo(stdout, path);
+    rotateLog(path);
+    if (writesTo(stderr, path))
+        return false; // still small, or a reader holds the file: the next pass tries again
+    return logToFile(path, both);
 #else
     struct stat log{}, err{}, out{};
     if (::stat(path.c_str(), &log) != 0 || ::fstat(STDERR_FILENO, &err) != 0 || err.st_dev != log.st_dev || err.st_ino != log.st_ino)

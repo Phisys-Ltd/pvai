@@ -1881,8 +1881,7 @@ int main(int argc, char **argv)
             if (!GetStdHandle(STD_ERROR_HANDLE)) {
                 const std::string log = runtimeDir() + "/daemon.log";
                 rotateLog(log);
-                std::freopen(log.c_str(), "a", stdout);
-                std::freopen(log.c_str(), "a", stderr);
+                logToFile(log, true);
                 std::setvbuf(stdout, nullptr, _IONBF, 0);
                 std::setvbuf(stderr, nullptr, _IONBF, 0);
             }

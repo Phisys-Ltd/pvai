@@ -201,8 +201,16 @@ std::string newSessionId(const std::string &dir, const std::function<bool(const 
 void readPass(std::size_t cap, const std::function<long()> &step);
 // While the daemon runs: rotateLog(path) when its stderr is that file, which is
 // then opened anew for stderr (and stdout, when that was the file too). false:
-// nothing was done; also on Windows.
+// nothing was done (on Windows also while a reader holds the file).
 bool rotateOwnLog(const std::string &path);
+// A descriptor that appends to the log at `path`, created when missing; -1 on
+// failure. On Windows the file can be renamed while it is open this way.
+int openLogAppend(const std::string &path);
+#ifdef _WIN32
+// Makes stderr (and stdout with `withStdout`) append to the log at `path`,
+// also in a program that started without them (pvaiw.exe).
+bool logToFile(const std::string &path, bool withStdout);
+#endif
 int listenTcp(const std::string &address, int port);
 void keepAlive(int fd); // SO_KEEPALIVE: a dead network path ends the connection
 void setNonBlocking(int fd);
