@@ -826,9 +826,12 @@ public:
             for (const auto &h : handshakes_)
                 fds.push_back({h.accept->fd(), h.accept->events(), 0});
             const std::size_t firstPeer = fds.size();
-            for (const auto &peer : peers_)
-                fds.push_back({peer->conn->fd(),
-                               static_cast<short>(POLLIN | (peer->conn->wantsWrite() || (peer->download && peer->download->remaining > 0) ? POLLOUT : 0)), 0});
+            for (const auto &peer : peers_) {
+                // A download stays writable until pumpDownload() has closed it:
+                // another flush may send its last bytes, and only that closes it.
+                const bool pumping = peer->download && !peer->download->hash && !peer->conn->closing();
+                fds.push_back({peer->conn->fd(), static_cast<short>(POLLIN | (peer->conn->wantsWrite() || pumping ? POLLOUT : 0)), 0});
+            }
             const std::size_t firstMdns = fds.size();
             for (const int fd : mdns_.fds())
                 fds.push_back({fd, POLLIN, 0});
