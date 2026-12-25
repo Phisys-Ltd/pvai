@@ -910,7 +910,12 @@ int main(int argc, char **argv)
             const int before = logCount("dropped, too much unsent");
             for (int i = 0; i < 400; ++i)
                 slow.send({{"type", "listPeers"}});
-            check(waitUntil([&] { return logCount("dropped, too much unsent") == before + 1; }),
+            // It goes on asking: Windows takes what one flush offers as a whole, however
+            // much, so only what comes after that stays unsent in the daemon.
+            check(waitUntil([&] {
+                      slow.send({{"type", "listPeers"}});
+                      return logCount("dropped, too much unsent") == before + 1;
+                  }),
                   "caps: a peer that does not read is dropped at 4 MiB unsent");
             app.send({{"type", "listPeers"}});
             check(!app.next("peerList").empty(), "caps: the others are served");
