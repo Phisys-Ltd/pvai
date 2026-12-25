@@ -481,6 +481,37 @@ int main(int, char **argv)
 #endif
 
 #ifndef _WIN32
+    // ---- `pvai log` prints the whole log; `-f` its last 50 lines, then what is added.
+    {
+        const std::string log = runtimeDir() + "/daemon.log", out = home.path + "/log.out";
+        std::string all, last;
+        for (int i = 1; i <= 3000; ++i) { // more than one block of the reader
+            const std::string line = "line " + std::to_string(i) + " " + std::string(40, '.') + "\n";
+            all += line;
+            if (i > 2950)
+                last += line;
+        }
+        std::ofstream(log, std::ios::binary) << all;
+        check(runCommand("'" + pvaiBinary + "' log </dev/null", false).out == all, "log: the whole file");
+        ChildOptions options;
+        options.argv = {pvaiBinary, "log", "-f"};
+        options.exe = pvaiBinary;
+        options.out = Stdio::append(out);
+        const pid_t follower = spawnChild(options);
+        for (int i = 0; i < 100 && slurp(out) != last; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        check(slurp(out) == last, "log -f: the last 50 lines");
+        std::ofstream(log, std::ios::binary | std::ios::app) << "added\n";
+        for (int i = 0; i < 100 && slurp(out) != last + "added\n"; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        check(slurp(out) == last + "added\n", "log -f: then what is added");
+        sys::kill(follower, SIGTERM);
+        sys::waitpid(follower, nullptr, 0);
+        fs::remove(log);
+    }
+#endif
+
+#ifndef _WIN32
     // ---- A running daemon rotates the log its stderr is, and a peer's text does not write lines of its own.
     {
         const std::string log = runtimeDir() + "/daemon.log", old = log + ".old";

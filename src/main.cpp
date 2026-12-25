@@ -625,22 +625,35 @@ int runLog(bool follow)
         std::fprintf(stderr, "pvai: no daemon log at %s\n", path.c_str());
         return 1;
     }
-    std::string text((std::istreambuf_iterator<char>(in)), {});
-    std::size_t from = 0;
+    // The log can be large: only what is shown is read, a block at a time.
+    char block[65536];
+    std::uintmax_t at = 0; // how far the log has been printed
     if (follow) {
-        int lines = 0;
-        from = text.size();
-        while (from > 0 && lines <= 50)
-            if (text[--from] == '\n')
-                ++lines;
-        if (lines > 50)
-            ++from;
+        // Backwards to the line break before the last 50 lines.
+        in.seekg(0, std::ios::end);
+        std::streamoff pos = std::max<std::streamoff>(0, in.tellg());
+        for (int lines = 0; pos > 0 && lines <= 50;) {
+            const std::streamoff n = std::min<std::streamoff>(pos, sizeof block);
+            pos -= n;
+            in.seekg(pos);
+            in.read(block, n);
+            for (std::streamoff i = in.gcount(); i > 0 && lines <= 50; --i)
+                if (block[i - 1] == '\n' && ++lines > 50)
+                    at = static_cast<std::uintmax_t>(pos + i);
+        }
+        in.clear();
+        in.seekg(static_cast<std::streamoff>(at));
     }
-    std::fwrite(text.data() + from, 1, text.size() - from, stdout);
-    std::fflush(stdout);
+    const auto print = [&](std::ifstream &from) {
+        while (from.read(block, sizeof block), from.gcount() > 0) {
+            std::fwrite(block, 1, static_cast<std::size_t>(from.gcount()), stdout);
+            at += static_cast<std::uintmax_t>(from.gcount());
+        }
+        std::fflush(stdout);
+    };
+    print(in);
     if (!follow)
         return 0;
-    std::uintmax_t at = text.size();
     for (;;) {
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
         std::error_code ec;
@@ -653,10 +666,7 @@ int runLog(bool follow)
             continue;
         std::ifstream more(path, std::ios::binary);
         more.seekg(static_cast<std::streamoff>(at));
-        std::string added((std::istreambuf_iterator<char>(more)), {});
-        std::fwrite(added.data(), 1, added.size(), stdout);
-        std::fflush(stdout);
-        at += added.size();
+        print(more);
     }
 }
 
