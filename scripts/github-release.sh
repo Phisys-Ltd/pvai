@@ -10,6 +10,7 @@
 #   pvai_X.Y.Z-1_{amd64,arm64}.deb              (trixie; dbgsym excluded)
 #   pvai_X.Y.Z-1~noble1_{amd64,arm64}.deb       (noble, local name)
 #   pvai-X.Y.Z-linux-{amd64,arm64}.tar.gz   (scripts/linux-static.sh)
+#   pvai-X.Y.Z-1.el9.{x86_64,aarch64}.rpm   (packaging/rpm; no source or debug rpm)
 #   pvai-X.Y.Z.pkg and pvai-X.Y.Z-x64.msi[.sha256]
 # plus a SHA256SUMS over them. GitHub renames "~" to "." in asset names, so
 # the noble debs are uploaded as pvai_X.Y.Z-1.noble1_ARCH.deb and SHA256SUMS
@@ -55,13 +56,14 @@ $DRY || [[ -n "${GITHUB_TOKEN:-}" ]] || { echo "Set GITHUB_TOKEN in the environm
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-# Assets: versioned debs (no dbgsym, which is .ddeb), static tarballs, macOS
+# Assets: versioned debs (no dbgsym, which is .ddeb), static tarballs, rpms, macOS
 # package, Windows installer and its checksum sidecar, found in DIR or one
 # folder below it (raw/ of a build artifacts dir).
 ASSETS=()
 while IFS= read -r f; do ASSETS+=("$f"); done < <(
     find "$DIR" -maxdepth 2 -type f ! -name '*dbgsym*.deb' \( -name "pvai_$VERSION-*.deb" \
         -o -name "pvai-$VERSION-linux-amd64.tar.gz" -o -name "pvai-$VERSION-linux-arm64.tar.gz" \
+        -o -name "pvai-$VERSION-*.x86_64.rpm" -o -name "pvai-$VERSION-*.aarch64.rpm" \
         -o -name "pvai-$VERSION.pkg" -o -name "pvai-$VERSION-x64.msi" \
         -o -name "pvai-$VERSION-x64.msi.sha256" \) | sort)
 [[ ${#ASSETS[@]} -gt 0 ]] || { echo "No assets for $VERSION in $DIR" >&2; exit 1; }
