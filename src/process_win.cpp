@@ -18,6 +18,9 @@ namespace pvai {
 
 namespace {
 
+// How long what a pseudo console still holds is waited for after its child ended.
+constexpr DWORD kConsoleDrainMs = 2000;
+
 // One argument quoted the way CommandLineToArgvW and the CRT split it again.
 void appendQuoted(std::wstring &line, const std::wstring &arg)
 {
@@ -374,7 +377,7 @@ pid_t spawnPty(const ChildOptions &options, const std::string &program, std::wst
     // them and is closed by the last one.
     const SOCKET peerSocket = sys::toSocket(pair[1]);
     const int peerFd = pair[1];
-    auto remaining = std::make_shared<std::atomic<int>>(2);
+    auto remaining = std::make_shared<std::atomic<int>>(3); // both relays and the watcher
     auto release = [remaining, peerFd] {
         if (--*remaining == 0)
             sys::close(peerFd);
@@ -384,7 +387,12 @@ pid_t spawnPty(const ChildOptions &options, const std::string &program, std::wst
     // so it is non-blocking and each thread waits in WSAPoll instead.
     u_long nonBlocking = 1;
     ioctlsocket(peerSocket, FIONBIO, &nonBlocking);
-    std::thread([outRead, peerSocket, release] {
+    // Signalled when all output is through (or null: then nothing waits for it).
+    const std::shared_ptr<void> outputDone(CreateEventW(nullptr, TRUE, FALSE, nullptr), [](void *event) {
+        if (event)
+            CloseHandle(event);
+    });
+    std::thread([outRead, peerSocket, release, outputDone] {
         char buffer[16384];
         DWORD got = 0;
         while (ReadFile(outRead, buffer, sizeof buffer, &got, nullptr) && got > 0) {
@@ -404,6 +412,8 @@ pid_t spawnPty(const ChildOptions &options, const std::string &program, std::wst
     done:
         CloseHandle(outRead);
         ::shutdown(peerSocket, SD_SEND);
+        if (outputDone)
+            SetEvent(outputDone.get());
         release();
     }).detach();
     std::thread([inWrite, peerSocket, release] {
@@ -437,7 +447,7 @@ pid_t spawnPty(const ChildOptions &options, const std::string &program, std::wst
         std::lock_guard lock(g_ptyMutex);
         g_ptys[master] = console;
     }
-    std::thread([watched, console, master] {
+    std::thread([watched, console, master, peerSocket, release, outputDone] {
         if (watched) {
             WaitForSingleObject(watched, INFINITE);
             CloseHandle(watched);
@@ -447,8 +457,14 @@ pid_t spawnPty(const ChildOptions &options, const std::string &program, std::wst
             if (auto it = g_ptys.find(master); it != g_ptys.end() && it->second == console)
                 g_ptys.erase(it);
         }
-        // Flushes what the child wrote last, then the output pipe breaks.
+        // Flushes what the child wrote last, then the output pipe breaks, when the
+        // console's host ends. That can take it many seconds in a process without a
+        // window (10 s and more seen on Windows 11), and the reader of `master`
+        // must not wait for it to learn that the child is gone: the output ends here.
         ClosePseudoConsole(console);
+        if (outputDone && WaitForSingleObject(outputDone.get(), kConsoleDrainMs) == WAIT_TIMEOUT)
+            ::shutdown(peerSocket, SD_SEND);
+        release();
     }).detach();
 
     *options.ptyMaster = master;
