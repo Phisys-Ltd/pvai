@@ -13,6 +13,9 @@
 #include <csignal>
 #include <map>
 #include <set>
+#ifndef _WIN32
+#include <fcntl.h>
+#endif
 
 #ifdef __linux__
 #include <pty.h>
@@ -244,6 +247,7 @@ struct Box {
     std::string pvai;
     int appPort = 0;
     DaemonProcess daemon;
+    std::string logFile; // when set, what the daemons started from now on log
     std::unique_ptr<LineClient> a;
     std::map<std::string, std::unique_ptr<LineClient>> wrappers;
     json welcome;
@@ -288,7 +292,14 @@ esac
     {
         std::vector<std::pair<std::string, std::string>> env = {{"PVAI_TEST_BOOT_ID", boot}, {"PVAI_QUIET_DIV", "40"}};
         env.insert(env.end(), more.begin(), more.end());
+        const int saved = ::dup(STDERR_FILENO);
+        if (const int fd = logFile.empty() ? -1 : ::open(logFile.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600); fd >= 0) {
+            ::dup2(fd, STDERR_FILENO);
+            ::close(fd);
+        }
         daemon.start(pvai, appPort, 800, true, env);
+        ::dup2(saved, STDERR_FILENO);
+        ::close(saved);
         a = std::make_unique<LineClient>();
         a->send({{"type", "hello"}, {"client", "test-app"}, {"version", "0"}});
         welcome = a->next("welcome");
@@ -317,12 +328,14 @@ esac
             hook(id, {{"hook_event_name", "SessionStart"}, {"session_id", conversation}, {"source", "startup"}});
     }
     json file() const { return json::parse(slurp(configFile), nullptr, false); }
-    bool recorded(const std::string &id) const
+    // With `conversation`: also that the record holds it. A record is written at `register`, the conversation
+    // only at the SessionStart after it, and a record without one is not offered after a reboot.
+    bool recorded(const std::string &id, const std::string &conversation = {}) const
     {
         const json f = file();
         if (f.is_object() && f.contains("sessions"))
             for (const auto &s : f["sessions"])
-                if (s.value("id", "") == id)
+                if (s.value("id", "") == id && (conversation.empty() || s.value("conversation", "") == conversation))
                     return true;
         return false;
     }
@@ -393,7 +406,7 @@ int main(int argc, char **argv)
     box.wrapper("w3", "gamma", "conv-ccc", false, "xterm");
     box.wrapper("w4", "delta", "conv-ddd", false, "gnome-terminal");
     box.wrapper("w5", "eps", "", false, "");
-    check(waitFor([&] { return box.recorded("w1") && box.recorded("w2") && box.recorded("w3") && box.recorded("w4") && box.recorded("w5"); }),
+    check(waitFor([&] { return box.recorded("w1", "conv-aaa") && box.recorded("w2", "conv-bbb") && box.recorded("w3", "conv-ccc") && box.recorded("w4", "conv-ddd") && box.recorded("w5"); }),
           "the daemon writes its running sessions to restore.json");
     const json saved = box.file();
     check(saved.is_object() && saved.value("boot", "") == "boot-1", "the file holds the boot identity");
@@ -581,7 +594,7 @@ int main(int argc, char **argv)
     // ---- `pvai run` itself, in a terminal (a pty): it continues a restorable session; `--new` does not.
     {
         box.wrapper("w6", "zeta", "conv-eee", false, "konsole");
-        check(waitFor([&] { return box.recorded("w6"); }), "one more session to lose");
+        check(waitFor([&] { return box.recorded("w6", "conv-eee"); }), "one more session to lose");
         box.reboot("boot-4", {{"PVAI_TEST_GUI", "0"}});
         json off = box.a->next("restorable");
         json cand = restorableFor(off, "zeta");
@@ -657,7 +670,7 @@ int main(int argc, char **argv)
     {
         box.wrapper("w7", "eta", "conv-aaa", false, "konsole");
         box.wrapper("w8", "theta", "conv-bbb", false, "konsole");
-        check(waitFor([&] { return box.recorded("w7") && box.recorded("w8"); }), "two more sessions to lose");
+        check(waitFor([&] { return box.recorded("w7", "conv-aaa") && box.recorded("w8", "conv-bbb"); }), "two more sessions to lose");
         box.reboot("boot-5", {{"PVAI_TEST_GUI", "0"}});
         json off = box.a->next("restorable");
         check(restorableFor(off, "eta").contains("id") && restorableFor(off, "theta").contains("id"), "two restorables in one folder: " + off.dump());
@@ -715,6 +728,108 @@ int main(int argc, char **argv)
         check(args.find("--resume conv-bbb") != std::string::npos, "and continues the one chosen: " + args);
         json left = box.a->next("restorable", [](const json &m) { return restorableFor(m, "theta").empty(); });
         check(!left.empty() && !restorableFor(left, "eta").empty(), "only the chosen one left the list");
+    }
+
+    // ---- `start` of a conversation that is being restored is refused (two processes would write one transcript).
+    {
+        for (const char *conversation : {"conv-fff", "conv-ggg", "conv-hhh", "conv-iii"})
+            put(box.transcripts + "/" + conversation + ".jsonl",
+                json({{"type", "user"}, {"message", {{"role", "user"}, {"content", "x"}}}}).dump() + "\n");
+        const std::vector<std::pair<std::string, std::string>> env = {
+            {"PVAI_TEST_GUI", "1"}, {"PVAI_TEST_TERMINAL", box.bin + "/terminal"}, {"PVAI_TEST_RESTORE_WAIT_MS", "1500"}};
+        box.stopDaemon();
+        box.endWrappers();
+        box.startDaemon("boot-7", env);
+        box.wrapper("z1", "iota", "conv-fff", false, "konsole");
+        box.wrapper("z2", "kappa", "conv-ggg", true, "");
+        box.wrapper("z3", "lambda", "conv-hhh", true, "");
+        box.wrapper("z4", "mu", "conv-iii", true, "");
+        check(waitFor([&] { return box.recorded("z1", "conv-fff") && box.recorded("z2", "conv-ggg") && box.recorded("z3", "conv-hhh") && box.recorded("z4", "conv-iii"); }),
+              "four sessions recorded");
+        box.logFile = box.home + "/daemon.log";
+        box.reboot("boot-8", env);
+        const json offer = box.a->next("restorable");
+        const std::string iota = restorableFor(offer, "iota").value("id", ""), kappa = restorableFor(offer, "kappa").value("id", "");
+        auto start = [&](int ref, const std::string &conversation) {
+            box.a->send({{"type", "start"}, {"ref", ref}, {"cwd", box.project}, {"resume", conversation}});
+        };
+        // The answers with these refs, in whatever order they come.
+        auto answers = [&](std::set<int> refs) {
+            std::map<int, json> got;
+            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (got.size() < refs.size() && std::chrono::steady_clock::now() < until) {
+                const json m = box.a->next(200);
+                if (m.is_object() && m.contains("ref") && m["ref"].is_number() && refs.count(m.value("ref", 0)))
+                    got[m.value("ref", 0)] = m;
+            }
+            return got;
+        };
+        auto resumed = [&](const std::string &conversation) {
+            const std::string args = slurp(box.bin + "/claude.args");
+            std::size_t n = 0;
+            for (std::size_t at = args.find(conversation); at != std::string::npos; at = args.find(conversation, at + 1))
+                ++n;
+            return n;
+        };
+
+        // Detached, the case seen: `start` right behind `restore`, before the restored `pvai run` can register.
+        ::kill(box.daemon.pid(), SIGSTOP);
+        box.a->send({{"type", "restore"}, {"ref", 600}, {"dismissRest", false}, {"sessions", json::array({{{"id", kappa}, {"as", "detached"}}})}});
+        start(601, "conv-ggg");
+        ::kill(box.daemon.pid(), SIGCONT);
+        auto got = answers({600, 601});
+        check(got[601].value("type", "") == "rejected" && got[601].value("reason", "") == "already-running",
+              "start during a detached restore of the conversation is refused: " + got[601].dump());
+        check(got[600].value("type", "") == "restored" && got[600]["results"][0].value("ok", false), "the restore goes on: " + got[600].dump());
+        const std::string restored = got[600].contains("results") ? got[600]["results"][0].value("session", "") : "";
+        check(waitFor([&] { return !sessionIn(box.sessionsNow(), restored).empty(); }), "the restored session registered");
+        start(602, "conv-ggg");
+        got = answers({602});
+        check(got[602].value("reason", "") == "already-running" && got[602].value("session", "") == restored,
+              "and afterwards, with its id: " + got[602].dump());
+        check(waitFor([&] { return resumed("conv-ggg") > 0; }) && resumed("conv-ggg") == 1, "one claude on it: " + slurp(box.bin + "/claude.args"));
+
+        // What happened: `restore`, then `pvai start DIR -- --resume ID`, which names the conversation in args only.
+        const std::string lambda = restorableFor(offer, "lambda").value("id", ""), mu = restorableFor(offer, "mu").value("id", "");
+        ::kill(box.daemon.pid(), SIGSTOP);
+        box.a->send({{"type", "restore"}, {"ref", 610}, {"dismissRest", false}, {"sessions", json::array({{{"id", lambda}, {"as", "detached"}}})}});
+        box.a->send({{"type", "start"}, {"ref", 611}, {"cwd", box.project}, {"args", json::array({"--resume", "conv-hhh"})}});
+        ::kill(box.daemon.pid(), SIGCONT);
+        got = answers({610, 611});
+        check(got[611].value("reason", "") == "already-running", "start with --resume in args during a restore is refused: " + got[611].dump());
+        check(got[610].value("type", "") == "restored" && got[610]["results"][0].value("ok", false), "the restore goes on: " + got[610].dump());
+        check(waitFor([&] { return resumed("conv-hhh") > 0; }) && resumed("conv-hhh") == 1, "one claude on it: " + slurp(box.bin + "/claude.args"));
+
+        // The reverse order: `start` has the conversation, then `restore` of its restorable.
+        ::kill(box.daemon.pid(), SIGSTOP);
+        start(620, "conv-iii");
+        box.a->send({{"type", "restore"}, {"ref", 621}, {"dismissRest", false}, {"sessions", json::array({{{"id", mu}, {"as", "detached"}}})}});
+        ::kill(box.daemon.pid(), SIGCONT);
+        got = answers({620, 621});
+        const std::string byStart = got[620].value("session", "");
+        auto refusedRestore = [&](const json &m) {
+            const json r = m.contains("results") ? m["results"][0] : json::object();
+            return !r.value("ok", true) && r.value("reason", "") == "already-running" && r.value("session", "") == byStart;
+        };
+        check(!byStart.empty() && refusedRestore(got[621]), "restore of a conversation a start has taken is refused: " + got[621].dump());
+        check(waitFor([&] { return !sessionIn(box.sessionsNow(), byStart).empty(); }), "the started session registered");
+        box.a->send({{"type", "restore"}, {"ref", 622}, {"dismissRest", false}, {"sessions", json::array({{{"id", mu}, {"as", "detached"}}})}});
+        got = answers({622});
+        check(refusedRestore(got[622]), "the restorable stays, and is still refused: " + got[622].dump());
+        check(waitFor([&] { return resumed("conv-iii") > 0; }) && resumed("conv-iii") == 1, "one claude on it: " + slurp(box.bin + "/claude.args"));
+
+        // A terminal that is still opening.
+        put(box.bin + "/terminal.ignore", "");
+        box.a->send({{"type", "restore"}, {"ref", 603}, {"dismissRest", false}, {"sessions", json::array({{{"id", iota}, {"as", "terminal"}}})}});
+        start(604, "conv-fff");
+        got = answers({603, 604});
+        check(got[604].value("reason", "") == "already-running" && !got[604].value("session", "").empty(),
+              "start while the restore's terminal opens is refused: " + got[604].dump());
+        check(got[603].value("type", "") == "restored", "the restore falls back: " + got[603].dump());
+        fs::remove(box.bin + "/terminal.ignore");
+        const std::string log = slurp(box.logFile);
+        check(log.find("start: claude in " + box.project + ", resume conv-ggg: refused already-running, asked for by owner") != std::string::npos,
+              "the refusal is logged: " + log);
     }
 
     box.stopDaemon();

@@ -1475,10 +1475,15 @@ private:
                     }
                     sessions_.erase(found);
                     sessionsDirty_ = true;
-                    if (again && claude_) // a restart that replaces the wrapper
-                        claude_->start(*again, [id = again->id](const std::string &, const std::string &reason) {
+                    if (again && claude_) { // a restart that replaces the wrapper
+                        if (!again->resume.empty()) // no `start` of its conversation meanwhile
+                            resuming_[again->id] = {again->resume, Clock::now()};
+                        claude_->start(*again, [this, id = again->id](const std::string &, const std::string &reason) {
+                            if (!reason.empty())
+                                resuming_.erase(id);
                             logLine(id + (reason.empty() ? ": a new pvai run takes over" : ": no new pvai run: " + reason));
                         });
+                    }
                 }
             }
             if (peer->kind == Kind::Process)
@@ -1498,6 +1503,8 @@ private:
         sessionEndedForShares(id);
         shareOwned_.erase(id);
         guestSessions_.erase(id);
+        resuming_.erase(id); // its conversation is free again
+        restoredNext_.erase(id);
         if (const auto dir = demoDirs_.find(id); dir != demoDirs_.end()) {
             std::error_code ec;
             fs::remove_all(dir->second, ec);
@@ -2141,25 +2148,49 @@ private:
             for (const auto &arg : message["args"])
                 if (arg.is_string())
                     request.args.push_back(arg.get<std::string>());
+        const std::string assistant = message.value("assistant", "claude");
+        const std::string by = answerer(*peer);
+        const std::string what = "start: " + oneLine(assistant, 32) + (request.label.empty() ? std::string() : " (" + oneLine(request.label, 64) + ")");
+        // Claude Code takes the conversation as an argument too (`pvai start DIR -- --resume ID`).
+        const std::string conversation = !request.resume.empty() || assistant != "claude" ? request.resume : resumeArgument(request.args);
+        const std::string where = " in " + oneLine(request.cwd, 400)
+            + (conversation.empty() ? std::string() : ", resume " + oneLine(conversation, 80));
+        auto refuse = [&](const std::string &reason, const json &extra = json::object()) {
+            logLine(what + where + ": refused " + reason + ", asked for by " + by);
+            rejectWith(peer, ref, reason, extra);
+        };
         struct stat st;
-        if (!isAbsolutePath(request.cwd) || ::stat(request.cwd.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
-            rejectWith(peer, ref, "bad-cwd");
-            return;
-        }
-        Backend *chosen = backend(message.value("assistant", "claude"));
-        if (!chosen) {
-            rejectWith(peer, ref, "unknown-assistant");
-            return;
-        }
-        if (!chosen->installedHere()) {
-            rejectWith(peer, ref, "not-installed");
-            return;
-        }
+        if (!isAbsolutePath(request.cwd) || ::stat(request.cwd.c_str(), &st) != 0 || !S_ISDIR(st.st_mode))
+            return refuse("bad-cwd");
+        Backend *chosen = backend(assistant);
+        if (!chosen)
+            return refuse("unknown-assistant");
+        if (!chosen->installedHere())
+            return refuse("not-installed");
         const auto serial = peer->serial;
         const bool wrapped = chosen->name() == "claude"; // its `pvai run` registers after `started`
-        chosen->start(request, [this, serial, ref, wrapped](const std::string &id, const std::string &reason) {
-            if (wrapped && reason.empty())
-                starting_[id] = Clock::now();
+        // Two processes on one Claude Code conversation write one transcript.
+        // (A fork gets its own; Codex and Kimi answer with the session they have.)
+        if (wrapped && !conversation.empty()
+            && std::find(request.args.begin(), request.args.end(), "--fork-session") == request.args.end()) {
+            if (const auto taken = conversationTaken(conversation))
+                return refuse("already-running", taken->empty() ? json::object() : json{{"session", *taken}});
+            request.id = "w" + randomHex(4); // known before the backend answers
+            resuming_[request.id] = {conversation, Clock::now()};
+        }
+        logLine(what + where + ": asked for by " + by);
+        chosen->start(request, [this, serial, ref, wrapped, what, by, own = request.id](const std::string &id, const std::string &reason) {
+            if (!reason.empty()) {
+                resuming_.erase(own);
+                logLine(what + ": refused " + reason + ", asked for by " + by);
+            } else {
+                if (wrapped) {
+                    starting_[id] = Clock::now();
+                    if (const auto found = resuming_.find(id); found != resuming_.end())
+                        found->second.since = Clock::now();
+                }
+                logLine(what + ": session " + id);
+            }
             Peer *peer = peerBySerial(serial);
             if (!peer)
                 return;
@@ -2168,6 +2199,61 @@ private:
             else
                 peer->conn->send({{"type", "started"}, {"ref", ref}, {"session", id}});
         });
+    }
+
+    // The conversation `--resume ID`, `-r ID` or `--resume=ID` in Claude Code's
+    // arguments names, the last one; empty without one.
+    static std::string resumeArgument(const std::vector<std::string> &args)
+    {
+        std::string id;
+        for (std::size_t i = 0; i < args.size() && args[i] != "--"; ++i) {
+            if ((args[i] == "--resume" || args[i] == "-r") && i + 1 < args.size() && !args[i + 1].empty() && args[i + 1][0] != '-')
+                id = args[++i];
+            else if (args[i].rfind("--resume=", 0) == 0)
+                id = args[i].substr(9);
+        }
+        return id;
+    }
+
+    // The conversation a Claude Code session is on: what it reported, else (no
+    // hook yet) the one a restore or a `start` brought it up with.
+    std::string broughtUpOn(const Session &session) const
+    {
+        if (const std::string reported = session.conversationId(); !reported.empty())
+            return reported;
+        if (const auto next = restoredNext_.find(session.id()); next != restoredNext_.end())
+            return next->second.conversation;
+        if (const restore::Record *rec = restoreStore_.find(session.id()); rec && !rec->resumedFrom.empty())
+            return rec->resumedFrom;
+        if (const auto started = resuming_.find(session.id()); started != resuming_.end())
+            return started->second.conversation;
+        return {};
+    }
+
+    // Whether a Claude Code conversation runs, starts or is being restored:
+    // the id of that session (empty while it has none yet), nullopt when free.
+    std::optional<std::string> conversationTaken(const std::string &conversation)
+    {
+        const auto now = Clock::now();
+        for (const Session *s : sessions())
+            if (s->assistant() == "claude" && broughtUpOn(*s) == conversation)
+                return s->id();
+        // Below: what is not in the list (yet). One whose `pvai run` did not
+        // register within kStartingGrace is not waited for any longer.
+        std::erase_if(resuming_, [&](const auto &entry) { return now - entry.second.since > kStartingGrace && !sessions_.count(entry.first); });
+        for (const auto &[id, start] : resuming_)
+            if (start.conversation == conversation && !sessions_.count(id))
+                return id;
+        for (const auto &[id, next] : restoredNext_)
+            if (next.conversation == conversation && !sessions_.count(id) && now - next.since <= kStartingGrace)
+                return id;
+        for (const auto &l : launches_)
+            if (l.restorable.record.assistant == "claude" && l.restorable.record.conversation == conversation)
+                return l.wrapperId;
+        for (const auto &r : restoreStore_.restorables())
+            if (r.busy && r.record.assistant == "claude" && r.record.conversation == conversation)
+                return std::string();
+        return std::nullopt;
     }
 
     void onConversations(Peer *peer, const json &message)
@@ -3287,6 +3373,14 @@ private:
         std::error_code cwdError;
         if (!isAbsolutePath(r->record.cwd) || !std::filesystem::is_directory(r->record.cwd, cwdError))
             return fail("bad-cwd");
+        // A `start` (or a session by hand) has the conversation: no second process. The restorable stays.
+        if (r->record.assistant == "claude")
+            if (const auto taken = conversationTaken(r->record.conversation)) {
+                json result = {{"id", token}, {"ok", false}, {"reason", "already-running"}};
+                if (!taken->empty())
+                    result["session"] = *taken;
+                return restoreItemDone(jobId, index, std::move(result));
+            }
         restoreStore_.setBusy(token, true);
         const restore::Restorable restorable = *r;
         const bool terminalWanted = as == "terminal" || (as.empty() && restorable.record.wasTerminal());
@@ -3371,6 +3465,7 @@ private:
         std::erase_if(starting_, [&](const auto &entry) { return now - entry.second > kStartingGrace; });
         if (!starting_.erase(id))
             return false;
+        resuming_.erase(id);
         abandoned_.insert(id);
         logLine(id + ": stopped before its pvai run registered; it is told to end when it does");
         return true;
@@ -3452,7 +3547,7 @@ private:
         for (Session *s : sessions()) {
             const restore::Record *rec = restoreStore_.find(s->id());
             if (rec && rec->restored && s->detached() && s->assistant() == "claude" && assistant == "claude" && s->cwd() == cwd) {
-                const std::string conversation = s->conversationId().empty() ? rec->resumedFrom : s->conversationId();
+                const std::string conversation = broughtUpOn(*s);
                 list.push_back({{"kind", "running"}, {"id", s->id()}, {"label", s->label()}, {"conversation", conversation}, {"ran", "detached"}});
             }
         }
@@ -3491,7 +3586,7 @@ private:
         const restore::Record *rec = s ? restoreStore_.find(id) : nullptr;
         if (!s || !rec || !rec->restored || !s->detached() || s->assistant() != "claude" || s->cwd() != str(message, "cwd"))
             return fail("unknown");
-        const std::string conversation = s->conversationId().empty() ? rec->resumedFrom : s->conversationId();
+        const std::string conversation = broughtUpOn(*s);
         if (!s->terminateGracefully())
             return fail("not-supported");
         deliberate_.insert(id);
@@ -5344,6 +5439,7 @@ private:
     struct Restored {
         std::string conversation;
         bool detached = false;
+        Clock::time_point since = Clock::now();
     };
     std::map<std::string, Restored> restoredNext_; // a session a restore started, until its record is made
     std::set<std::string> deliberate_;             // sessions ended by the owner's `stop`
@@ -5351,6 +5447,13 @@ private:
     std::vector<PendingTake> takes_;
     std::map<std::string, Clock::time_point> starting_; // started by `start`, wrapper not registered yet
     static constexpr std::chrono::seconds kStartingGrace{120};
+    struct Resuming {
+        std::string conversation;
+        Clock::time_point since;
+    };
+    // Claude Code sessions `start` (or a restart) brought up on a conversation:
+    // until they report it themselves, or end.
+    std::map<std::string, Resuming> resuming_;
     std::set<std::string> abandoned_;              // wrapper ids of terminals that opened too late
     std::map<unsigned, RestoreJob> restoreJobs_;
     unsigned restoreJobSeq_ = 0;

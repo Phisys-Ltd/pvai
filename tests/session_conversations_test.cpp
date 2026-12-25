@@ -203,6 +203,104 @@ int main(int argc, char **argv)
     check(shell(g_pvai + " uninstall-hooks").find("no pvai hooks") != std::string::npos,
           "a second uninstall-hooks leaves the file alone");
 
+#ifndef _WIN32
+    // ---- One process per conversation: `start` with `resume` while it starts or runs.
+    {
+        const std::string conversation = "a1a1a1a1-1111-2222-3333-444455556666";
+        writeFile(transcripts + "/" + conversation + ".jsonl", userLine("einmal nur"));
+        auto start = [&](int ref, json args = json::array()) {
+            a.send({{"type", "start"}, {"ref", ref}, {"assistant", "claude"}, {"cwd", project}, {"label", "dup"},
+                    {"resume", conversation}, {"args", args}});
+        };
+        auto answer = [&](const char *type, int ref) {
+            return a.next(type, [ref](const json &m) { return m.value("ref", 0) == ref; }, 10000);
+        };
+        auto refused = [&](int ref, const std::string &session, const std::string &what) {
+            const json m = answer("rejected", ref);
+            check(m.value("reason", "") == "already-running" && m.value("session", "") == session, what + ": " + m.dump());
+        };
+        auto launched = [&] {
+            const std::string args = readFile(bin + "/claude.args");
+            std::size_t n = 0;
+            for (std::size_t at = args.find(conversation); at != std::string::npos; at = args.find(conversation, at + 1))
+                ++n;
+            return n;
+        };
+        auto stop = [&](int ref, const std::string &session) {
+            a.send({{"type", "stop"}, {"ref", ref}, {"session", session}});
+            check(waitGone(session), "ended: " + session);
+        };
+        // Both are in the daemon's buffer before it reads: no `pvai run` can register in between.
+        ::kill(daemon.pid(), SIGSTOP);
+        start(500);
+        start(501);
+        ::kill(daemon.pid(), SIGCONT);
+        const std::string first = answer("started", 500).value("session", "");
+        check(!first.empty(), "the first start of a conversation goes through");
+        refused(501, first, "a second start directly after it is refused");
+        check(!waitSession(a, first, [](const json &) { return true; }, 10000).empty(), "its pvai run registered");
+        start(502);
+        refused(502, first, "registered, no hook yet: still refused");
+        hook(first, {{"hook_event_name", "SessionStart"}, {"session_id", conversation}, {"source", "resume"}});
+        check(!waitSession(a, first, [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "the resumed session is idle");
+        start(503);
+        refused(503, first, "a live session on the conversation: refused");
+        check(launched() == 1, "one claude on the conversation: " + readFile(bin + "/claude.args"));
+
+        start(504, json::array({"--fork-session"}));
+        const std::string fork = answer("started", 504).value("session", "");
+        check(!fork.empty() && fork != first, "--fork-session makes a new conversation and is not refused");
+        check(!waitSession(a, fork, [](const json &) { return true; }, 10000).empty(), "the fork registered");
+        stop(505, fork);
+
+        stop(506, first);
+        start(507);
+        const std::string next = answer("started", 507).value("session", "");
+        check(!next.empty() && next != first, "after the session ended the conversation can be resumed");
+        check(!waitSession(a, next, [](const json &) { return true; }, 10000).empty(), "and registers");
+        // Ended without ever reporting its conversation: free at once too.
+        stop(508, next);
+        start(509);
+        const std::string last = answer("started", 509).value("session", "");
+        check(!last.empty(), "and again after one that ended without a hook");
+        check(!waitSession(a, last, [](const json &) { return true; }, 10000).empty(), "registers");
+        stop(510, last);
+
+        // The conversation as an argument only, as `pvai start DIR -- --resume ID` sends it.
+        const std::string named = "b2b2b2b2-1111-2222-3333-444455556666";
+        auto startArgs = [&](int ref, json args) {
+            a.send({{"type", "start"}, {"ref", ref}, {"cwd", project}, {"label", "argdup"}, {"args", args}});
+        };
+        ::kill(daemon.pid(), SIGSTOP);
+        startArgs(511, json::array({"--resume", named}));
+        startArgs(512, json::array({"--resume", named}));
+        startArgs(513, json::array({"--resume=" + named}));
+        startArgs(514, json::array({"-r", named}));
+        ::kill(daemon.pid(), SIGCONT);
+        const std::string byArgs = answer("started", 511).value("session", "");
+        check(!byArgs.empty(), "a start with --resume in args goes through");
+        refused(512, byArgs, "a second with --resume ID in args is refused");
+        refused(513, byArgs, "also with --resume=ID");
+        refused(514, byArgs, "also with -r ID");
+        check(!waitSession(a, byArgs, [](const json &) { return true; }, 10000).empty(), "registers");
+        a.send({{"type", "start"}, {"ref", 515}, {"cwd", project}, {"resume", named}});
+        check(answer("rejected", 515).value("reason", "") != "", "and with the resume field it is refused too");
+        const std::string calls = readFile(bin + "/claude.args");
+        const std::size_t at = calls.find(named);
+        check(at != std::string::npos && calls.find(named, at + 1) == std::string::npos, "one claude, the argument not doubled: " + calls);
+        stop(516, byArgs);
+        check(readFile(daemonLog).find("start: claude (argdup) in " + project + ", resume " + named + ": asked for by owner") != std::string::npos,
+              "the log names the conversation from args");
+
+        const std::string log = readFile(daemonLog);
+        const std::string line = "start: claude (dup) in " + project + ", resume " + conversation;
+        check(log.find(line + ": asked for by owner") != std::string::npos, "the log says who asked for a start");
+        check(log.find("start: claude (dup): session " + first) != std::string::npos, "and which session it became");
+        check(log.find(line + ": refused already-running, asked for by owner") != std::string::npos, "and a refusal");
+        check(log.find("start: gemini in " + project + ": refused unknown-assistant, asked for by owner") != std::string::npos,
+              "also one before the backend is asked");
+    }
+#endif
 
     daemon.stop();
     return finish();
