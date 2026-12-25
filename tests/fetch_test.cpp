@@ -90,7 +90,6 @@ int main(int argc, char **argv)
     ::signal(SIGPIPE, SIG_IGN);
     const std::string pvai = fs::absolute(argv[1]).string();
     const TestHome home;
-    ::setenv("PVAI_CODEX", "", 1);
     ::unsetenv(kEnvId);
     char realBuf[PATH_MAX];
     const std::string realHome = ::realpath(home.path.c_str(), realBuf) ? realBuf : home.path;
@@ -139,8 +138,7 @@ int main(int argc, char **argv)
     startSession("wroot", "/", realHome + "/t.jsonl");
     startSession("whome", realHome, realHome + "/t.jsonl");
     startSession("wmen", outside + "/nowhere", realHome + "/t.jsonl");
-    app.next("sessions", [](const json &m) { return m.value("sessions", json::array()).size() >= 4; });
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    check(waitListed({"wf", "wroot", "whome", "wmen"}, "idle"), "the four sessions started");
 
     // ---- Success.
     std::string got;
@@ -234,9 +232,8 @@ int main(int argc, char **argv)
         const json fifth = fetch(req("wf", proj + "/chunky.bin", "h5"));
         check(reason(fifth) == "busy" && fifth.value("ref", "") == "h5" && fifth.value("session", "") == "wf", "a fifth transfer is busy: " + fifth.dump());
         held.clear();
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
-        std::string again;
-        h = fetch(req("wf", proj + "/chunky.bin"), &again);
+        std::string again; // busy until the daemon has seen the four go
+        (void)waitUntil([&] { return reason(h = fetch(req("wf", proj + "/chunky.bin"), &again)) != "busy"; });
         check(h.value("type", "") == "fetch" && again.size() == 8u * 1024 * 1024, "and the slots are free again: " + h.dump());
     }
 

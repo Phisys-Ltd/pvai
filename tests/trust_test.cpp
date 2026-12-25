@@ -260,7 +260,6 @@ esac
 #endif
     ::setenv("PVAI_CLAUDE", claude.c_str(), 1);
     ::setenv("PVAI_INBOX_TRUST", "1", 1); // whichever daemon answers is the one under test
-    ::setenv("PVAI_CODEX", "", 1);
     ::unsetenv(kEnvId);
     const std::string project = realHome + "/proj";
     fs::create_directories(project);
@@ -284,12 +283,17 @@ esac
         // would then answer the next scenario in place of its own daemon.
 #ifdef _WIN32
         writeFile(bin + "/claude.stop", ""); // the stand-ins leave on their own
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
-        fs::remove(bin + "/claude.stop");
 #else
         (void)std::system(("pkill -f -- '" + bin + "/claude' >/dev/null 2>&1").c_str());
 #endif
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        // The daemon's own word that they are gone.
+        check(!app.next("sessions", [](const json &m) { return !m.value("sessions", json::array()).empty(); }, 10000).empty(),
+              what + ": the sessions were listed");
+        check(!app.next("sessions", [](const json &m) { return m.value("sessions", json::array()).empty(); }, 10000).empty(),
+              what + ": and are gone before the daemon stops");
+#ifdef _WIN32
+        fs::remove(bin + "/claude.stop");
+#endif
         daemon.stop();
     };
     auto reset = [&] {

@@ -11,12 +11,17 @@
 #include <fcntl.h>
 #include <sys/prctl.h>
 #endif
+#ifndef _WIN32
+#include <fcntl.h>
+#include <sys/file.h>
+#endif
 #ifdef _WIN32
 #include <aclapi.h>
 #include <process.h>
 #include <sddl.h>
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -33,33 +38,58 @@
 
 namespace pvai::test {
 
-// A port P where P and P + 1 are both free on 127.0.0.1 now (the kernel
-// picks P; tests running side by side get different ones, unlike a number
-// derived from the pid).
+// Claims a block of ports for this process until it ends: a lock file (a named
+// mutex on Windows) that no other test program gets at the same time.
+inline bool claimPortBlock(int first)
+{
+#ifdef _WIN32
+    const std::string name = "Local\\pvai-test-ports-" + std::to_string(first);
+    const HANDLE mutex = ::CreateMutexA(nullptr, FALSE, name.c_str());
+    if (mutex && ::GetLastError() != ERROR_ALREADY_EXISTS)
+        return true; // the handle stays open
+    if (mutex)
+        ::CloseHandle(mutex);
+    return false;
+#else
+    const std::string dir = "/tmp/pvai-test-ports-" + std::to_string(::getuid());
+    ::mkdir(dir.c_str(), 0700);
+    const int fd = ::open((dir + "/" + std::to_string(first)).c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd >= 0 && ::flock(fd, LOCK_EX | LOCK_NB) == 0)
+        return true; // the descriptor stays open
+    if (fd >= 0)
+        ::close(fd);
+    return false;
+#endif
+}
+
+// A port P with P .. P + 9 free on 127.0.0.1 (the daemon takes P, tests use
+// some above it) and claimed for this process, so tests running side by side
+// never get the same ones. Below the kernels' ephemeral ranges (32768 and up),
+// so that no outgoing connection takes one of them in between.
 inline int freePortPair()
 {
-    for (int attempt = 0; attempt < 50; ++attempt) {
-        int first = sys::socket(AF_INET, SOCK_STREAM, 0), second = sys::socket(AF_INET, SOCK_STREAM, 0);
-        int port = 0;
-        sockaddr_in addr{};
-        addr.sin_family = AF_INET;
-        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        socklen_t len = sizeof addr;
-        if (first >= 0 && sys::bind(first, reinterpret_cast<sockaddr *>(&addr), sizeof addr) == 0
-            && sys::getsockname(first, reinterpret_cast<sockaddr *>(&addr), &len) == 0) {
-            port = ntohs(addr.sin_port);
-            addr.sin_port = htons(static_cast<uint16_t>(port + 1));
-            if (port >= 65535 || second < 0 || sys::bind(second, reinterpret_cast<sockaddr *>(&addr), sizeof addr) != 0)
-                port = 0;
+    constexpr int kFirst = 20000, kBlock = 10, kBlocks = 1200;
+    const int from = static_cast<int>(getpid() % kBlocks);
+    for (int attempt = 0; attempt < kBlocks; ++attempt) {
+        const int port = kFirst + (from + attempt) % kBlocks * kBlock;
+        if (!claimPortBlock(port))
+            continue; // another test's, or one this process has had
+        bool free = true;
+        for (int i = 0; free && i < kBlock; ++i) {
+            const int fd = sys::socket(AF_INET, SOCK_STREAM, 0);
+            sockaddr_in addr{};
+            addr.sin_family = AF_INET;
+            addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            addr.sin_port = htons(static_cast<uint16_t>(port + i));
+            free = fd >= 0 && sys::bind(fd, reinterpret_cast<sockaddr *>(&addr), sizeof addr) == 0;
+            if (fd >= 0)
+                sys::close(fd);
         }
-        if (first >= 0)
-            sys::close(first);
-        if (second >= 0)
-            sys::close(second);
-        if (port)
+        if (free)
             return port;
     }
-    return 20000 + static_cast<int>(getpid() % 20000);
+    std::fprintf(stderr, "FAIL no free block of test ports\n");
+    std::exit(2);
 }
 
 // ---- check() and the summary
@@ -212,8 +242,23 @@ inline std::string resolveInTestEnv(const std::string &name)
 }
 #endif
 
+// The variables that name the agents' programs, and the value that means "none":
+// empty. Windows' CRT holds no empty variable, so there it is a path below HOME
+// that is no program.
+inline constexpr const char *kAgentVariables[] = {"PVAI_CLAUDE", "PVAI_CODEX", "PVAI_KIMI"};
+
+inline std::string noAgent()
+{
+#ifdef _WIN32
+    return homeDir() + "/no-agent";
+#else
+    return "";
+#endif
+}
+
 // A test must never reach the machine's real claude, codex or kimi: each name
-// resolves to nothing or to a file below `home` (`expectCodex`: the fake codex).
+// resolves to nothing or to a file below `home` (`expectCodex`: the fake codex),
+// both on PATH and as pvai itself looks for it (findBinary looks beyond PATH).
 inline void guardAgainstRealAgents(const std::string &home, const std::string &expectCodex = {})
 {
 #ifdef __linux__
@@ -227,9 +272,15 @@ inline void guardAgainstRealAgents(const std::string &home, const std::string &e
         }
     }
 #else
-    (void)home;
     (void)expectCodex;
 #endif
+    for (const auto &[variable, name] : {std::pair{"PVAI_CLAUDE", "claude"}, {"PVAI_CODEX", "codex"}, {"PVAI_KIMI", "kimi"}}) {
+        const std::string chosen = binaryFromEnv(variable, name);
+        if (!chosen.empty() && chosen.rfind(home + "/", 0) != 0) {
+            std::fprintf(stderr, "FAIL pvai would reach a real %s: %s\n", name, chosen.c_str());
+            std::_Exit(2);
+        }
+    }
 }
 
 class TestHome {
@@ -249,12 +300,13 @@ public:
         // the real %APPDATA% otherwise.
         ::setenv("XDG_CONFIG_HOME", (path + "/.config").c_str(), 1);
 #ifndef _WIN32
-        // Hermetic: system directories only (no ~/.local/bin), and no Codex or Kimi unless a test names a
-        // fake one (PVAI_CODEX, PVAI_KIMI); a run that outlived its test would start the real ones.
+        // Hermetic: system directories only (no ~/.local/bin).
         ::setenv("PATH", "/usr/bin:/bin", 1);
-        ::setenv("PVAI_CODEX", "", 1);
-        ::setenv("PVAI_KIMI", "", 1);
 #endif
+        // No Claude Code, Codex or Kimi unless a test names a fake one afterwards: a run that
+        // outlived its test would start the real ones.
+        for (const char *variable : kAgentVariables)
+            ::setenv(variable, noAgent().c_str(), 1);
 #ifdef __linux__
         startHomeGuardian(path);
 #endif
@@ -300,6 +352,14 @@ public:
         options.ownGroup = true;
         options.dropEnv = false;
         options.env = env;
+        // No real agent either (see noAgent()): an empty value in `env` means none.
+        for (auto &[name, value] : options.env)
+            if (value.empty() && (name == "PVAI_CLAUDE" || name == "PVAI_CODEX" || name == "PVAI_KIMI"))
+                value = noAgent();
+        for (const char *variable : kAgentVariables)
+            if (!std::getenv(variable)
+                && std::none_of(env.begin(), env.end(), [&](const auto &entry) { return entry.first == variable; }))
+                options.env.emplace_back(variable, noAgent());
         pid_ = spawnChild(options);
 #else
         pid_ = ::fork();
@@ -313,6 +373,8 @@ public:
                 ::_exit(1);
 #endif
             (void)dieWithParent;
+            for (const char *variable : kAgentVariables)
+                ::setenv(variable, noAgent().c_str(), 0); // unless the test names a program
             for (const auto &[name, value] : env)
                 ::setenv(name.c_str(), value.c_str(), 1);
             const std::string portText = std::to_string(port);
@@ -486,6 +548,46 @@ private:
     int fd_ = -1;
     std::string buffer_;
 };
+
+// ---- Waiting for a condition
+
+inline bool waitUntil(const std::function<bool()> &done, int ms = 5000)
+{
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    while (!done()) {
+        if (std::chrono::steady_clock::now() >= until)
+            return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return true;
+}
+
+// Waits until the daemon's `sessions` list, as a fresh client reads it, matches.
+inline bool waitList(const std::function<bool(const json &)> &pred, int ms = 5000)
+{
+    return waitUntil(
+        [&] {
+            LineClient client;
+            client.send({{"type", "hello"}, {"client", "test-wait"}, {"version", "0"}});
+            const json list = client.next("sessions", {}, 1000);
+            return list.contains("sessions") && pred(list["sessions"]);
+        },
+        ms);
+}
+
+// Every id is listed, with `state` if one is given.
+inline bool waitListed(const std::vector<std::string> &ids, const std::string &state = "", int ms = 5000)
+{
+    return waitList(
+        [&](const json &sessions) {
+            return std::all_of(ids.begin(), ids.end(), [&](const std::string &id) {
+                return std::any_of(sessions.begin(), sessions.end(), [&](const json &s) {
+                    return s.value("id", "") == id && (state.empty() || s.value("state", "") == state);
+                });
+            });
+        },
+        ms);
+}
 
 // ---- Private files
 

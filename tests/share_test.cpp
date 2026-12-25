@@ -405,7 +405,6 @@ int main(int argc, char **argv)
     const TestHome testHome;
     char realBuf[PATH_MAX];
     const std::string home = ::realpath(testHome.path.c_str(), realBuf) ? realBuf : testHome.path;
-    ::setenv("PVAI_CODEX", "", 1);
     ::unsetenv(kEnvId);
     g_port = freePortPair();
     // PVAI_TEST_NO_ALIASES=1 takes the macOS way on Linux too.
@@ -883,8 +882,7 @@ int main(int argc, char **argv)
     }
     {
         // The entry goes with the share (since next version): the device is unknown after the expiry.
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
-        check(deviceNamed("Cara").empty(), "after the expiry the guest's entry is deleted from devices.json");
+        check(waitUntil([&] { return deviceNamed("Cara").empty(); }), "after the expiry the guest's entry is deleted from devices.json");
         Tls guestC(devC, 12);
         const json welcome = guestC.hello();
         check(welcome.value("type", "") != "welcome", "logging in after expiry is no login any more: " + welcome.dump().substr(0, 80));
@@ -970,7 +968,7 @@ int main(int argc, char **argv)
     // wa and wb come back (a wrapper registers again while its Claude Code runs), wgone does not.
     startSession("wa", proj, "c-wa-2", trA2, true);
     startSession("wb", proj, "c-wb", trB, true);
-    std::this_thread::sleep_for(std::chrono::milliseconds(700));
+    check(waitListed({"wa", "wb"}), "wa and wb are listed again");
     {
         Tls guest(devA, 17);
         json sessions;

@@ -603,6 +603,7 @@ esac
                       + "' --fake-kimi '" + kimiSocket + "';;\nesac\n",
                   true);
         ::setenv("PVAI_KIMI", (bin + "/kimi").c_str(), 1);
+        guardAgainstRealAgents(home, bin + "/codex");
         ::unsetenv(kEnvId);
         ::setenv("PVAI_TYPED_BOUND_MS", "5000", 1); // transient typed failures (drawing, typing, held) give up after 5 s, not 120 s
         ::setenv("PVAI_QUIET_DIV", "40", 1); // the screen-quiet times of the daemon: 10 s -> 0.25 s ...

@@ -67,8 +67,7 @@ int main(int argc, char **argv)
     while (::read(fds[0], &c, 1) == 1 && c != '\n')
         home += c;
     check(!home.empty(), "the test program reported its HOME");
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
-    check(withHome(home).size() >= 2, "while it runs: the daemon and the detached process carry that HOME");
+    check(waitUntil([&] { return withHome(home).size() >= 2; }), "while it runs: the daemon and the detached process carry that HOME");
     ::kill(child, SIGKILL);
     ::waitpid(child, nullptr, 0);
     bool gone = false;

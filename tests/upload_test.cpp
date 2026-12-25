@@ -155,7 +155,6 @@ int main(int argc, char **argv)
     ::signal(SIGPIPE, SIG_IGN);
     g_pvai = fs::absolute(argv[1]).string();
     const TestHome home;
-    ::setenv("PVAI_CODEX", "", 1);
     ::unsetenv(kEnvId);
     // HOME behind a symlink (macOS: /tmp -> /private/tmp): the inbox, uploaded.path and the
     // paths of a prompt must all be the canonical ones.

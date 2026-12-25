@@ -461,7 +461,6 @@ int main(int, char **argv)
                                           << "case \"$1\" in print|kickstart|bootstrap) exit 0;; esac\nexit 1\n";
         fs::permissions(bin + "/launchctl", fs::perms::owner_all);
         ::setenv("PATH", (bin + ":/usr/bin:/bin").c_str(), 1);
-        ::setenv("PVAI_CLAUDE", "", 1); // nor a claude of this Mac (findBinary looks beyond PATH)
         // Never with the Mac's launchctl: that one would reach the installed agent.
         const bool faked = findBinary("launchctl") == bin + "/launchctl";
         check(faked, "launchctl is the fake one");
@@ -475,7 +474,6 @@ int main(int, char **argv)
                 sys::close(fd);
             runCommand(program + " daemon stop </dev/null");
         }
-        ::unsetenv("PVAI_CLAUDE");
         ::setenv("PATH", "/usr/bin:/bin", 1);
     }
 #endif

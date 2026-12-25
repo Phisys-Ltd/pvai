@@ -35,7 +35,6 @@ int main(int argc, char **argv)
     ::signal(SIGPIPE, SIG_IGN);
     const std::string pvai = fs::absolute(argv[1]).string();
     const TestHome home;
-    ::setenv("PVAI_CODEX", "", 1);
     ::unsetenv(kEnvId);
 
     // Another user's daemon holds the TCP port: here, a listener of the test.

@@ -46,7 +46,6 @@ int main(int argc, char **argv)
     ::signal(SIGPIPE, SIG_IGN);
     g_pvai = std::filesystem::absolute(argv[1]).string();
     const TestHome home;
-    ::setenv("PVAI_CODEX", "", 1);
     ::unsetenv(kEnvId);
     const int appPort = freePortPair();
 
@@ -70,9 +69,9 @@ int main(int argc, char **argv)
                          {{"host", "pi5"}, {"session", "t1"}, {"offline", false}},
                          {{"host", "gone"}, {"session", ""}, {"offline", true}},
                          {{"host", "whole"}, {"session", ""}}}}});
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
 
-    const json list = peerList();
+    json list; // the app's list arrives on another connection
+    (void)waitUntil([&] { return !(list = peerList()).value("peers", json::array()).empty(); });
     json byId;
     for (const auto &p : list.value("peers", json::array()))
         byId[p.value("host", "") + "/" + p.value("session", "")] = p;

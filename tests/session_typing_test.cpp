@@ -15,6 +15,11 @@ int main(int argc, char **argv)
         std::fprintf(stderr, "usage: %s /path/to/pvai\n", argv[0]);
         return 2;
     }
+    // The fake Claude Code screens of this program are Python scripts (a test PATH: /usr/bin, /bin).
+    if (runCommand("PATH=/usr/bin:/bin python3 -c ''").status != 0) {
+        std::printf("skip all checks: they need python3 in /usr/bin or /bin\n");
+        return 77; // CMakeLists.txt: SKIP_RETURN_CODE
+    }
     Fixture fixture(argv[0], argv[1], {false, false});
     FIXTURE_NAMES
 

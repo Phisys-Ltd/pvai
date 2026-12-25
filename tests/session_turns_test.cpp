@@ -561,6 +561,24 @@ int main(int argc, char **argv)
               "a prompt goes through to a stale wrapper");
     }
 
+    // A wrapper newer than the daemon (a daemon not restarted after an update):
+    // not stale, and a restart is done inside it instead of replacing it with
+    // the older program.
+    {
+        LineClient newer;
+        newer.send({{"type", "register"}, {"claudePid", 4242}, {"version", "999.0.0"}, {"id", "wv-newer"}, {"cwd", project}, {"label", "newer"}, {"detached", true}, {"restart", true}, {"verify", true}});
+        const json listed = waitSession(a, "wv-newer", [](const json &) { return true; });
+        check(listed.value("wrapperVersion", "") == "999.0.0" && !listed.contains("stale"), "a newer wrapper is not stale: " + listed.dump());
+        hook("wv-newer", {{"hook_event_name", "SessionStart"}, {"session_id", "wv-newer-1"}, {"source", "startup"}});
+        check(!waitSession(a, "wv-newer", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "newer wrapper: idle");
+        a.send({{"type", "restart"}, {"ref", 910}, {"session", "wv-newer"}});
+        std::string first;
+        for (json m = newer.next(3000); m.is_object() && !m.empty() && first.empty(); m = newer.next(3000))
+            if (const std::string type = m.value("type", ""); type == "restart" || type == "terminate")
+                first = type;
+        check(first == "restart", "restart goes to the newer wrapper, which is not replaced: " + first);
+    }
+
     // Subagents: running while their meta file has no `finished`; a task
     // notification starts a turn without UserPromptSubmit.
     const std::string run2 = home + "/elsewhere/run-2.jsonl";

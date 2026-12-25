@@ -9,6 +9,9 @@
 // usage: pvai-direct-test /path/to/pvai
 #include "pairing.h"
 #include "support.h"
+#ifndef _WIN32
+#include <sys/resource.h>
+#endif
 #include "files.h"
 #include "tls.h"
 
@@ -283,6 +286,44 @@ static void unblockDirectory(const std::string &dir)
         ::chmod(dir.c_str(), 0700);
 }
 
+// A TCP connection to the daemon's port from 127.0.0.<source> that says nothing.
+struct RawClient {
+    int fd = sys::socket(AF_INET, SOCK_STREAM, 0);
+    explicit RawClient(int source)
+    {
+        sockaddr_in from{};
+        from.sin_family = AF_INET;
+        from.sin_addr.s_addr = htonl(0x7f000000u | static_cast<unsigned>(g_aliases ? source : 1));
+        sys::bind(fd, reinterpret_cast<sockaddr *>(&from), sizeof from);
+        sockaddr_in to{};
+        to.sin_family = AF_INET;
+        to.sin_port = htons(static_cast<uint16_t>(g_port));
+        to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        check(sys::connect(fd, reinterpret_cast<sockaddr *>(&to), sizeof to) == 0, "caps: connected");
+    }
+    ~RawClient() { sys::close(fd); }
+    RawClient(const RawClient &) = delete;
+    // Whether the daemon closed it (within `ms`).
+    bool closed(int ms)
+    {
+        pvai::pollfd p{fd, POLLIN, 0};
+        char byte;
+        return ::poll(&p, 1, ms) > 0 && sys::read(fd, &byte, 1) <= 0;
+    }
+};
+
+// Room for the 256 peers of the cap test (macOS starts with 256 descriptors).
+void raiseDescriptors()
+{
+#ifndef _WIN32
+    rlimit limit{};
+    if (::getrlimit(RLIMIT_NOFILE, &limit) == 0 && limit.rlim_cur < 1024) {
+        limit.rlim_cur = std::min<rlim_t>(1024, limit.rlim_max);
+        (void)::setrlimit(RLIMIT_NOFILE, &limit);
+    }
+#endif
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -293,7 +334,6 @@ int main(int argc, char **argv)
     g_pvai = std::filesystem::absolute(argv[1]).string();
     const TestHome testHome;
     const std::string home = testHome.path;
-    ::setenv("PVAI_CODEX", "", 1); // no Codex app server in the test's home
     g_port = freePortPair();
     // What the daemon says goes to a file: some cases read it.
     g_daemonLog = home + "/daemon-stderr.log";
@@ -772,6 +812,103 @@ int main(int argc, char **argv)
             terminal.send({{"type", "pair-accept"}, {"code", asked.value("code", "")}});
             check(typeOf(owner.readLine()) == "paired", "comparison: the owner's device pairs after the refusals");
         }
+    }
+
+    // The caps on what strangers and slow readers may hold (daemon.cpp: 4 handshakes per
+    // address, 32 in all, 256 peers, 4 MiB unsent per peer).
+    {
+        stopDaemon();
+        raiseDescriptors(); // the daemon inherits the limit
+        startDaemon();
+        {
+            // Silent connections are handshakes that go on until the pre-login time.
+            std::vector<std::unique_ptr<RawClient>> held;
+            auto connectFrom = [&](int source) { return std::make_unique<RawClient>(source); };
+            for (int i = 0; i < 4; ++i)
+                held.push_back(connectFrom(200));
+            auto fifth = connectFrom(200);
+            check(fifth->closed(700), "caps: a fifth handshake from one address is closed at once");
+            check(std::all_of(held.begin(), held.end(), [](const auto &c) { return !c->closed(0); }), "caps: the four before it stay");
+            if (g_aliases) {
+                for (int source = 201; source <= 207; ++source)
+                    for (int i = 0; i < 4; ++i)
+                        held.push_back(connectFrom(source));
+                auto more = connectFrom(208);
+                check(more->closed(700), "caps: the 33rd handshake is closed at once, from a new address too");
+                check(held.size() == 32 && std::all_of(held.begin(), held.end(), [](const auto &c) { return !c->closed(0); }),
+                      "caps: the 32 before it stay");
+            } else {
+                std::printf("skip 32 handshakes in all (no second loopback address)\n");
+            }
+        }
+        stopDaemon(); // forgets the failures of the handshakes above
+        startDaemon();
+        {
+            std::vector<std::unique_ptr<LineClient>> peers;
+            int welcomed = 0;
+            for (int i = 0; i < 256; ++i) {
+                peers.push_back(std::make_unique<LineClient>());
+                peers.back()->send({{"type", "hello"}, {"client", "cli"}, {"protocol", 2}});
+                welcomed += peers.back()->next("welcome").empty() ? 0 : 1;
+            }
+            check(welcomed == 256, "caps: 256 local peers are all served: " + std::to_string(welcomed));
+            RawClient over(209);
+            check(over.closed(700), "caps: with 256 peers a connection from the network is closed at once");
+            peers.clear();
+            std::this_thread::sleep_for(std::chrono::milliseconds(200)); // no condition to see: a probe would be one more handshake
+            RawClient again(211);
+            check(!again.closed(300), "caps: and taken once they are gone");
+        }
+        {
+            LineClient app;
+            app.send({{"type", "hello"}, {"client", "test-app"}, {"protocol", 2}});
+            app.next("welcome");
+            json list = json::array();
+            for (int i = 0; i < 200; ++i)
+                list.push_back({{"host", "h" + std::to_string(i)}, {"session", "s"}, {"label", std::string(100, 'l')}, {"cwd", "/" + std::string(200, 'c')}});
+            app.send({{"type", "peers"}, {"self", "tf"}, {"peers", list}});
+            LineClient slow; // asks and never reads
+            slow.send({{"type", "hello"}, {"client", "cli"}, {"protocol", 2}});
+            const int before = logCount("dropped, too much unsent");
+            for (int i = 0; i < 400; ++i)
+                slow.send({{"type", "listPeers"}});
+            check(waitUntil([&] { return logCount("dropped, too much unsent") == before + 1; }),
+                  "caps: a peer that does not read is dropped at 4 MiB unsent");
+            app.send({{"type", "listPeers"}});
+            check(!app.next("peerList").empty(), "caps: the others are served");
+        }
+    }
+
+    // The P-256 key unreadable, garbage or not the certificate's: the daemon starts, says so,
+    // and the Ed25519 identity still works.
+    {
+        stopDaemon();
+        const std::string keyFile = configDir() + "/server-p256.key", kept = readWholeFile(keyFile);
+        std::string otherKey, otherCert;
+        makeIdentity("pvai other", otherKey, otherCert, KeyType::P256);
+        const std::string fp = serverIdentity().fingerprint;
+        int source = 220;
+        for (const std::string what : {"unreadable", "garbage", "not matching its certificate"}) {
+            std::filesystem::remove_all(keyFile);
+            if (what == "unreadable")
+                std::filesystem::create_directory(keyFile); // unreadable for root too
+            else
+                std::ofstream(keyFile, std::ios::binary) << (what == "garbage" ? std::string("not a key\n") : otherKey);
+            const int before = logCount("the P-256 server identity cannot be loaded");
+            const int none = logCount("P-256 fingerprint none");
+            startDaemon();
+            const Link served = parseLink(run("pair --link --name testhost"));
+            check(logCount("the P-256 server identity cannot be loaded") == before + 1 && logCount("P-256 fingerprint none") == none + 1,
+                  "P-256 key " + what + ": the daemon starts and says so");
+            check(served.fp == fp && served.fp2.empty(), "P-256 key " + what + ": the link has the first fingerprint only");
+            const TestDevice device = newDevice("phone-" + std::to_string(source));
+            Client client(device, source++);
+            check(client.handshake && client.serverFp == fp && typeOf(client.pair(served.code, "Phone")) == "paired",
+                  "P-256 key " + what + ": the Ed25519 identity serves and pairs");
+            stopDaemon();
+        }
+        std::filesystem::remove_all(keyFile);
+        std::ofstream(keyFile, std::ios::binary) << kept;
     }
 
     // A handshake that throws is closed; the daemon goes on.
