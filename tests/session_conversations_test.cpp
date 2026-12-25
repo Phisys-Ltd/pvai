@@ -226,6 +226,11 @@ int main(int argc, char **argv)
                 ++n;
             return n;
         };
+        // A session is registered before its claude has written its arguments (macOS starts it slower).
+        auto waitArgs = [&](const std::string &text) {
+            for (int i = 0; i < 100 && readFile(bin + "/claude.args").find(text) == std::string::npos; ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        };
         auto stop = [&](int ref, const std::string &session) {
             a.send({{"type", "stop"}, {"ref", ref}, {"session", session}});
             check(waitGone(session), "ended: " + session);
@@ -245,6 +250,7 @@ int main(int argc, char **argv)
         check(!waitSession(a, first, [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "the resumed session is idle");
         start(503);
         refused(503, first, "a live session on the conversation: refused");
+        waitArgs(conversation);
         check(launched() == 1, "one claude on the conversation: " + readFile(bin + "/claude.args"));
 
         start(504, json::array({"--fork-session"}));
@@ -285,6 +291,7 @@ int main(int argc, char **argv)
         check(!waitSession(a, byArgs, [](const json &) { return true; }, 10000).empty(), "registers");
         a.send({{"type", "start"}, {"ref", 515}, {"cwd", project}, {"resume", named}});
         check(answer("rejected", 515).value("reason", "") != "", "and with the resume field it is refused too");
+        waitArgs(named);
         const std::string calls = readFile(bin + "/claude.args");
         const std::size_t at = calls.find(named);
         check(at != std::string::npos && calls.find(named, at + 1) == std::string::npos, "one claude, the argument not doubled: " + calls);

@@ -370,17 +370,18 @@ class LineClient {
 public:
     LineClient() : LineClient(daemonSocket()) {}
     // On another unix socket (the app socket).
-    explicit LineClient(const std::string &path)
-    {
-        fd_ = cloexecSocket(AF_UNIX);
-        sockaddr_un addr{};
-        addr.sun_family = AF_UNIX;
-        std::snprintf(addr.sun_path, sizeof addr.sun_path, "%s", path.c_str());
-        sys::connect(fd_, reinterpret_cast<sockaddr *>(&addr), sizeof addr);
-    }
+    explicit LineClient(const std::string &path) : path_(path) { dial(); }
     ~LineClient() { sys::close(fd_); }
     LineClient(const LineClient &) = delete;
     LineClient &operator=(const LineClient &) = delete;
+
+    // A new connection on the same socket (after the daemon restarted).
+    void reconnect()
+    {
+        sys::close(fd_);
+        buffer_.clear();
+        dial();
+    }
 
     void send(const json &message)
     {
@@ -472,6 +473,16 @@ public:
     }
 
 private:
+    void dial()
+    {
+        fd_ = cloexecSocket(AF_UNIX);
+        sockaddr_un addr{};
+        addr.sun_family = AF_UNIX;
+        std::snprintf(addr.sun_path, sizeof addr.sun_path, "%s", path_.c_str());
+        sys::connect(fd_, reinterpret_cast<sockaddr *>(&addr), sizeof addr);
+    }
+
+    std::string path_;
     int fd_ = -1;
     std::string buffer_;
 };

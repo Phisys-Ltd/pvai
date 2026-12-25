@@ -65,7 +65,8 @@ done
 
 # cmake from Homebrew is fine as a build tool (non-interactive shells often
 # lack it in PATH); libraries are never taken from there, see below.
-for d in /opt/homebrew/bin /usr/local/bin; do
+# The system directories too: pkgutil is in /usr/sbin.
+for d in /opt/homebrew/bin /usr/local/bin /usr/bin /bin /usr/sbin /sbin; do
     case ":$PATH:" in *":$d:"*) ;; *) [ -d "$d" ] && PATH="$PATH:$d" ;; esac
 done
 export PATH

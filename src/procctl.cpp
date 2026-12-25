@@ -28,6 +28,7 @@ std::string baseName(const std::string &path)
     return slash == std::string::npos ? path : path.substr(slash + 1);
 }
 
+#ifdef __linux__
 std::string stripDeleted(std::string path)
 {
     static const std::string suffix = " (deleted)";
@@ -35,6 +36,7 @@ std::string stripDeleted(std::string path)
         path.resize(path.size() - suffix.size());
     return path;
 }
+#endif
 
 std::string resolved(const std::string &path)
 {

@@ -44,6 +44,7 @@ std::string lower(std::string text)
     return text;
 }
 
+#ifndef __APPLE__ // (macOS opens its terminals with osascript and open)
 // Whether `name` is an executable in PATH.
 bool onPath(const std::string &name)
 {
@@ -78,6 +79,7 @@ bool onPath(const std::string &name)
     }
     return false;
 }
+#endif
 
 // A program name (a process's executable) as a terminal's name, or empty.
 std::string terminalOfProgram(const std::string &exe)

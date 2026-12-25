@@ -321,5 +321,37 @@ int main(int, char **argv)
         ::setenv("PATH", "/usr/bin:/bin", 1);
     }
 #endif
+
+#ifdef __APPLE__
+    // ---- The same for the launch agent: a fake launchctl records its calls. It answers that the GUI
+    // domain exists and the agent is loaded, so without the guard a kickstart would follow.
+    {
+        const std::string bin = home.path + "/bin", calls = home.path + "/launchctl.calls";
+        fs::create_directories(bin);
+        fs::create_directories(home.path + "/Library/LaunchAgents");
+        std::ofstream(home.path + "/Library/LaunchAgents/com.phisys.pvai.plist")
+            << launchAgentPlist("/nonexistent", home.path, home.path + "/daemon.log");
+        std::ofstream(bin + "/launchctl") << "#!/bin/sh\necho \"$@\" >>'" << calls << "'\n"
+                                          << "case \"$1\" in print|kickstart|bootstrap) exit 0;; esac\nexit 1\n";
+        fs::permissions(bin + "/launchctl", fs::perms::owner_all);
+        ::setenv("PATH", (bin + ":/usr/bin:/bin").c_str(), 1);
+        ::setenv("PVAI_CLAUDE", "", 1); // nor a claude of this Mac (findBinary looks beyond PATH)
+        // Never with the Mac's launchctl: that one would reach the installed agent.
+        const bool faked = findBinary("launchctl") == bin + "/launchctl";
+        check(faked, "launchctl is the fake one");
+        if (faked) {
+            const std::string program = "'" + pvaiBinary + "'";
+            runCommand(program + " token </dev/null");
+            check(!fs::exists(calls), "launchctl is not called: " + slurp(calls));
+            const int fd = connectUnix(daemonSocket());
+            check(fd >= 0, "a daemon of this runtime directory was started instead");
+            if (fd >= 0)
+                sys::close(fd);
+            runCommand(program + " daemon stop </dev/null");
+        }
+        ::unsetenv("PVAI_CLAUDE");
+        ::setenv("PATH", "/usr/bin:/bin", 1);
+    }
+#endif
     return finish();
 }

@@ -408,6 +408,7 @@ int main(int argc, char **argv)
     ::setenv("PVAI_CODEX", "", 1);
     ::unsetenv(kEnvId);
     g_port = freePortPair();
+    // PVAI_TEST_NO_ALIASES=1 takes the macOS way on Linux too.
     g_aliases = canBind(2) && !std::getenv("PVAI_TEST_NO_ALIASES");
 
     const std::string proj = home + "/proj";
@@ -884,6 +885,24 @@ int main(int argc, char **argv)
     {
         Tls late(devX, 13);
         check(late.pair(link.code, "late") != "paired", "an invitation past its time does not pair");
+    }
+
+    // Without 127.0.0.N aliases (macOS) every guest above came from 127.0.0.1, and the refused
+    // attempts add up to the lockout: a restart of the daemon forgets them.
+    if (!g_aliases) {
+        for (auto *&w : g_wrappers) {
+            delete w;
+            w = nullptr;
+        }
+        g_wrappers.clear();
+        daemon.stop();
+        startDaemon();
+        app.reconnect();
+        app.send({{"type", "hello"}, {"client", "share-test-owner"}, {"version", "0"}});
+        app.next("welcome");
+        startSession("wa", proj, "c-wa-2", trA2, true);
+        startSession("wb", proj, "c-wb", trB, true);
+        app.next("sessions", [](const json &m) { return !sessionIn(m, "wa").empty() && !sessionIn(m, "wb").empty(); }, 4000);
     }
 
     // ---- A session that ended: the share is ended, the device stays; a move needs the same conversation.
