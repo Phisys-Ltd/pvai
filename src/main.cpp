@@ -25,6 +25,10 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 #include <ctime>
 #include <functional>
 #include <optional>
@@ -620,8 +624,14 @@ int runPropose(const std::string &to, std::string text, bool fromStdin, const st
 int runLog(bool follow)
 {
     const std::string path = runtimeDir() + "/daemon.log";
-    std::ifstream in(path, std::ios::binary);
-    if (!in) {
+#ifdef _WIN32
+    ::_setmode(::_fileno(stdout), _O_BINARY); // the log has its own line ends: no second CR
+    const auto seek = [](int fd, long long to, int from) -> long long { return ::_lseeki64(fd, to, from); };
+#else
+    const auto seek = [](int fd, long long to, int from) -> long long { return ::lseek(fd, to, from); };
+#endif
+    const int log = openLogRead(path);
+    if (log < 0) {
         std::fprintf(stderr, "pvai: no daemon log at %s\n", path.c_str());
         return 1;
     }
@@ -630,28 +640,28 @@ int runLog(bool follow)
     std::uintmax_t at = 0; // how far the log has been printed
     if (follow) {
         // Backwards to the line break before the last 50 lines.
-        in.seekg(0, std::ios::end);
-        std::streamoff pos = std::max<std::streamoff>(0, in.tellg());
+        long long pos = std::max<long long>(0, seek(log, 0, SEEK_END));
         for (int lines = 0; pos > 0 && lines <= 50;) {
-            const std::streamoff n = std::min<std::streamoff>(pos, sizeof block);
+            const long long n = std::min<long long>(pos, sizeof block);
             pos -= n;
-            in.seekg(pos);
-            in.read(block, n);
-            for (std::streamoff i = in.gcount(); i > 0 && lines <= 50; --i)
+            seek(log, pos, SEEK_SET);
+            for (long long i = sys::read(log, block, static_cast<std::size_t>(n)); i > 0 && lines <= 50; --i)
                 if (block[i - 1] == '\n' && ++lines > 50)
                     at = static_cast<std::uintmax_t>(pos + i);
         }
-        in.clear();
-        in.seekg(static_cast<std::streamoff>(at));
     }
-    const auto print = [&](std::ifstream &from) {
-        while (from.read(block, sizeof block), from.gcount() > 0) {
-            std::fwrite(block, 1, static_cast<std::size_t>(from.gcount()), stdout);
-            at += static_cast<std::uintmax_t>(from.gcount());
+    // Prints what is there from `at` on and closes the descriptor: none stays open
+    // between two looks, the file may be renamed then.
+    const auto print = [&](int fd) {
+        seek(fd, static_cast<long long>(at), SEEK_SET);
+        for (long long n; (n = sys::read(fd, block, sizeof block)) > 0;) {
+            std::fwrite(block, 1, static_cast<std::size_t>(n), stdout);
+            at += static_cast<std::uintmax_t>(n);
         }
         std::fflush(stdout);
+        sys::close(fd);
     };
-    print(in);
+    print(log);
     if (!follow)
         return 0;
     for (;;) {
@@ -664,9 +674,8 @@ int runLog(bool follow)
             at = 0; // rotated: the new file is read from its start
         if (size == at)
             continue;
-        std::ifstream more(path, std::ios::binary);
-        more.seekg(static_cast<std::streamoff>(at));
-        print(more);
+        if (const int more = openLogRead(path); more >= 0)
+            print(more);
     }
 }
 

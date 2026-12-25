@@ -208,6 +208,9 @@ bool rotateOwnLog(const std::string &path);
 // A descriptor that appends to the log at `path`, created when missing; -1 on
 // failure. On Windows the file can be renamed while it is open this way.
 int openLogAppend(const std::string &path);
+// A binary descriptor that reads the log at `path`; -1 on failure. On Windows
+// it holds no rename up (the daemon rotates while `pvai log -f` reads).
+int openLogRead(const std::string &path);
 #ifdef _WIN32
 // Makes stderr (and stdout with `withStdout`) append to the log at `path`,
 // also in a program that started without them (pvaiw.exe).

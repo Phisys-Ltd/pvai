@@ -525,7 +525,6 @@ int main(int, char **argv)
     }
 #endif
 
-#ifndef _WIN32
     // ---- `pvai log` prints the whole log; `-f` its last 50 lines, then what is added.
     {
         const std::string log = runtimeDir() + "/daemon.log", out = home.path + "/log.out";
@@ -550,11 +549,20 @@ int main(int, char **argv)
         for (int i = 0; i < 100 && slurp(out) != last + "added\n"; ++i)
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
         check(slurp(out) == last + "added\n", "log -f: then what is added");
+        // A rotation while it follows: the rename works, the new file is read from its start.
+        std::error_code ec;
+        fs::remove(log + ".old", ec);
+        fs::rename(log, log + ".old", ec);
+        check(!ec, "log -f holds no rename up: " + ec.message());
+        std::ofstream(log, std::ios::binary) << "rotated\n";
+        for (int i = 0; i < 100 && slurp(out) != last + "added\nrotated\n"; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        check(slurp(out) == last + "added\nrotated\n", "log -f: and goes on in the new file");
         sys::kill(follower, SIGTERM);
         sys::waitpid(follower, nullptr, 0);
         fs::remove(log);
+        fs::remove(log + ".old", ec);
     }
-#endif
 
 #ifndef _WIN32
     // ---- A running daemon rotates the log its stderr is, and a peer's text does not write lines of its own.

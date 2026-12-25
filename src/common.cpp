@@ -1109,6 +1109,24 @@ void rotateLog(const std::string &path)
         std::filesystem::rename(path, path + ".old", ec);
 }
 
+int openLogRead(const std::string &path)
+{
+#ifdef _WIN32
+    const HANDLE file = CreateFileW(sys::widen(path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                    nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        sys::setErrnoFromWin32();
+        return -1;
+    }
+    const int fd = ::_open_osfhandle(reinterpret_cast<intptr_t>(file), _O_RDONLY | _O_BINARY | _O_NOINHERIT);
+    if (fd < 0)
+        CloseHandle(file);
+    return fd;
+#else
+    return ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+#endif
+}
+
 int openLogAppend(const std::string &path)
 {
 #ifdef _WIN32
