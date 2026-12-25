@@ -595,6 +595,7 @@ int runPropose(const std::string &to, std::string text, bool fromStdin, const st
                          reason == "ambiguous-target" ? " (several sessions have that label: use the id, see pvai peers)"
                          : reason == "no-session"     ? " (the target needs HOST/SESSION, not a host alone; see pvai peers)"
                          : reason == "bad-file"       ? " (a file is missing, no regular file, unreadable, or there are over 32)"
+                         : reason == "not-allowed"    ? " (a file is protected, such as keys or credentials, and is never sent)"
                          : reason == "too-large"      ? " (a file is over 50 MiB or the files together over 100 MiB)"
                          : reason == "quota"          ? " (the open proposals hold too many files; wait for the owner to release them)"
                                                       : "");

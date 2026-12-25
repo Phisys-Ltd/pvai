@@ -64,7 +64,7 @@ std::string sanitizeUploadName(const std::string &name)
     // The basename: what follows the last / (or \).
     std::string base = name.substr(name.find_last_of("/\\") == std::string::npos ? 0 : name.find_last_of("/\\") + 1);
     std::string clean;
-    for (const char c : base)
+    for (const char c : dropHidden(base))
         if (static_cast<unsigned char>(c) >= 0x20 && c != 0x7f)
             clean += c;
     for (std::size_t at; (at = clean.find("..")) != std::string::npos;)

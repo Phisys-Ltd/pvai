@@ -3105,7 +3105,7 @@ void ClaudeBackend::start(const StartRequest &request, Started done)
 
 void ClaudeBackend::launch(const std::string &bin, const StartRequest &request, Started done)
 {
-    const std::string id = request.id.empty() ? "w" + randomHex(4) : request.id;
+    const std::string id = request.id.empty() ? host_.newSessionId() : request.id;
     std::vector<std::string> argv = {selfExe(), "run", "--detached", "--id", id};
     if (!request.label.empty()) {
         argv.push_back("--name");

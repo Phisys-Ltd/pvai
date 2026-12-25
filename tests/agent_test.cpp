@@ -560,5 +560,56 @@ int main(int argc, char **argv)
     DaemonProcess daemon3;
     daemon3.start(g_pvai, appPort + 2, 500, false, {{"PVAI_CODEX", ""}});
     check(fs::is_empty(outbox), "a daemon restart empties the outbox");
+
+    // ---- propose --file takes no file fetch would not serve: keys, credentials, browser profiles.
+    {
+        const std::string h = home.path;
+        for (const char *name : {".ssh/id_x", ".claude/.credentials.json", ".config/pvai/extra", ".npmrc", ".pypirc", ".vault-token",
+                                 ".password-store/a.gpg", ".local/share/keyrings/login.keyring", ".mozilla/firefox/x/key4.db",
+                                 ".config/google-chrome/Default/Cookies", ".config/git/credentials", ".cargo/credentials.toml",
+                                 ".cache/pvai/outbox/p1/01-other"}) {
+            writeFile(h + "/" + name, "secret");
+            r = run("propose testhost/wtarget --file '" + h + "/" + name + "' 'x'", "PVAI_ID=wsec");
+            check(r.status == 1 && r.out.find("not-allowed") != std::string::npos && r.out.find("protected") != std::string::npos,
+                  std::string("a protected file is not proposed: ") + name + ": " + r.out);
+        }
+        std::error_code ec;
+        fs::create_symlink(h + "/.npmrc", src + "/innocent.txt", ec);
+        if (!ec) {
+            r = run("propose testhost/wtarget --file '" + src + "/innocent.txt' 'x'", "PVAI_ID=wsec");
+            check(r.status == 1 && r.out.find("not-allowed") != std::string::npos, "nor through a link: " + r.out);
+        }
+        writeFile(h + "/.npmrc-notes.txt", "fine");
+        r = run("propose testhost/wtarget --file '" + h + "/.npmrc-notes.txt' 'x'", "PVAI_ID=wsec");
+        check(r.status == 0, "a file beside them is proposed: " + r.out);
+    }
+    daemon3.stop();
+
+    // ---- A fault in one request or one job's callback does not end the daemon (PVAI_TEST_THROW).
+    {
+        DaemonProcess d;
+        d.start(g_pvai, appPort + 4, 500, false, {{"PVAI_CODEX", ""}, {"PVAI_TEST_THROW", "conversations"}});
+        LineClient bad;
+        bad.send(hello());
+        check(!bad.next("welcome").empty(), "welcome");
+        bad.send({{"type", "conversations"}, {"ref", "t"}, {"cwd", "/x"}});
+        check(bad.atEnd() || (bad.drain(), bad.atEnd()), "the request that threw closes its connection");
+        LineClient next;
+        next.send(hello());
+        check(!next.next("welcome").empty(), "the daemon still answers");
+    }
+    {
+        DaemonProcess d;
+        d.start(g_pvai, appPort + 6, 500, false, {{"PVAI_CODEX", ""}, {"PVAI_TEST_THROW", "job"}});
+        LineClient c;
+        c.send(hello());
+        check(!c.next("welcome").empty(), "welcome");
+        // The files are copied by a job: its callback throws.
+        c.send({{"type", "propose"}, {"ref", "j"}, {"to", "testhost/wtarget"}, {"text", "t"}, {"from", "wsec"}, {"files", {src + "/my file.txt"}}});
+        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+        LineClient next;
+        next.send(hello());
+        check(!next.next("welcome").empty(), "the daemon survived the job callback");
+    }
     return finish();
 }

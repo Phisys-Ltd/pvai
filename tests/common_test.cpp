@@ -1,6 +1,9 @@
 // writeAtomically, token(), stableExe(), cutHookEvent, Draft's Esc handling,
 // retargetService and the hook entries install-hooks writes and replaces.
 #include "draft.h"
+#include "inbox.h"
+#include "pairing.h"
+#include "run.h"
 #include "service.h"
 #include "text.h"
 #include "support.h"
@@ -351,6 +354,64 @@ int main(int, char **argv)
             sys::close(live);
     }
 
+    // ---- What is not seen but changes what is shown: C1 and bidirectional controls go.
+    {
+        const std::string marks = "a\xC2\x80\xC2\x9F" "b\xD8\x9C\xE2\x80\x8E\xE2\x80\x8F\xE2\x80\xAA\xE2\x80\xAE\xE2\x81\xA6\xE2\x81\xA9" "c";
+        check(oneLine(marks, 100) == "abc" && cleanName(marks) == "abc" && sanitizeUploadName(marks) == "abc", "they are removed");
+        const std::string kept = "\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x92\xBB Gr\xC3\xBC\xC3\x9F" "e \xC2\xA0\xE2\x80\x93 \xD8\xA7";
+        check(oneLine(kept, 100) == kept && sanitizeUploadName(kept) == kept, "a joiner and ordinary non-ASCII text stay");
+        check(dropHidden("x\xE2\x80" "y\xC2z\xE2") == "x\xE2\x80" "y\xC2z\xE2", "a broken sequence eats nothing");
+        check(dropHidden("\xC2\xE2\x80\xAE\x80" "z") == "z", "no new one is put together by taking one out");
+        check(sanitizeUploadName("a.\xE2\x80\x8E./b") == "b" && sanitizeUploadName(".\xE2\x80\xAE.x") == "x", "dots around one do not hide");
+        check(printableLine("a\nb\r\t\x1b[2J\x7f\xC2\x9B\xE2\x80\xAE\xC3\xBC") == "a\\nb\\r\\t\\x1b[2J\\x7f\\u009b\\u202e\xC3\xBC",
+              "a log line shows control characters as escapes");
+    }
+
+    // ---- A new session id skips one that is taken or has files.
+    {
+        const std::string dir = home.path + "/ids";
+        fs::create_directories(dir);
+        std::ofstream(dir + "/w00000002.sock") << "x";
+        std::ofstream(dir + "/w00000003.claude") << "x";
+        int next = 0;
+        const auto draw = [&] { return "w0000000" + std::to_string(++next); };
+        const std::string id = newSessionId(dir, [](const std::string &i) { return i == "w00000001"; }, draw);
+        check(id == "w00000004" && next == 4, "drawn again while taken: " + id);
+        const std::string own = newSessionId(dir);
+        check(own.size() == 9 && own[0] == 'w', "its own draw: " + own);
+    }
+
+    // ---- readPass ends at its cap, however much more there is.
+    {
+        int calls = 0;
+        readPass(1024 * 1024, [&] { ++calls; return 65536L; });
+        check(calls == 16, "a source that never runs dry: " + std::to_string(calls) + " reads");
+        calls = 0;
+        readPass(1024, [&] { return ++calls < 3 ? 1L : 0L; });
+        check(calls == 3, "ends when the source does");
+    }
+
+    // ---- A reaped child is forgotten: no signal can reach who gets its pid next.
+    for (const bool waits : {true, false}) {
+        ChildOptions options;
+        options.argv = {pvaiBinary, "--version"};
+        options.exe = pvaiBinary;
+        options.out = Stdio::null();
+        std::atomic<pid_t> child{spawnChild(options)};
+        check(child > 0, "a child to reap");
+        if (waits) {
+            int status = 0;
+            reapChild(child, &status, std::chrono::steady_clock::now() + std::chrono::seconds(10));
+        } else {
+            for (int i = 0; i < 500 && !childEnded(child); ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        check(child == -1, waits ? "reapChild forgets the pid" : "childEnded forgets the pid");
+        int status = 7;
+        reapChild(child, &status, std::chrono::steady_clock::now());
+        check(status == 7, "nothing is waited for a second time");
+    }
+
 #ifdef __linux__
     // ---- A CLI with a runtime directory of its own does not start an installed unit: a fake systemctl records its calls.
     if (fs::is_directory("/run/systemd/system")) {
@@ -402,6 +463,55 @@ int main(int, char **argv)
         }
         ::unsetenv("PVAI_CLAUDE");
         ::setenv("PATH", "/usr/bin:/bin", 1);
+    }
+#endif
+
+#ifndef _WIN32
+    // ---- A running daemon rotates the log its stderr is, and a peer's text does not write lines of its own.
+    {
+        const std::string log = runtimeDir() + "/daemon.log", old = log + ".old";
+        fs::remove(log);
+        fs::remove(old);
+        ChildOptions options;
+        options.argv = {pvaiBinary, "daemon", "--port", std::to_string(freePortPair())};
+        options.exe = pvaiBinary;
+        options.ownGroup = true;
+        options.out = Stdio::append(log);
+        options.err = Stdio::sameAsOut();
+        options.env = {{"PVAI_STALE_SWEEP", "1"}, {"PVAI_CODEX", ""}};
+        const pid_t daemon = spawnChild(options);
+        int fd = -1;
+        for (int i = 0; i < 100 && fd < 0; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            fd = connectUnix(daemonSocket());
+        }
+        check(fd >= 0, "a daemon that logs to daemon.log");
+        if (fd >= 0)
+            sys::close(fd);
+        {
+            LineClient c;
+            c.send({{"type", "hello"}, {"client", "test"}, {"version", "0"}});
+            c.send({{"type", "fetch"}, {"ref", "f"}, {"session", "nosuch"}, {"path", "/x\nFORGED line\x1b[2J"}});
+            check(!c.next("rejected").empty(), "the fetch is refused");
+        }
+        const std::string text = slurp(log);
+        check(text.find("/x\\nFORGED line\\x1b[2J") != std::string::npos && text.find("\nFORGED") == std::string::npos
+                  && text.find('\x1b') == std::string::npos,
+              "the path stays on its line, escaped");
+        fs::resize_file(log, 9u * 1024 * 1024);
+        for (int i = 0; i < 100 && !(fs::exists(old) && fs::exists(log)); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        check(fs::exists(old) && fs::file_size(old) >= 9u * 1024 * 1024, "the large log is renamed");
+        {
+            LineClient c;
+            c.send({{"type", "hello"}, {"client", "test"}, {"version", "0"}});
+            c.send({{"type", "fetch"}, {"ref", "f"}, {"session", "nosuch"}, {"path", "/after-rotation"}});
+            c.next("rejected");
+        }
+        check(fs::exists(log) && fs::file_size(log) < 1024 * 1024 && slurp(log).find("/after-rotation") != std::string::npos,
+              "the daemon writes into the new log");
+        sys::kill(daemon, SIGTERM);
+        sys::waitpid(daemon, nullptr, 0);
     }
 #endif
     return finish();

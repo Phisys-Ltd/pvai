@@ -182,6 +182,19 @@ int listenUnix(const std::string &path);  // -1 on failure
 // Only ids pvai makes itself (`w` and eight hex digits) are looked at.
 // Returns the ids something was removed of.
 std::vector<std::string> removeStaleSessionFiles(const std::string &dir, const std::set<std::string> &registered, std::chrono::seconds minAge);
+// A new id for a `pvai run`: "w" and eight hex digits, drawn again while
+// `taken` says it is in use or `dir` holds `<id>.sock` or `<id>.claude`.
+// `draw` replaces the random source (for tests).
+std::string newSessionId(const std::string &dir, const std::function<bool(const std::string &)> &taken = {},
+                         const std::function<std::string()> &draw = {});
+// One pass of a read loop: `step` reads once and returns the bytes it took, 0
+// or less to stop; the pass ends once `cap` bytes came, so that a fast peer
+// cannot keep the loop there.
+void readPass(std::size_t cap, const std::function<long()> &step);
+// While the daemon runs: rotateLog(path) when its stderr is that file, which is
+// then opened anew for stderr (and stdout, when that was the file too). false:
+// nothing was done; also on Windows.
+bool rotateOwnLog(const std::string &path);
 int listenTcp(const std::string &address, int port);
 void keepAlive(int fd); // SO_KEEPALIVE: a dead network path ends the connection
 void setNonBlocking(int fd);

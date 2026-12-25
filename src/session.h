@@ -66,6 +66,9 @@ public:
                             std::function<void(int status, const std::string &output)> done,
                             const std::vector<std::pair<std::string, std::string>> &env = {}) = 0;
     virtual void log(const std::string &text) = 0;
+    // An id for a new Claude Code session ("w" and eight hex digits) that is
+    // not in use.
+    virtual std::string newSessionId() = 0;
     // The prompts kept for an ended conversation of `cwd` (oldest first),
     // taken out of the daemon's memory: a session that went on with that
     // conversation queues them again.

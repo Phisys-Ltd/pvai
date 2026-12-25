@@ -41,8 +41,17 @@ std::string trim(const std::string &text, const char *set = " \t\r\n");
 // Cut to `limit` bytes at a character boundary, with … when cut.
 std::string cut(std::string text, std::size_t limit);
 // One line of at most `limit` bytes: line breaks and tabs become one space,
-// other control characters are dropped, trimmed.
+// other control characters are dropped (C1 and bidirectional controls too),
+// trimmed.
 std::string oneLine(std::string_view text, std::size_t limit);
+// `text` without what changes how it is shown and is not seen itself: the C1
+// controls (U+0080..U+009F) and the bidirectional controls (U+061C, U+200E,
+// U+200F, U+202A..U+202E, U+2066..U+2069). Every other byte stays, also in a
+// text that is no valid UTF-8.
+std::string dropHidden(std::string_view text);
+// `text` as it goes into a log line: every control character, a line break and
+// ESC included, shows as an escape (\n, \x1b, \u202e).
+std::string printableLine(std::string_view text);
 // Whether the JSON text opens more than `limit` arrays and objects inside
 // each other: copying or dumping such a value recurses once per level.
 bool nestedDeeper(std::string_view text, std::size_t limit);

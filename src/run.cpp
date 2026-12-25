@@ -110,7 +110,10 @@ private:
     std::string id_;
 };
 
-pid_t g_child = -1;
+// -1 once the child is reaped: its pid may be another process's by then, and
+// a signal handler reads this.
+std::atomic<pid_t> g_child{-1};
+static_assert(std::atomic<pid_t>::is_always_lock_free, "read in a signal handler");
 int g_winchPipe[2] = {-1, -1};
 // What the owner types: stdin, on Windows a socket the console reader fills
 // (sys::consoleInput), since the loops poll sockets only there.
@@ -211,8 +214,8 @@ void watchWindowSize()
 
 void forwardSignal(int signal)
 {
-    if (g_child > 0)
-        sys::kill(g_child, signal);
+    if (const pid_t child = g_child; child > 0)
+        sys::kill(child, signal);
 }
 
 // A signal the wrapper itself got (the terminal closing, a host going down),
@@ -342,24 +345,6 @@ bool writeTerminal(int fd, const char *data, std::size_t size)
 bool writeTerminal(int fd, const std::string &data)
 {
     return writeTerminal(fd, data.data(), data.size());
-}
-
-// The child has ended or is going to: waits for it, and kills it when it is
-// still there at `deadline`. Never waits for ever.
-void reapChild(pid_t pid, int *status, Clock::time_point deadline)
-{
-    for (;;) {
-        const pid_t r = sys::waitpid(pid, status, WNOHANG);
-        if (r == pid || (r < 0 && errno != EINTR))
-            return;
-        if (r == 0 && Clock::now() >= deadline) {
-            sys::kill(pid, SIGKILL);
-            while (sys::waitpid(pid, status, 0) < 0 && errno == EINTR) {
-            }
-            return;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
 }
 
 std::string currentDir()
@@ -620,11 +605,43 @@ bool endedBeforeStart(const std::string &id)
 
 } // namespace
 
+bool childEnded(std::atomic<pid_t> &child)
+{
+    const pid_t pid = child;
+    if (pid <= 0 || sys::waitpid(pid, nullptr, WNOHANG) != pid)
+        return false;
+    child = -1;
+    return true;
+}
+
+// The child has ended or is going to: waits for it, and kills it when it is
+// still there at `deadline`. Never waits for ever.
+void reapChild(std::atomic<pid_t> &child, int *status, std::chrono::steady_clock::time_point deadline)
+{
+    const pid_t pid = child;
+    if (pid <= 0)
+        return; // reaped before (and waitpid(-1) would take any child)
+    for (;;) {
+        const pid_t r = sys::waitpid(pid, status, WNOHANG);
+        if (r == pid || (r < 0 && errno != EINTR))
+            break;
+        if (r == 0 && Clock::now() >= deadline) {
+            sys::kill(pid, SIGKILL);
+            while (sys::waitpid(pid, status, 0) < 0 && errno == EINTR) {
+            }
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    child = -1;
+}
+
 int runWrapper(const WrapperOptions &options)
 {
     if (!options.id.empty() && endedBeforeStart(options.id))
         return 0;
-    const std::string id = options.id.empty() ? "w" + randomHex(4) : options.id;
+    // (Its own id skips one whose files are there: a session that runs, or has just died.)
+    const std::string id = options.id.empty() ? newSessionId(runtimeDir()) : options.id;
     const std::string cwd = currentDir();
     const bool detached = options.detached;
     PtyTrace trace(id);
@@ -1354,13 +1371,13 @@ int runWrapper(const WrapperOptions &options)
         // A child that has ended while something it started still holds
         // the terminal open gives no end of file: look for it directly.
         if (restartWith) {
-            if (sys::waitpid(g_child, nullptr, WNOHANG) == g_child) {
+            if (childEnded(g_child)) {
                 if (!relaunch())
                     break;
                 continue;
             }
             if (restartKillAt && Clock::now() >= *restartKillAt) {
-                sys::kill(g_child, SIGKILL);
+                forwardSignal(SIGKILL);
                 restartKillAt.reset();
             }
         }

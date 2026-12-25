@@ -32,11 +32,83 @@ std::string cut(std::string text, std::size_t limit)
     return text + "\xE2\x80\xA6"; // …
 }
 
-std::string oneLine(std::string_view text, std::size_t limit)
+namespace {
+
+// The C1 or bidirectional control whose UTF-8 bytes start at `text[at]`: its
+// length (0: none there) and `code`, its code point.
+std::size_t hiddenAt(std::string_view text, std::size_t at, unsigned &code)
+{
+    const auto byte = [&](std::size_t i) { return at + i < text.size() ? static_cast<unsigned char>(text[at + i]) : 0u; };
+    const unsigned a = byte(0), b = byte(1), c = byte(2);
+    if (a == 0xC2 && b >= 0x80 && b <= 0x9F) {
+        code = b;
+        return 2;
+    }
+    if (a == 0xD8 && b == 0x9C) {
+        code = 0x061C;
+        return 2;
+    }
+    if (a == 0xE2 && ((b == 0x80 && (c == 0x8E || c == 0x8F || (c >= 0xAA && c <= 0xAE))) || (b == 0x81 && c >= 0xA6 && c <= 0xA9))) {
+        code = 0x2000 + ((b - 0x80) << 6) + (c - 0x80);
+        return 3;
+    }
+    return 0;
+}
+
+} // namespace
+
+std::string dropHidden(std::string_view text)
 {
     std::string out;
-    bool broke = false; // the space at the end of `out` stands for a line break or tab
+    out.reserve(text.size());
     for (const char c : text) {
+        out += c;
+        // Looked for at the end of what is kept, so that taking one out cannot
+        // leave another one put together from the bytes around it.
+        unsigned code = 0;
+        for (const std::size_t length : {std::size_t(2), std::size_t(3)})
+            if (out.size() >= length && hiddenAt(out, out.size() - length, code) == length) {
+                out.resize(out.size() - length);
+                break;
+            }
+    }
+    return out;
+}
+
+std::string printableLine(std::string_view text)
+{
+    std::string out;
+    out.reserve(text.size());
+    char escape[8];
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        unsigned code = 0;
+        if (c == '\n') {
+            out += "\\n";
+        } else if (c == '\r') {
+            out += "\\r";
+        } else if (c == '\t') {
+            out += "\\t";
+        } else if (c < 0x20 || c == 0x7f) {
+            std::snprintf(escape, sizeof escape, "\\x%02x", c);
+            out += escape;
+        } else if (const std::size_t length = hiddenAt(text, i, code)) {
+            std::snprintf(escape, sizeof escape, "\\u%04x", code);
+            out += escape;
+            i += length - 1;
+        } else {
+            out += static_cast<char>(c);
+        }
+    }
+    return out;
+}
+
+std::string oneLine(std::string_view text, std::size_t limit)
+{
+    const std::string shown = dropHidden(text);
+    std::string out;
+    bool broke = false; // the space at the end of `out` stands for a line break or tab
+    for (const char c : shown) {
         if (c == '\n' || c == '\r' || c == '\t') {
             // Words on two lines must not run together.
             if (out.empty() || out.back() != ' ')

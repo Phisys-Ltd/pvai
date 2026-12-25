@@ -109,19 +109,50 @@ std::string realOr(const std::string &path)
 }
 
 // Files and directories fetch never serves, wherever they lie (also inside a
-// working directory, also when a session printed them).
+// working directory, also when a session printed them), and `propose` never
+// takes as an attachment.
 bool protectedPath(const std::string &real)
 {
     const std::string home = homeDir();
     const std::string config = configDir(); // pvai's devices, TLS key, tokens
     // Directories and files alike: a path is protected when it is one of these or lies under one.
-    const std::vector<std::string> paths = {
-        home + "/.ssh", home + "/.gnupg", home + "/.aws", home + "/.kube", home + "/.docker",
-        home + "/.netrc", home + "/.git-credentials",
-        home + "/.config/gcloud", home + "/.config/gh", home + "/.config/phi-secrets", home + "/.config/pvai",
+    std::vector<std::string> paths = {
+        home + "/.ssh", home + "/.gnupg", home + "/.aws", home + "/.azure", home + "/.kube", home + "/.docker",
+        home + "/.netrc", home + "/.git-credentials", home + "/.npmrc", home + "/.pypirc", home + "/.vault-token",
+        home + "/.cargo/credentials", home + "/.cargo/credentials.toml", home + "/.gem/credentials",
+        home + "/.password-store", home + "/.local/share/keyrings", home + "/.local/share/kwalletd",
         home + "/.bash_history", home + "/.zsh_history", home + "/.local/share/fish",
         home + "/.claude", home + "/.claude.json", home + "/.codex", home + "/.kimi", home + "/.kimi-code",
-        config, runtimeDir(), claudeTokenPath()};
+        home + "/.cache/pvai/outbox", // copies of files other sessions proposed
+        config, runtimeDir(), claudeTokenPath(),
+        // Browser and mail profiles: cookies and saved passwords.
+        home + "/.mozilla", home + "/.thunderbird", home + "/snap/firefox", home + "/snap/chromium",
+        home + "/.var/app/org.mozilla.firefox", home + "/.var/app/org.chromium.Chromium",
+        home + "/.var/app/com.google.Chrome", home + "/.var/app/com.brave.Browser",
+#ifdef __APPLE__
+        home + "/Library/Keychains", home + "/Library/Cookies", home + "/Library/Safari",
+        home + "/Library/Application Support/Google/Chrome", home + "/Library/Application Support/Chromium",
+        home + "/Library/Application Support/Firefox", home + "/Library/Application Support/BraveSoftware",
+        home + "/Library/Application Support/Microsoft Edge", home + "/Library/Application Support/Vivaldi",
+        home + "/Library/Application Support/com.operasoftware.Opera",
+#endif
+#ifdef _WIN32
+        home + "/AppData/Roaming/gnupg", home + "/AppData/Roaming/gcloud", home + "/AppData/Roaming/GitHub CLI",
+        home + "/AppData/Roaming/Mozilla", home + "/AppData/Roaming/Thunderbird", home + "/AppData/Roaming/Opera Software",
+        home + "/AppData/Roaming/Microsoft/Credentials", home + "/AppData/Local/Microsoft/Credentials",
+        home + "/AppData/Roaming/Microsoft/Protect", home + "/AppData/Local/Google/Chrome/User Data",
+        home + "/AppData/Local/Chromium/User Data", home + "/AppData/Local/Microsoft/Edge/User Data",
+        home + "/AppData/Local/BraveSoftware", home + "/AppData/Local/Vivaldi/User Data",
+#endif
+    };
+    // What lives in the configuration home, also where XDG_CONFIG_HOME puts it.
+    std::vector<std::string> bases = {home + "/.config"};
+    if (const char *xdg = std::getenv("XDG_CONFIG_HOME"); xdg && *xdg)
+        bases.push_back(xdg);
+    for (const std::string &base : bases)
+        for (const char *name : {"gcloud", "gh", "hub", "git/credentials", "rclone", "phi-secrets", "pvai", "google-chrome", "chromium",
+                                 "BraveSoftware", "microsoft-edge", "vivaldi", "opera"})
+            paths.push_back(base + "/" + name);
     for (const std::string &path : paths)
         if (underDir(real, realOr(path)) || underDir(real, path))
             return true;
@@ -154,7 +185,7 @@ std::string sanitizePrompt(const std::string &text)
     return out;
 }
 
-// The body of an agent message must not pass for what it is not: a line
+// The body of an agent message or a guest's prompt must not pass for what it is not: a line
 // that reads as the header of another one, or as spoken by the owner (🎙),
 // is quoted.
 std::string quoteHeaderLines(const std::string &text)
@@ -331,6 +362,8 @@ constexpr std::size_t kMaxHandshakesPerAddress = 4;
 // After a refused upload at most this much of the rest is read and dropped, so
 // that the answer is not lost in a reset; then the connection closes.
 constexpr unsigned long long kMaxDrain = 16ull * 1024 * 1024;
+// Bytes of an upload read per loop turn and connection, as for a job's output.
+constexpr std::size_t kUploadPerPass = 1024 * 1024;
 constexpr auto kInboxSweep = std::chrono::hours(1);
 
 // The files a `pvai run` that died left in the runtime directory: removed once
@@ -541,7 +574,9 @@ bool goodTarget(const std::string &to)
     if (slash == std::string::npos)
         return true;
     const std::string session = to.substr(slash + 1);
-    return !session.empty() && session.size() <= 128 && oneLine(session, 128) == session;
+    // (A label may hold marks of direction: not refused here.)
+    return !session.empty() && session.size() <= 128 && trim(session) == session
+        && std::none_of(session.begin(), session.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; });
 }
 
 // Who wrote an agent message: a target whose session part is a session id, never
@@ -626,6 +661,15 @@ public:
         }
     }
 
+    // Tests only: PVAI_TEST_THROW=<request type, or "job"> makes that handler
+    // throw, as a fault in it would.
+    static void testThrow(const std::string &where)
+    {
+        static const char *wanted = std::getenv("PVAI_TEST_THROW");
+        if (wanted && where == wanted)
+            throw std::runtime_error("PVAI_TEST_THROW");
+    }
+
     int run()
     {
         for (;;) {
@@ -697,11 +741,11 @@ public:
             for (Handshake *h : shaking)
                 stepHandshake(*h);
             for (Peer *peer : ready)
-                service(peer);
+                servicePeer(peer);
             serviceJobs(readable);
             for (const int fd : setupReady)
-                setup_->service(fd);
-            setup_->tick(Clock::now());
+                guarded("setup service", [&] { setup_->service(fd); });
+            guarded("setup tick", [&] { setup_->tick(Clock::now()); });
             for (const auto &backend : backends_)
                 guarded(backend->name() + " tick", [&] { backend->tick(Clock::now()); });
             directTick();
@@ -1028,6 +1072,18 @@ private:
         peers_.push_back(std::move(peer));
     }
 
+    // An exception from a peer's request ends that connection, not the daemon.
+    void servicePeer(Peer *peer)
+    {
+        bool failed = true;
+        guarded("request of " + (peer->address.empty() ? std::string("a local peer") : peer->address), [&] {
+            service(peer);
+            failed = false;
+        });
+        if (failed)
+            dead_.push_back(peer);
+    }
+
     void service(Peer *peer)
     {
         bool open = peer->conn->fill();
@@ -1042,6 +1098,7 @@ private:
             if (message.is_object() && message.contains("ref") && message["ref"].is_structured())
                 message["ref"] = nullptr;
             try {
+                testThrow(str(message, "type"));
                 handle(peer, message);
             } catch (const json::exception &e) {
                 // A field of the wrong JSON type: this peer's problem only.
@@ -1134,18 +1191,21 @@ private:
             uploadBytes(peer, buffered.data(), buffered.size());
         }
         char chunk[65536];
-        while (open && !peer->conn->closing()) {
+        readPass(kUploadPerPass, [&]() -> long {
+            if (!open || peer->conn->closing())
+                return 0;
             const unsigned long long wanted = up.file ? up.size - up.file->received() : up.drain;
             const long n = peer->conn->readRaw(chunk, static_cast<std::size_t>(std::min<unsigned long long>(sizeof chunk, wanted)));
             if (n == Stream::kWouldBlock)
-                break;
+                return 0;
             if (n <= 0) {
                 open = false;
-                break;
+                return 0;
             }
             peer->lastReceived = Clock::now();
             uploadBytes(peer, chunk, static_cast<std::size_t>(n));
-        }
+            return n;
+        });
         if (!open && !peer->conn->closing())
             uploadEnded(peer, "short"); // the connection ended before the last byte
     }
@@ -1426,6 +1486,8 @@ private:
         if (Clock::now() < nextStaleSweep_)
             return;
         nextStaleSweep_ = Clock::now() + staleSweep().every;
+        // The same low rate for the log: a daemon that runs for months rotates it too.
+        rotateOwnLog(runtimeDir() + "/daemon.log");
         std::set<std::string> registered;
         for (const auto &entry : sessions_)
             registered.insert(entry.first);
@@ -1705,7 +1767,10 @@ private:
         std::erase_if(jobs_, [](const Job &job) { return job.fd < 0; });
         // Last: a callback may start the next job.
         for (auto &[done, result] : finished)
-            done(result.first, result.second);
+            guarded("job callback", [&] {
+                testThrow("job");
+                done(result.first, result.second);
+            });
     }
 
     ClaudeSession *claudeSession(const std::string &id) { return dynamic_cast<ClaudeSession *>(session(id)); }
@@ -2007,7 +2072,7 @@ private:
             }
             if (type == "hello") {
                 // Over direct access the client certificate is the login.
-                if (peer->tcp && peer->device.empty() && message.value("token", "") != token_) {
+                if (peer->tcp && peer->device.empty() && !sameSecret(message.value("token", ""), token_)) {
                     peer->conn->send({{"type", "error"}, {"code", "auth"}, {"text", "bad token"}});
                     peer->conn->closeAfterFlush();
                     return;
@@ -2214,7 +2279,7 @@ private:
             && std::find(request.args.begin(), request.args.end(), "--fork-session") == request.args.end()) {
             if (const auto taken = conversationTaken(conversation))
                 return refuse("already-running", taken->empty() ? json::object() : json{{"session", *taken}});
-            request.id = "w" + randomHex(4); // known before the backend answers
+            request.id = newSessionId(); // known before the backend answers
             resuming_[request.id] = {conversation, Clock::now()};
         }
         logLine(what + where + ": asked for by " + by);
@@ -2741,6 +2806,23 @@ private:
     // A Claude session's wrapper keeps its label itself (and registers with
     // it again); the file holds the sessions rebuilt from an assistant's own
     // state, by "<assistant>/<id>".
+    // An id nobody has: not a session, not one being started or restored, and
+    // without files in the runtime directory.
+    std::string newSessionId() override
+    {
+        return pvai::newSessionId(runtimeDir(), [this](const std::string &id) {
+            if (sessions_.count(id) || starting_.count(id) || resuming_.count(id) || restoredNext_.count(id) || restoreStore_.find(id))
+                return true;
+            for (const auto &launch : launches_)
+                if (launch.wrapperId == id)
+                    return true;
+            for (const auto &r : restoreStore_.restorables())
+                if (r.record.id == id)
+                    return true;
+            return false;
+        });
+    }
+
     static std::string labelKey(const Session &session) { return session.assistant() + "/" + session.id(); }
 
     std::string renameSession(Session &session, const std::string &raw) override
@@ -2842,7 +2924,8 @@ private:
             return reject(peer, ref, id, "already-sent");
         // With files and no text the header stands alone: the paths follow it, never lead.
         Prompt prompt;
-        prompt.text = header.empty() ? text : text.empty() ? trim(header) : header + quoteHeaderLines(text);
+        // A guest's lines cannot pass for an agent message or the owner's mic either.
+        prompt.text = peer->guest ? quoteHeaderLines(text) : header.empty() ? text : text.empty() ? trim(header) : header + quoteHeaderLines(text);
         prompt.voice = message.value("voice", false);
         prompt.ref = ref;
         prompt.agent = !header.empty();
@@ -3014,6 +3097,12 @@ private:
             unsigned long long size = 0;
             if (checkOutboxSource(source, size) != "")
                 return reject("bad-file");
+            // A session's agent sends no file fetch would not serve (keys, credentials).
+            char real[PATH_MAX];
+            if (!::realpath(source.c_str(), real))
+                return reject("bad-file");
+            if (protectedPath(real))
+                return reject("not-allowed");
             if (size > limits.file)
                 return reject("too-large");
             total += size;
@@ -3448,7 +3537,7 @@ private:
             StartRequest request{rec.cwd, rec.label, restore::restorableArgs(rec.args), rec.conversation, {}};
             if (const std::string problem = claude_->startProblem(request); !problem.empty())
                 return problem;
-            wrapperId = "w" + randomHex(4);
+            wrapperId = newSessionId();
             command = {selfExe(), "run", "--id", wrapperId};
             if (!rec.label.empty())
                 command.insert(command.end(), {"--name", rec.label});
@@ -3810,7 +3899,8 @@ private:
         ::localtime_r(&now, &tm);
         char stamp[32];
         std::strftime(stamp, sizeof stamp, "%Y-%m-%d %H:%M:%S", &tm);
-        std::fprintf(stderr, "%s pvai daemon: %s\n", stamp, text.c_str());
+        // The one place every line passes: what a peer sent cannot start a line or steer a terminal.
+        std::fprintf(stderr, "%s pvai daemon: %s\n", stamp, printableLine(text).c_str());
         std::fflush(stderr);
     }
 
@@ -4243,7 +4333,7 @@ private:
         if (!attempt_ || !window_ || window_->waiter != peer->serial || attempt_->termOk)
             return;
         // Typed for a request that has ended meanwhile: not for the next one.
-        if (!code.empty() && code != attempt_->code)
+        if (!code.empty() && !sameSecret(code, attempt_->code))
             return;
         if (!accept) {
             refuseAttempt("denied");

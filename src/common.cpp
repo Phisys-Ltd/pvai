@@ -899,6 +899,27 @@ std::vector<std::string> removeStaleSessionFiles(const std::string &dir, const s
     return removed;
 }
 
+std::string newSessionId(const std::string &dir, const std::function<bool(const std::string &)> &taken,
+                         const std::function<std::string()> &draw)
+{
+    for (;;) {
+        const std::string id = draw ? draw() : "w" + randomHex(4);
+        if ((taken && taken(id)) || fileAge(dir + "/" + id + ".sock") || fileAge(dir + "/" + id + ".claude"))
+            continue;
+        return id;
+    }
+}
+
+void readPass(std::size_t cap, const std::function<long()> &step)
+{
+    for (std::size_t total = 0; total < cap;) {
+        const long n = step();
+        if (n <= 0)
+            return;
+        total += static_cast<std::size_t>(n);
+    }
+}
+
 int listenTcp(const std::string &host, int port)
 {
     const int fd = sys::socket(AF_INET, SOCK_STREAM, 0);
@@ -1072,6 +1093,33 @@ void rotateLog(const std::string &path)
     const auto size = std::filesystem::file_size(path, ec);
     if (!ec && size > 8u * 1024 * 1024)
         std::filesystem::rename(path, path + ".old", ec);
+}
+
+bool rotateOwnLog(const std::string &path)
+{
+#ifdef _WIN32
+    (void)path; // no way here to tell that stderr is this file, nor to rename it while it is open
+    return false;
+#else
+    struct stat log{}, err{}, out{};
+    if (::stat(path.c_str(), &log) != 0 || ::fstat(STDERR_FILENO, &err) != 0 || err.st_dev != log.st_dev || err.st_ino != log.st_ino)
+        return false;
+    const bool both = ::fstat(STDOUT_FILENO, &out) == 0 && out.st_dev == log.st_dev && out.st_ino == log.st_ino;
+    rotateLog(path);
+    struct stat now{};
+    if (::stat(path.c_str(), &now) == 0 && now.st_dev == log.st_dev && now.st_ino == log.st_ino)
+        return false; // still small
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    if (fd < 0)
+        return false; // the lines go on into the .old file
+    std::fflush(stdout);
+    ::dup2(fd, STDERR_FILENO);
+    if (both)
+        ::dup2(fd, STDOUT_FILENO);
+    if (fd > STDERR_FILENO)
+        sys::close(fd);
+    return true;
+#endif
 }
 
 void cutHookEvent(json &event)
