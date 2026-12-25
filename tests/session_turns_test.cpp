@@ -659,6 +659,24 @@ int main(int argc, char **argv)
         std::remove(killedLog.c_str());
         check(!waitSession(a, "wterm", [&](const json &s) { return agents(s).empty(); }, 4000).empty(), "gone with its files");
     }
+    // A meta file read between its creation and its content: writing the
+    // content changes no folder, the file is read again all the same.
+    {
+        const std::string lateMeta = home + "/elsewhere/run-2/subagents/agent-e5.meta.json";
+        const std::string otherMeta = home + "/elsewhere/run-2/subagents/agent-f6.meta.json";
+        writeFile(lateMeta, "");
+        writeFile(otherMeta, R"({"agentType":"build-runner","description":"Other","requestShape":"background"})");
+        // A scan that lists the other agent has seen the empty file too, and
+        // one that drops it leaves no running agent to force the next ones.
+        check(!waitSession(a, "wterm", [&](const json &s) { return agents(s).size() == 1; }, 4000).empty(), "scanned with an empty meta file");
+        std::remove(otherMeta.c_str());
+        check(!waitSession(a, "wterm", [&](const json &s) { return agents(s).empty(); }, 4000).empty(), "an empty meta file lists nothing");
+        writeFile(lateMeta, R"({"agentType":"build-runner","description":"Late","requestShape":"background"})");
+        check(!waitSession(a, "wterm", [&](const json &s) { return agents(s).size() == 1 && agents(s)[0].value("id", "") == "e5"; }, 5000).empty(),
+              "a meta file written after a scan saw it empty is listed");
+        std::remove(lateMeta.c_str());
+        check(!waitSession(a, "wterm", [&](const json &s) { return agents(s).empty(); }, 4000).empty(), "and gone with its file");
+    }
     { const json v = said(""); check(v == json(true), "and so is the turn a task notification started: " + v.dump()); }
     check(said("typed") == json(false), "a typed prompt ends that");
     check(lastSay.contains("origin") && lastSay["origin"].is_null(), "a turn typed in the terminal has origin null: " + lastSay.dump());

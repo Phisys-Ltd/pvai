@@ -81,6 +81,15 @@ constexpr auto kSubagentsIdleEvery = std::chrono::seconds(3);
 // an earlier run of a resumed conversation) counts only while its
 // transcript still moves: one Claude Code killed never gets `finished`.
 constexpr auto kSubagentQuiet = std::chrono::minutes(10);
+// A meta file that does not parse yet was just created and is read again:
+// writing its content leaves the folder's mtime as it was. Only this long,
+// so a file broken for good is not read on every scan.
+constexpr auto kSubagentUnwritten = std::chrono::minutes(1);
+// A folder's time is taken as its state only once it is this old: a file
+// created in the clock tick of a scan that did not see it yet leaves the
+// time as that scan read it (the kernel's file clock is coarse, some file
+// systems keep whole seconds).
+constexpr auto kSubagentsSettled = std::chrono::seconds(3);
 // Where a conversation's title is looked for.
 constexpr std::size_t kTitleScan = 2 * 1024 * 1024;
 // A transcript line longer than this is no prompt worth a title (a huge
@@ -2765,8 +2774,9 @@ void ClaudeSession::scanSubagents(Clock::time_point)
     if (dirKnown && subagentsDirTime_ && *subagentsDirTime_ == dirTime
         && std::none_of(subagents_.begin(), subagents_.end(), [](const auto &agent) { return !agent.second.base.is_null(); }))
         return;
-    subagentsDirTime_ = dirKnown ? std::optional(dirTime) : std::nullopt;
+    subagentsDirTime_ = dirKnown && fileNow - dirTime > kSubagentsSettled ? std::optional(dirTime) : std::nullopt;
     std::set<std::string> seen;
+    bool unread = false;
     for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
         const fs::directory_entry file = *it;
         const std::string name = file.path().filename().string();
@@ -2782,11 +2792,16 @@ void ClaudeSession::scanSubagents(Clock::time_point)
             continue;
         auto known = subagents_.find(id);
         json entry;
+        auto readAt = mtime; // the mtime the record is good for
         if (known != subagents_.end() && known->second.mtime == mtime) {
             entry = known->second.base;
         } else {
             std::ifstream in(file.path());
             const json meta = json::parse(in, nullptr, false);
+            if (!meta.is_object() && fileNow - mtime < kSubagentUnwritten) {
+                unread = true;
+                readAt = {}; // no file has it: read again on the next scan
+            }
             if (meta.is_object() && !flag(meta, "finished")) {
                 const auto started = std::chrono::system_clock::now()
                     - std::chrono::duration_cast<std::chrono::system_clock::duration>(fileNow - mtime);
@@ -2824,8 +2839,10 @@ void ClaudeSession::scanSubagents(Clock::time_point)
         }
         if (known == subagents_.end() ? !entry.is_null() : known->second.entry != entry)
             news = true;
-        subagents_[id] = {mtime, entry, base};
+        subagents_[id] = {readAt, entry, base};
     }
+    if (unread)
+        subagentsDirTime_.reset(); // the next scan must not be skipped
     // Agents whose files are gone (and finished ones of a vanished folder)
     // are dropped; a running one that vanished ends. (A folder that is gone
     // leaves nothing behind either.)
