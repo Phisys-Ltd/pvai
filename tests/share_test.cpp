@@ -41,6 +41,9 @@
 
 using namespace pvai;
 using namespace pvai::test;
+using pvai::test::binfile::readFile;
+using pvai::test::binfile::writeFile;
+using pvai::test::pid4242::hook;
 namespace fs = std::filesystem;
 
 namespace {
@@ -60,19 +63,7 @@ bool canBind(unsigned source)
     return ok;
 }
 
-void writeFile(const std::string &path, const std::string &text)
-{
-    fs::create_directories(fs::path(path).parent_path());
-    std::ofstream(path, std::ios::binary) << text;
-}
-
 void appendFile(const std::string &path, const std::string &text) { std::ofstream(path, std::ios::app | std::ios::binary) << text; }
-
-std::string readFile(const std::string &path)
-{
-    std::ifstream in(path, std::ios::binary);
-    return std::string(std::istreambuf_iterator<char>(in), {});
-}
 
 long long nowMs()
 {
@@ -372,22 +363,6 @@ LineClient *startSession(const std::string &id, const std::string &cwd, const st
     hookClient.next(300);
     g_wrappers.push_back(wrapper);
     return wrapper;
-}
-
-void hook(const std::string &id, json event)
-{
-    LineClient c;
-    c.send({{"type", "hook"}, {"claudePid", 4242}, {"id", id}, {"event", std::move(event)}});
-    c.next(300);
-}
-
-json sessionIn(const json &message, const std::string &id)
-{
-    if (message.is_object() && message.contains("sessions"))
-        for (const auto &s : message["sessions"])
-            if (s.value("id", "") == id)
-                return s;
-    return json::object();
 }
 
 std::string reasonOf(const json &m) { return m.value("type", "") == "rejected" ? m.value("reason", "") : "(" + m.dump() + ")"; }

@@ -26,6 +26,8 @@
 
 using namespace pvai;
 using namespace pvai::test;
+using pvai::test::textfile::readFile;
+using pvai::test::textfile::writeFile;
 namespace fs = std::filesystem;
 
 #ifdef __linux__
@@ -39,30 +41,6 @@ extern "C" int fsync(int fd)
 #endif
 
 namespace {
-
-// The session `id` in a `sessions` message, or an empty object.
-json sessionIn(const json &sessions, const std::string &id)
-{
-    if (sessions.is_object() && sessions.contains("sessions"))
-        for (const auto &s : sessions["sessions"])
-            if (s.value("id", "") == id)
-                return s;
-    return json::object();
-}
-
-std::string slurp(const std::string &path)
-{
-    std::ifstream in(path);
-    return std::string(std::istreambuf_iterator<char>(in), {});
-}
-
-void put(const std::string &path, const std::string &text, bool executable = false)
-{
-    fs::create_directories(fs::path(path).parent_path());
-    std::ofstream(path) << text;
-    if (executable)
-        fs::permissions(path, fs::perms::owner_all);
-}
 
 bool waitFor(const std::function<bool()> &condition, int ms = 5000)
 {
@@ -214,7 +192,7 @@ void terminalTests(const std::string &dir)
     // The command lines (Linux's; macOS and Windows build theirs differently): fake terminal programs on PATH.
     const std::string bin = dir + "/termbin";
     for (const char *name : {"konsole", "gnome-terminal", "xterm", "x-terminal-emulator"})
-        put(bin + "/" + name, "#!/bin/sh\n", true);
+        writeFile(bin + "/" + name, "#!/bin/sh\n", true);
     const std::string oldPath = std::getenv("PATH");
     ::setenv("PATH", bin.c_str(), 1);
     ::setenv("PVAI_TEST_GUI", "1", 1);
@@ -275,7 +253,7 @@ struct Box {
     {
         ::signal(SIGPIPE, SIG_IGN);
         pvai = fs::canonical(pvaiPath).string();
-        put(bin + "/claude", R"SH(#!/bin/sh
+        writeFile(bin + "/claude", R"SH(#!/bin/sh
 d=$(dirname "$0")
 case "$1" in
 --version) echo "1.0.0 (Claude Code)";;
@@ -285,7 +263,7 @@ esac
 )SH",
             true);
         // The fake terminal: `<program> <terminal> <cwd> <command...>`; it runs the command, unless told not to.
-        put(bin + "/terminal", "#!/bin/sh\nd=$(dirname \"$0\")\necho \"$1 $2\" >> \"$d/terminal.calls\"\n[ -e \"$d/terminal.ignore\" ] && exit 0\nterm=$1; cwd=$2; shift 2\ncd \"$cwd\" && exec \"$@\"\n", true);
+        writeFile(bin + "/terminal", "#!/bin/sh\nd=$(dirname \"$0\")\necho \"$1 $2\" >> \"$d/terminal.calls\"\n[ -e \"$d/terminal.ignore\" ] && exit 0\nterm=$1; cwd=$2; shift 2\ncd \"$cwd\" && exec \"$@\"\n", true);
         ::setenv("PATH", (bin + ":" + std::getenv("PATH")).c_str(), 1);
         ::setenv("PVAI_CLAUDE", (bin + "/claude").c_str(), 1);
         ::unsetenv(kEnvId);
@@ -302,7 +280,7 @@ esac
                 c = '-';
         transcripts = home + "/.claude/projects/" + encoded;
         for (const char *conversation : {"conv-aaa", "conv-bbb", "conv-ccc", "conv-ddd", "conv-eee"})
-            put(transcripts + "/" + conversation + ".jsonl",
+            writeFile(transcripts + "/" + conversation + ".jsonl",
                 json({{"type", "user"}, {"message", {{"role", "user"}, {"content", std::string("first prompt of ") + conversation}}}}).dump() + "\n");
         appPort = freePortPair();
     }
@@ -346,7 +324,7 @@ esac
         if (!conversation.empty())
             hook(id, {{"hook_event_name", "SessionStart"}, {"session_id", conversation}, {"source", "startup"}});
     }
-    json file() const { return json::parse(slurp(configFile), nullptr, false); }
+    json file() const { return json::parse(readFile(configFile), nullptr, false); }
     // With `conversation`: also that the record holds it. A record is written at `register`, the conversation
     // only at the SessionStart after it, and a record without one is not offered after a reboot.
     bool recorded(const std::string &id, const std::string &conversation = {}) const
@@ -507,9 +485,9 @@ int main(int argc, char **argv)
               && !rAlpha.value("session", "").empty(),
           "a terminal restore without a graphical session is restored detached and says so: " + rAlpha.dump());
     check(rBeta.value("ok", false) && rBeta.value("as", "") == "detached" && !rBeta.value("fellBack", false), "a detached restore: " + rBeta.dump());
-    check(waitFor([&] { return slurp(box.bin + "/claude.args").find("--resume conv-aaa") != std::string::npos && slurp(box.bin + "/claude.args").find("--resume conv-bbb") != std::string::npos; }),
-          "the conversations were resumed: " + slurp(box.bin + "/claude.args"));
-    check(slurp(box.bin + "/claude.args").find("--model opus") != std::string::npos, "with the model argument it had");
+    check(waitFor([&] { return readFile(box.bin + "/claude.args").find("--resume conv-aaa") != std::string::npos && readFile(box.bin + "/claude.args").find("--resume conv-bbb") != std::string::npos; }),
+          "the conversations were resumed: " + readFile(box.bin + "/claude.args"));
+    check(readFile(box.bin + "/claude.args").find("--model opus") != std::string::npos, "with the model argument it had");
     json after = box.a->next("restorable", [](const json &m) { return m.value("sessions", json::array()).size() == 1; });
     check(!after.empty() && restorableFor(after, "delta").value("id", "") == deltaToken, "the restored ones leave the list, the other stays");
     json running = box.sessionsNow();
@@ -535,8 +513,8 @@ int main(int argc, char **argv)
     json rt = term.contains("results") ? term["results"][0] : json::object();
     check(rt.value("ok", false) && rt.value("as", "") == "terminal" && !rt.value("session", "").empty() && !rt.value("fellBack", false),
           "a terminal restore: the terminal opens and the session registers: " + rt.dump());
-    check(slurp(box.bin + "/terminal.calls").find("gnome-terminal " + box.project) == 0, "it opened the terminal the session had run in, in its folder: " + slurp(box.bin + "/terminal.calls"));
-    check(waitFor([&] { return slurp(box.bin + "/claude.args").find("--resume conv-ddd") != std::string::npos; }), "and continues the conversation");
+    check(readFile(box.bin + "/terminal.calls").find("gnome-terminal " + box.project) == 0, "it opened the terminal the session had run in, in its folder: " + readFile(box.bin + "/terminal.calls"));
+    check(waitFor([&] { return readFile(box.bin + "/claude.args").find("--resume conv-ddd") != std::string::npos; }), "and continues the conversation");
     json inTerminal = box.sessionsNow();
     json deltaSession = sessionIn(inTerminal, rt.value("session", ""));
     check(deltaSession.value("label", "") == "delta" && !deltaSession.value("detached", true), "with its label, not detached: " + deltaSession.dump());
@@ -547,7 +525,7 @@ int main(int argc, char **argv)
     offered = box.a->next("restorable");
     check(offered.value("sessions", json::array()).size() >= 2, "a second reboot offers the restored sessions again: " + offered.dump());
     const json again1 = restorableFor(offered, "delta");
-    put(box.bin + "/terminal.ignore", "");
+    writeFile(box.bin + "/terminal.ignore", "");
     box.a->send({{"type", "restore"}, {"ref", 8}, {"dismissRest", false}, {"sessions", json::array({{{"id", again1.value("id", "")}, {"as", "terminal"}}})}});
     json late = box.a->next("restored", [](const json &m) { return m.value("ref", 0) == 8; }, 10000);
     json rl = late.contains("results") ? late["results"][0] : json::object();
@@ -656,7 +634,7 @@ int main(int argc, char **argv)
                         out.append(buf, static_cast<std::size_t>(n));
                 }
             }
-            const std::string args2 = slurp(box.bin + "/claude.args");
+            const std::string args2 = readFile(box.bin + "/claude.args");
             if (during)
                 during();
             ::kill(pid, SIGTERM);
@@ -737,7 +715,7 @@ int main(int argc, char **argv)
                 asked = true;
             }
         }
-        const std::string args = slurp(box.bin + "/claude.args");
+        const std::string args = readFile(box.bin + "/claude.args");
         ::kill(pid, SIGTERM);
         int status = 0;
         ::waitpid(pid, &status, 0);
@@ -752,7 +730,7 @@ int main(int argc, char **argv)
     // ---- `start` of a conversation that is being restored is refused (two processes would write one transcript).
     {
         for (const char *conversation : {"conv-fff", "conv-ggg", "conv-hhh", "conv-iii"})
-            put(box.transcripts + "/" + conversation + ".jsonl",
+            writeFile(box.transcripts + "/" + conversation + ".jsonl",
                 json({{"type", "user"}, {"message", {{"role", "user"}, {"content", "x"}}}}).dump() + "\n");
         const std::vector<std::pair<std::string, std::string>> env = {
             {"PVAI_TEST_GUI", "1"}, {"PVAI_TEST_TERMINAL", box.bin + "/terminal"}, {"PVAI_TEST_RESTORE_WAIT_MS", "1500"}};
@@ -784,7 +762,7 @@ int main(int argc, char **argv)
             return got;
         };
         auto resumed = [&](const std::string &conversation) {
-            const std::string args = slurp(box.bin + "/claude.args");
+            const std::string args = readFile(box.bin + "/claude.args");
             std::size_t n = 0;
             for (std::size_t at = args.find(conversation); at != std::string::npos; at = args.find(conversation, at + 1))
                 ++n;
@@ -806,7 +784,7 @@ int main(int argc, char **argv)
         got = answers({602});
         check(got[602].value("reason", "") == "already-running" && got[602].value("session", "") == restored,
               "and afterwards, with its id: " + got[602].dump());
-        check(waitFor([&] { return resumed("conv-ggg") > 0; }) && resumed("conv-ggg") == 1, "one claude on it: " + slurp(box.bin + "/claude.args"));
+        check(waitFor([&] { return resumed("conv-ggg") > 0; }) && resumed("conv-ggg") == 1, "one claude on it: " + readFile(box.bin + "/claude.args"));
 
         // What happened: `restore`, then `pvai start DIR -- --resume ID`, which names the conversation in args only.
         const std::string lambda = restorableFor(offer, "lambda").value("id", ""), mu = restorableFor(offer, "mu").value("id", "");
@@ -817,7 +795,7 @@ int main(int argc, char **argv)
         got = answers({610, 611});
         check(got[611].value("reason", "") == "already-running", "start with --resume in args during a restore is refused: " + got[611].dump());
         check(got[610].value("type", "") == "restored" && got[610]["results"][0].value("ok", false), "the restore goes on: " + got[610].dump());
-        check(waitFor([&] { return resumed("conv-hhh") > 0; }) && resumed("conv-hhh") == 1, "one claude on it: " + slurp(box.bin + "/claude.args"));
+        check(waitFor([&] { return resumed("conv-hhh") > 0; }) && resumed("conv-hhh") == 1, "one claude on it: " + readFile(box.bin + "/claude.args"));
 
         // The reverse order: `start` has the conversation, then `restore` of its restorable.
         ::kill(box.daemon.pid(), SIGSTOP);
@@ -835,10 +813,10 @@ int main(int argc, char **argv)
         box.a->send({{"type", "restore"}, {"ref", 622}, {"dismissRest", false}, {"sessions", json::array({{{"id", mu}, {"as", "detached"}}})}});
         got = answers({622});
         check(refusedRestore(got[622]), "the restorable stays, and is still refused: " + got[622].dump());
-        check(waitFor([&] { return resumed("conv-iii") > 0; }) && resumed("conv-iii") == 1, "one claude on it: " + slurp(box.bin + "/claude.args"));
+        check(waitFor([&] { return resumed("conv-iii") > 0; }) && resumed("conv-iii") == 1, "one claude on it: " + readFile(box.bin + "/claude.args"));
 
         // A terminal that is still opening.
-        put(box.bin + "/terminal.ignore", "");
+        writeFile(box.bin + "/terminal.ignore", "");
         box.a->send({{"type", "restore"}, {"ref", 603}, {"dismissRest", false}, {"sessions", json::array({{{"id", iota}, {"as", "terminal"}}})}});
         start(604, "conv-fff");
         got = answers({603, 604});
@@ -846,7 +824,7 @@ int main(int argc, char **argv)
               "start while the restore's terminal opens is refused: " + got[604].dump());
         check(got[603].value("type", "") == "restored", "the restore falls back: " + got[603].dump());
         fs::remove(box.bin + "/terminal.ignore");
-        const std::string log = slurp(box.logFile);
+        const std::string log = readFile(box.logFile);
         check(log.find("start: claude in " + box.project + ", resume conv-ggg: refused already-running, asked for by owner") != std::string::npos,
               "the refusal is logged: " + log);
     }

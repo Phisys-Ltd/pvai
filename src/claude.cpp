@@ -153,15 +153,6 @@ json questionsOf(const json &input)
 // A rule in the wrapper's screen snapshot: "───".
 constexpr const char *kSnapshotRule = "\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80";
 
-std::vector<std::string> splitLines(const std::string &text)
-{
-    std::vector<std::string> lines;
-    std::istringstream in(text);
-    for (std::string line; std::getline(in, line);)
-        lines.push_back(line);
-    return lines;
-}
-
 off_t fileSize(const std::string &path)
 {
     struct stat st;

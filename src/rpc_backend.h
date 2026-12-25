@@ -81,6 +81,12 @@ protected:
     bool takeId(const std::string &id);
     // The answer to a call, when `message` is one (it has no `method`).
     void dispatchResponse(const json &message);
+    // Reads the link's messages and hands each on: requests to `request`,
+    // notifications to `notification`, answers to their calls. An exception
+    // of a message is logged behind `tag` and costs that message. True when
+    // the link is still there; else it was closed or has just been lost().
+    bool pump(const char *tag, const std::function<void(const json &id, const std::string &method, const json &message)> &request,
+              const std::function<void(const std::string &method, const json &message)> &notification);
     // False until the next try is due; then true, and the next is a retry
     // interval away.
     bool retryDue(Clock::time_point now);

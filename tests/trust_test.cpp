@@ -14,24 +14,12 @@
 
 using namespace pvai;
 using namespace pvai::test;
+using pvai::test::textfile::readFile;
+using pvai::test::textfile::writeFile;
 using json = nlohmann::json;
 namespace fs = std::filesystem;
 
 namespace {
-
-void writeFile(const std::string &path, const std::string &text, bool executable = false)
-{
-    fs::create_directories(fs::path(path).parent_path());
-    std::ofstream(path) << text;
-    if (executable)
-        fs::permissions(path, fs::perms::owner_all);
-}
-
-std::string readFile(const std::string &path)
-{
-    std::ifstream in(path);
-    return std::string(std::istreambuf_iterator<char>(in), {});
-}
 
 int lines(const std::string &path)
 {

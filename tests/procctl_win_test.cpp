@@ -72,24 +72,6 @@ bool endsWith(const std::string &text, const std::string &tail)
     return text.size() >= tail.size() && lower(text).compare(text.size() - tail.size(), tail.size(), lower(tail)) == 0;
 }
 
-json sessionIn(const json &sessions, const std::string &id)
-{
-    if (sessions.is_object() && sessions.contains("sessions"))
-        for (const auto &s : sessions["sessions"])
-            if (s.value("id", "") == id)
-                return s;
-    return json::object();
-}
-
-json waitSession(LineClient &client, const std::string &id, const std::function<bool(const json &)> &pred, int ms = 3000)
-{
-    const json found = client.next("sessions", [&](const json &m) {
-        const json s = sessionIn(m, id);
-        return !s.empty() && pred(s);
-    }, ms);
-    return sessionIn(found, id);
-}
-
 int sleeper(int argc, char **argv)
 {
     if (argc == 3 && std::string(argv[1]) == "--sleep") {

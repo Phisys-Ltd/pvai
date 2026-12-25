@@ -300,20 +300,11 @@ bool storeClaudeToken(const std::string &token)
 {
     if (!claudeTokenProblem(token).empty())
         return false;
-    const std::string path = claudeTokenPath();
     // mkstemp makes the file 0600 from the start.
-    std::string temp = path + ".XXXXXX";
-    const int fd = ::mkstemp(temp.data());
-    if (fd < 0)
-        return false;
-    setCloseOnExec(fd);
-    const bool ok = ::fchmod(fd, 0600) == 0 && writeAll(fd, token + "\n") && ::fsync(fd) == 0;
-    sys::close(fd);
-    if (!ok || sys::rename(temp.c_str(), path.c_str()) != 0) {
-        ::unlink(temp.c_str());
-        return false;
-    }
-    return true;
+    AtomicOptions options;
+    options.suffix.clear(); // path + ".XXXXXX"
+    options.exactMode = true;
+    return writeAtomically(claudeTokenPath(), token + "\n", options) == Written::Ok;
 }
 
 void removeClaudeToken()
@@ -607,20 +598,20 @@ std::string claudeBinary()
     return binaryFromEnv("PVAI_CLAUDE", "claude");
 }
 
-std::string randomHex(std::size_t bytes)
+bool randomBytes(void *out, std::size_t bytes)
 {
-    std::string raw(bytes, '\0');
+    char *raw = static_cast<char *>(out);
 #if defined(_WIN32)
-    if (!BCRYPT_SUCCESS(BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(raw.data()), static_cast<ULONG>(raw.size()),
+    if (!BCRYPT_SUCCESS(BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(raw), static_cast<ULONG>(bytes),
                                         BCRYPT_USE_SYSTEM_PREFERRED_RNG)))
-        throw std::runtime_error("cannot get random bytes");
+        return false;
 #elif defined(__APPLE__)
-    arc4random_buf(raw.data(), raw.size());
+    arc4random_buf(raw, bytes);
 #else
     std::size_t got = 0;
 #if defined(__linux__)
-    while (got < raw.size()) {
-        const ssize_t n = ::getrandom(raw.data() + got, raw.size() - got, 0);
+    while (got < bytes) {
+        const ssize_t n = ::getrandom(raw + got, bytes - got, 0);
         if (n < 0 && errno == EINTR)
             continue;
         if (n <= 0)
@@ -628,11 +619,23 @@ std::string randomHex(std::size_t bytes)
         got += static_cast<std::size_t>(n);
     }
 #endif
-    if (got < raw.size()) {
+    if (got < bytes) {
         std::ifstream urandom("/dev/urandom", std::ios::binary);
-        if (!urandom.read(raw.data(), static_cast<std::streamsize>(bytes)))
-            throw std::runtime_error("cannot read /dev/urandom");
+        if (!urandom.read(raw, static_cast<std::streamsize>(bytes)))
+            return false;
     }
+#endif
+    return true;
+}
+
+std::string randomHex(std::size_t bytes)
+{
+    std::string raw(bytes, '\0');
+    if (!randomBytes(raw.data(), raw.size()))
+#ifdef _WIN32
+        throw std::runtime_error("cannot get random bytes");
+#else
+        throw std::runtime_error("cannot read /dev/urandom");
 #endif
     return hexEncode(reinterpret_cast<const unsigned char *>(raw.data()), raw.size());
 }
@@ -1072,12 +1075,12 @@ Written writeAtomically(const std::string &path, const std::string &data, const 
         return Written::WriteFailed;
     setCloseOnExec(fd);
     // mkstemp makes 0600; a wider mode is what open(2) would have given (the umask applies).
-    if (options.mode != 0600) {
+    if (!options.exactMode && options.mode != 0600) {
         const mode_t mask = ::umask(0);
         ::umask(mask);
         ::fchmod(fd, options.mode & ~mask);
     }
-    const bool ok = writeAll(fd, data) && (!options.sync || ::fsync(fd) == 0);
+    const bool ok = (!options.exactMode || ::fchmod(fd, options.mode) == 0) && writeAll(fd, data) && (!options.sync || ::fsync(fd) == 0);
     sys::close(fd);
     if (!ok) {
         ::unlink(temp.c_str());

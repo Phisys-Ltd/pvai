@@ -40,12 +40,6 @@ bool numeric(const std::string &text)
     return !text.empty() && std::all_of(text.begin(), text.end(), [](unsigned char c) { return std::isdigit(c); });
 }
 
-std::string lower(std::string text)
-{
-    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return text;
-}
-
 #ifndef __APPLE__ // (macOS opens its terminals with osascript and open)
 // Whether `name` is an executable in PATH.
 bool onPath(const std::string &name)

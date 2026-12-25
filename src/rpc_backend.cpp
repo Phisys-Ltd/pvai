@@ -91,6 +91,35 @@ void RpcBackend::dispatchResponse(const json &message)
     done(objectIn(message, "result"), error);
 }
 
+bool RpcBackend::pump(const char *tag, const std::function<void(const json &, const std::string &, const json &)> &request,
+                      const std::function<void(const std::string &, const json &)> &notification)
+{
+    std::vector<json> messages;
+    const bool alive = link().read(messages);
+    for (const auto &message : messages) {
+        if (!message.is_object())
+            continue;
+        const std::string method = str(message, "method");
+        try {
+            if (method.empty())
+                dispatchResponse(message);
+            else if (message.contains("id"))
+                request(message["id"], method, message);
+            else
+                notification(method, message);
+        } catch (const json::exception &e) {
+            host_.log(tag + (": " + method + ": " + e.what()));
+        }
+        if (!link().isOpen())
+            return false;
+    }
+    if (!alive || !link().flush()) {
+        lost();
+        return false;
+    }
+    return true;
+}
+
 bool RpcBackend::retryDue(Clock::time_point now)
 {
     if (now < nextTry_)

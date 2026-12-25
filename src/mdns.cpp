@@ -1,6 +1,7 @@
 #include "mdns.h"
 
 #include "sys.h"
+#include "text.h"
 #ifndef _WIN32
 #include <ifaddrs.h>
 #include <net/if.h>
@@ -36,13 +37,6 @@ std::string label(std::string text)
     std::replace(text.begin(), text.end(), '.', '-');
     if (text.size() > kLabelMax)
         text.resize(kLabelMax);
-    return text;
-}
-
-std::string lower(std::string text)
-{
-    for (char &c : text)
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return text;
 }
 

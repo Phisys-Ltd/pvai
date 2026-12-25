@@ -38,6 +38,10 @@ inline std::size_t utf8Boundary(std::string_view text, std::size_t limit)
 bool goodSessionId(std::string_view id);
 // `text` without leading and trailing characters of `set`.
 std::string trim(const std::string &text, const char *set = " \t\r\n");
+// Every byte through std::tolower: in the C locale, A to Z only.
+std::string lower(std::string text);
+// The lines of `text` without their '\n'; nothing after a last one.
+std::vector<std::string> splitLines(const std::string &text);
 // Cut to `limit` bytes at a character boundary, with … when cut.
 std::string cut(std::string text, std::size_t limit);
 // One line of at most `limit` bytes: line breaks and tabs become one space,

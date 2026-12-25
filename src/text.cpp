@@ -24,6 +24,25 @@ std::string trim(const std::string &text, const char *set)
     return text.substr(a, b - a + 1);
 }
 
+std::string lower(std::string text)
+{
+    for (char &c : text)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return text;
+}
+
+std::vector<std::string> splitLines(const std::string &text)
+{
+    std::vector<std::string> lines;
+    std::size_t at = 0;
+    while (at < text.size()) {
+        const std::size_t nl = std::min(text.find('\n', at), text.size());
+        lines.push_back(text.substr(at, nl - at));
+        at = nl + 1;
+    }
+    return lines;
+}
+
 std::string cut(std::string text, std::size_t limit)
 {
     if (text.size() <= limit)

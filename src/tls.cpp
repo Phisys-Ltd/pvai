@@ -280,7 +280,9 @@ TlsServer::TlsServer(std::function<bool(const std::string &)> admit)
         X509_up_ref(cert1_);
     if (key1_)
         EVP_PKEY_up_ref(key1_);
-    if (!identity_.fingerprint2.empty()) {
+    // Also with a certificate that is there and gives no fingerprint: that is said too.
+    struct stat st;
+    if (!identity_.fingerprint2.empty() || ::stat(identity_.certPath2.c_str(), &st) == 0) {
         cert2_ = certFromPem(readWholeFile(identity_.certPath2));
         BIO *bio = BIO_new_file(identity_.keyPath2.c_str(), "r");
         key2_ = bio ? PEM_read_bio_PrivateKey(bio, nullptr, nullptr, nullptr) : nullptr;

@@ -27,20 +27,8 @@ namespace fs = std::filesystem;
 
 inline std::string g_pvai;
 
-inline void writeFile(const std::string &path, const std::string &text, bool executable = false)
-{
-    fs::create_directories(fs::path(path).parent_path());
-    std::ofstream(path) << text;
-    if (executable)
-        fs::permissions(path, fs::perms::owner_all);
-}
-
-inline std::string readFile(const std::string &path)
-{
-    std::ifstream in(path);
-    return std::string(std::istreambuf_iterator<char>(in), {});
-}
-
+using textfile::readFile;
+using textfile::writeFile;
 
 #ifndef _WIN32 // fork and exec; Windows has tests/procctl_win_test.cpp
 // ---- Processes the force-stop tests spawn themselves: nothing else is ever signalled.
@@ -142,30 +130,10 @@ inline void hook(const std::string &id, json event)
     c.next(300);
 }
 
-// The session `id` in a `sessions` message, or an empty object.
-inline json sessionIn(const json &sessions, const std::string &id)
-{
-    if (sessions.is_object() && sessions.contains("sessions"))
-        for (const auto &s : sessions["sessions"])
-            if (s.value("id", "") == id)
-                return s;
-    return json::object();
-}
-
 // `j[key]` when that is an object, else an empty one.
 inline json sub(const json &j, const char *key)
 {
     return j.is_object() && j.contains(key) && j[key].is_object() ? j[key] : json::object();
-}
-
-// The next `sessions` list in which `id` matches `pred`.
-inline json waitSession(LineClient &client, const std::string &id, const std::function<bool(const json &)> &pred, int ms = 3000)
-{
-    const json found = client.next("sessions", [&](const json &m) {
-        const json s = sessionIn(m, id);
-        return !s.empty() && pred(s);
-    }, ms);
-    return sessionIn(found, id);
 }
 
 // Waits until session `id` is not in the daemon's list (a fresh client reads the list, so a broadcast that an
@@ -662,5 +630,15 @@ esac
     [[maybe_unused]] const json welcome = fixture.welcome;
 #define FIXTURE_CODEX [[maybe_unused]] FakeCodex &codex = *fixture.codex;
 #define FIXTURE_KIMI [[maybe_unused]] FakeKimi &kimi = *fixture.kimi;
+
+// `wrapper` registers the terminal session "wterm" in `project` and its Claude
+// Code starts: the session as `app` sees it, idle.
+inline json startTerm(LineClient &wrapper, LineClient &app, const std::string &project)
+{
+    wrapper.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wterm"}, {"cwd", project}, {"label", "term"}});
+    waitSession(app, "wterm", [](const json &s) { return s.value("state", "") == "starting"; });
+    hook("wterm", {{"hook_event_name", "SessionStart"}, {"session_id", "running-1"}, {"source", "startup"}});
+    return waitSession(app, "wterm", [](const json &s) { return s.value("state", "") == "idle"; });
+}
 
 } // namespace pvai::test

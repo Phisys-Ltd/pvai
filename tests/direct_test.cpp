@@ -879,36 +879,45 @@ int main(int argc, char **argv)
         }
     }
 
-    // The P-256 key unreadable, garbage or not the certificate's: the daemon starts, says so,
-    // and the Ed25519 identity still works.
+    // The P-256 key unreadable, garbage or not the certificate's, or the certificate unreadable or
+    // garbage: the daemon starts, says so, and the Ed25519 identity still works.
     {
         stopDaemon();
         const std::string keyFile = configDir() + "/server-p256.key", kept = readWholeFile(keyFile);
+        const std::string certFile = configDir() + "/server-p256.crt", keptCert = readWholeFile(certFile);
         std::string otherKey, otherCert;
         makeIdentity("pvai other", otherKey, otherCert, KeyType::P256);
         const std::string fp = serverIdentity().fingerprint;
         int source = 220;
-        for (const std::string what : {"unreadable", "garbage", "not matching its certificate"}) {
+        for (const std::string what : {"key unreadable", "key garbage", "key not matching its certificate", "certificate unreadable",
+                                       "certificate garbage"}) {
+            const std::string &broken = what.rfind("key", 0) == 0 ? keyFile : certFile;
             std::filesystem::remove_all(keyFile);
-            if (what == "unreadable")
-                std::filesystem::create_directory(keyFile); // unreadable for root too
+            std::filesystem::remove_all(certFile);
+            std::ofstream(keyFile, std::ios::binary) << kept;
+            std::ofstream(certFile, std::ios::binary) << keptCert;
+            std::filesystem::remove(broken);
+            if (what.ends_with("unreadable"))
+                std::filesystem::create_directory(broken); // unreadable for root too
             else
-                std::ofstream(keyFile, std::ios::binary) << (what == "garbage" ? std::string("not a key\n") : otherKey);
+                std::ofstream(broken, std::ios::binary) << (what == "key not matching its certificate" ? otherKey : std::string("not PEM\n"));
             const int before = logCount("the P-256 server identity cannot be loaded");
             const int none = logCount("P-256 fingerprint none");
             startDaemon();
             const Link served = parseLink(run("pair --link --name testhost"));
             check(logCount("the P-256 server identity cannot be loaded") == before + 1 && logCount("P-256 fingerprint none") == none + 1,
-                  "P-256 key " + what + ": the daemon starts and says so");
-            check(served.fp == fp && served.fp2.empty(), "P-256 key " + what + ": the link has the first fingerprint only");
+                  "P-256 " + what + ": the daemon starts and says so");
+            check(served.fp == fp && served.fp2.empty(), "P-256 " + what + ": the link has the first fingerprint only");
             const TestDevice device = newDevice("phone-" + std::to_string(source));
             Client client(device, source++);
             check(client.handshake && client.serverFp == fp && typeOf(client.pair(served.code, "Phone")) == "paired",
-                  "P-256 key " + what + ": the Ed25519 identity serves and pairs");
+                  "P-256 " + what + ": the Ed25519 identity serves and pairs");
             stopDaemon();
         }
         std::filesystem::remove_all(keyFile);
+        std::filesystem::remove_all(certFile);
         std::ofstream(keyFile, std::ios::binary) << kept;
+        std::ofstream(certFile, std::ios::binary) << keptCert;
     }
 
     // A handshake that throws is closed; the daemon goes on.

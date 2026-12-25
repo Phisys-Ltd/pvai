@@ -2684,6 +2684,15 @@ private:
         rejectWith(peer, ref, reason, {{"session", id}});
     }
 
+    // The session `id`; when there is none, null after `unknown-session` went to the peer.
+    Session *sessionOrReject(Peer *peer, const json &ref, const std::string &id)
+    {
+        Session *found = session(id);
+        if (!found)
+            reject(peer, ref, id, "unknown-session");
+        return found;
+    }
+
     // What a client asks of one session: `run` answers a reason to reject,
     // empty when it went through; then `okType` goes back (none: the session
     // answers itself).
@@ -2747,9 +2756,9 @@ private:
         const std::string id = message.value("session", "");
         if (peer->ssl || peer->guest)
             return reject(peer, ref, id, "not-local");
-        Session *session = this->session(id);
+        Session *session = sessionOrReject(peer, ref, id);
         if (!session)
-            return reject(peer, ref, id, "unknown-session");
+            return;
         const std::string reason = message.contains("reason") && message["reason"].is_string() ? message["reason"].get<std::string>() : "paste-not-shown";
         const bool inBox = message.value("inBox", false);
         if (const std::string why = session->armUndelivered(reason, inBox); !why.empty())
@@ -2764,9 +2773,9 @@ private:
         const std::string id = message.value("session", "");
         if (peer->ssl || peer->guest)
             return reject(peer, ref, id, "not-local");
-        Session *session = this->session(id);
+        Session *session = sessionOrReject(peer, ref, id);
         if (!session)
-            return reject(peer, ref, id, "unknown-session");
+            return;
         session->skewStartForTest();
         peer->conn->send({{"type", "testArmed"}, {"ref", ref}, {"session", id}});
     }
@@ -3008,9 +3017,9 @@ private:
         const json ref = member(message, "ref");
         const std::string id = message.value("session", "");
         const std::string text = trim(sanitizePrompt(message.value("text", "")));
-        Session *session = this->session(id);
+        Session *session = sessionOrReject(peer, ref, id);
         if (!session)
-            return reject(peer, ref, id, "unknown-session");
+            return;
         // Files the app uploaded for this session, and only those.
         std::vector<std::string> files;
         if (message.contains("files") && !message["files"].is_null()) {

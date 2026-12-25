@@ -1545,67 +1545,52 @@ void CodexBackend::service()
         initialize({{"clientInfo", {{"name", "pvai"}, {"title", "PhiVoice AI"}, {"version", kVersion}}},
                     {"capabilities", {{"experimentalApi", true}}}});
     }
-    std::vector<json> messages;
-    const bool alive = link_.read(messages);
-    for (const auto &message : messages) {
-        if (!message.is_object())
-            continue;
-        const std::string method = str(message, "method");
-        // Codex's messages are the app server's to shape: anything not an
-        // object where one belongs reads as an empty one, and a surprise in
-        // one message costs that message, not the daemon.
-        auto object = [&](const char *key) -> const json & { return objectIn(message, key); };
-        try {
-            if (method.empty()) {
-                dispatchResponse(message);
-            } else if (message.contains("id")) {
-                const json &params = object("params");
-                // A subagent thread's request is its parent session's to show.
-                std::string thread = str(params, "threadId");
-                if (const auto sub = subagents_.find(thread); sub != subagents_.end())
-                    thread = sub->second.parent;
-                if (auto *session = sessionAs<CodexSession>(host_, thread))
-                    session->onRequest(message["id"], method, params);
-                else // no thread, or one no session handles: Codex must not wait for a reply
-                    respondError(message["id"], -32601, "not supported by pvai");
-            } else {
-                const json &params = object("params");
-                if (method == "account/rateLimits/updated") {
-                    setLimits(member(params, "rateLimits"), nullptr);
-                } else if (method == "account/login/completed") {
-                    loginCompleted(params);
-                } else if (method == "account/updated") {
-                    readLimits();
-                    refreshLogin([this](bool changed) {
-                        if (changed)
-                            host_.assistantsChanged();
-                    });
-                } else if (method == "thread/archived" || method == "thread/deleted") {
-                    forgetOwn(str(params, "threadId"));
-                    if (subagentEvent(method, params)) {
-                    } else if (auto *session = sessionAs<CodexSession>(host_, str(params, "threadId"))) {
-                        session->onNotification(method, params);
-                    }
-                } else if (method == "thread/started") {
-                    const json thread = member(params, "thread");
-                    if (member(thread, "parentThreadId").is_null())
-                        adopt(str(thread, "id"));
-                    else
-                        noteSubagent(thread, true);
-                } else if (subagentEvent(method, params)) {
+    // Codex's messages are the app server's to shape: anything not an object
+    // where one belongs reads as an empty one (objectIn), and a surprise in
+    // one message costs that message, not the daemon (pump).
+    const bool alive = pump(
+        "codex",
+        [this](const json &id, const std::string &method, const json &message) {
+            const json &params = objectIn(message, "params");
+            // A subagent thread's request is its parent session's to show.
+            std::string thread = str(params, "threadId");
+            if (const auto sub = subagents_.find(thread); sub != subagents_.end())
+                thread = sub->second.parent;
+            if (auto *session = sessionAs<CodexSession>(host_, thread))
+                session->onRequest(id, method, params);
+            else // no thread, or one no session handles: Codex must not wait for a reply
+                respondError(id, -32601, "not supported by pvai");
+        },
+        [this](const std::string &method, const json &message) {
+            const json &params = objectIn(message, "params");
+            if (method == "account/rateLimits/updated") {
+                setLimits(member(params, "rateLimits"), nullptr);
+            } else if (method == "account/login/completed") {
+                loginCompleted(params);
+            } else if (method == "account/updated") {
+                readLimits();
+                refreshLogin([this](bool changed) {
+                    if (changed)
+                        host_.assistantsChanged();
+                });
+            } else if (method == "thread/archived" || method == "thread/deleted") {
+                forgetOwn(str(params, "threadId"));
+                if (subagentEvent(method, params)) {
                 } else if (auto *session = sessionAs<CodexSession>(host_, str(params, "threadId"))) {
                     session->onNotification(method, params);
                 }
+            } else if (method == "thread/started") {
+                const json thread = member(params, "thread");
+                if (member(thread, "parentThreadId").is_null())
+                    adopt(str(thread, "id"));
+                else
+                    noteSubagent(thread, true);
+            } else if (subagentEvent(method, params)) {
+            } else if (auto *session = sessionAs<CodexSession>(host_, str(params, "threadId"))) {
+                session->onNotification(method, params);
             }
-        } catch (const json::exception &e) {
-            host_.log(std::string("codex: ") + method + ": " + e.what());
-        }
-        if (!link_.isOpen())
-            return;
-    }
-    if (!alive || !link_.flush())
-        lost();
-    else
+        });
+    if (alive)
         for (CodexSession *session : sessionsOf<CodexSession>())
             session->maybeContinue();
 }

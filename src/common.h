@@ -65,6 +65,8 @@ void resetChildSignals();
 std::string hostName();   // short, without the domain
 std::string userName();   // the user the process runs as
 std::string randomHex(std::size_t bytes);
+// `bytes` random bytes from the system's source to `out`; false when it gives none.
+bool randomBytes(void *out, std::size_t bytes);
 // `name` in PATH, ~/.local/bin, /usr/local/bin or /opt/homebrew/bin (the
 // daemon may run with a bare PATH); empty when there is none.
 std::string findBinary(const std::string &name);
@@ -226,6 +228,7 @@ struct AtomicOptions {
     mode_t mode = 0600;           // of a new temp file (before the umask)
     std::string suffix = ".new";  // the temp file is path + suffix
     bool sync = true;             // fsync before the rename
+    bool exactMode = false;       // fchmod `mode` whatever the umask; WriteFailed when that fails
     std::optional<mode_t> chmod;  // set on the temp file before the rename
     // Asked right before the rename; false drops the temp file (Written::Aborted).
     std::function<bool()> beforeRename;

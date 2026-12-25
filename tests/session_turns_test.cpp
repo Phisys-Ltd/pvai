@@ -23,10 +23,7 @@ int main(int argc, char **argv)
 
     // The terminal session the checks below work on.
     LineClient wrapper;
-    wrapper.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wterm"}, {"cwd", project}, {"label", "term"}});
-    waitSession(a, "wterm", [](const json &s) { return s.value("state", "") == "starting"; });
-    hook("wterm", {{"hook_event_name", "SessionStart"}, {"session_id", "running-1"}, {"source", "startup"}});
-    json term = waitSession(a, "wterm", [](const json &s) { return s.value("state", "") == "idle"; });
+    json term = startTerm(wrapper, a, project);
     {
         LineClient status;
         status.send({{"type", "status"}, {"claudePid", 4242}, {"id", "wterm"}, {"status", {{"version", "1.0.0"}, {"model", {{"display_name", "Opus"}}}}}});

@@ -315,18 +315,6 @@ std::string wholeHunk(const std::string &text, bool added)
     return added ? "@@ -0,0 +1," + n + " @@\n" : "@@ -1," + n + " +0,0 @@\n";
 }
 
-std::vector<std::string> splitLines(const std::string &text)
-{
-    std::vector<std::string> lines;
-    std::size_t at = 0;
-    while (at < text.size()) {
-        const std::size_t nl = std::min(text.find('\n', at), text.size());
-        lines.push_back(text.substr(at, nl - at));
-        at = nl + 1;
-    }
-    return lines;
-}
-
 // One line of a diff: ' ' kept, '-' only in the old text, '+' only in the new.
 struct DiffLine {
     char mark;

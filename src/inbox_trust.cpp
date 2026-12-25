@@ -4,6 +4,7 @@
 #include "inbox.h"
 #include "screen.h"
 #include "sys.h"
+#include "text.h"
 
 #include <algorithm>
 #include <cctype>
@@ -37,13 +38,6 @@ std::string slashed(std::string path)
 bool windowsPath(const std::string &path)
 {
     return path.size() >= 2 && std::isalpha(static_cast<unsigned char>(path[0])) && path[1] == ':';
-}
-
-std::string lower(std::string text)
-{
-    for (char &c : text)
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return text;
 }
 
 // The parent of an absolute path with "/" separators; the path itself at the top ("/", "C:/").

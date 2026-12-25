@@ -11,29 +11,10 @@
 
 using namespace pvai;
 using namespace pvai::test;
+using pvai::test::binfile::writeFile;
 namespace fs = std::filesystem;
 
 namespace {
-
-std::string sha256(const std::string &data)
-{
-    unsigned char digest[EVP_MAX_MD_SIZE];
-    unsigned int length = 0;
-    EVP_Digest(data.data(), data.size(), digest, &length, EVP_sha256(), nullptr);
-    static const char hex[] = "0123456789abcdef";
-    std::string out;
-    for (unsigned int i = 0; i < length; ++i) {
-        out += hex[digest[i] >> 4];
-        out += hex[digest[i] & 15];
-    }
-    return out;
-}
-
-void writeFile(const std::string &path, const std::string &text)
-{
-    fs::create_directories(fs::path(path).parent_path());
-    std::ofstream(path, std::ios::binary) << text;
-}
 
 json hello() { return {{"type", "hello"}, {"client", "test-fetch"}, {"version", "0"}}; }
 

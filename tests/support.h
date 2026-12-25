@@ -6,6 +6,8 @@
 #include "common.h"
 #include "sys.h"
 
+#include <openssl/evp.h>
+
 #ifdef __linux__
 #include <dirent.h>
 #include <fcntl.h>
@@ -889,5 +891,83 @@ private:
     std::deque<json> in_;
     std::string lines_;
 };
+
+// SHA-256 of `data` in lower-case hex.
+inline std::string sha256(const std::string &data)
+{
+    unsigned char digest[EVP_MAX_MD_SIZE];
+    unsigned int length = 0;
+    EVP_Digest(data.data(), data.size(), digest, &length, EVP_sha256(), nullptr);
+    static const char hex[] = "0123456789abcdef";
+    std::string out;
+    for (unsigned int i = 0; i < length; ++i) {
+        out += hex[digest[i] >> 4];
+        out += hex[digest[i] & 15];
+    }
+    return out;
+}
+
+// Files as they are, byte for byte.
+namespace binfile {
+inline std::string readFile(const std::string &path)
+{
+    std::ifstream in(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+}
+
+inline void writeFile(const std::string &path, const std::string &text)
+{
+    std::filesystem::create_directories(std::filesystem::path(path).parent_path());
+    std::ofstream(path, std::ios::binary) << text;
+}
+} // namespace binfile
+
+// Files in text mode (CR LF on Windows); `executable`: for the owner only.
+namespace textfile {
+inline void writeFile(const std::string &path, const std::string &text, bool executable = false)
+{
+    std::filesystem::create_directories(std::filesystem::path(path).parent_path());
+    std::ofstream(path) << text;
+    if (executable)
+        std::filesystem::permissions(path, std::filesystem::perms::owner_all);
+}
+
+inline std::string readFile(const std::string &path)
+{
+    std::ifstream in(path);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+}
+} // namespace textfile
+
+// The session `id` in a `sessions` message, or an empty object.
+inline json sessionIn(const json &sessions, const std::string &id)
+{
+    if (sessions.is_object() && sessions.contains("sessions"))
+        for (const auto &s : sessions["sessions"])
+            if (s.value("id", "") == id)
+                return s;
+    return json::object();
+}
+
+// The next `sessions` list in which `id` matches `pred`.
+inline json waitSession(LineClient &client, const std::string &id, const std::function<bool(const json &)> &pred, int ms = 3000)
+{
+    const json found = client.next("sessions", [&](const json &m) {
+        const json s = sessionIn(m, id);
+        return !s.empty() && pred(s);
+    }, ms);
+    return sessionIn(found, id);
+}
+
+// A hook event of the session `id` whose Claude Code has the pid 4242.
+namespace pid4242 {
+inline void hook(const std::string &id, json event)
+{
+    LineClient c;
+    c.send({{"type", "hook"}, {"claudePid", 4242}, {"id", id}, {"event", std::move(event)}});
+    c.next(300);
+}
+
+} // namespace pid4242
 
 } // namespace pvai::test

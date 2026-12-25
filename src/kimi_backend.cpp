@@ -673,31 +673,16 @@ void KimiBackend::service()
 {
     if (!link_.isOpen())
         return;
-    std::vector<json> messages;
-    const bool alive = link_.read(messages);
-    for (const auto &message : messages) {
-        if (!message.is_object())
-            continue;
-        const std::string method = str(message, "method");
-        auto object = [&](const char *key) -> const json & { return objectIn(message, key); };
-        try {
-            if (method.empty()) {
-                dispatchResponse(message);
-            } else if (message.contains("id")) {
-                onRequest(message["id"], method, object("params"));
-            } else if (method == "session/update") {
-                const json &params = object("params");
+    pump(
+        "kimi",
+        [this](const json &id, const std::string &method, const json &message) { onRequest(id, method, objectIn(message, "params")); },
+        [this](const std::string &method, const json &message) {
+            if (method == "session/update") {
+                const json &params = objectIn(message, "params");
                 if (auto *session = sessionAs<KimiSession>(host_, str(params, "sessionId")))
                     session->onUpdate(member(params, "update"));
             }
-        } catch (const json::exception &e) {
-            host_.log(std::string("kimi: ") + method + ": " + e.what());
-        }
-        if (!link_.isOpen())
-            return;
-    }
-    if (!alive || !link_.flush())
-        lost();
+        });
 }
 
 // What Kimi asks of its client: permissions are the owner's; files and
