@@ -40,7 +40,7 @@ curl -fsSL https://apt.phisys.com/repo-signing-key.asc -o /tmp/phisys.asc
 gpg --show-keys --with-fingerprint /tmp/phisys.asc   # must show the fingerprint above
 sudo gpg --dearmor -o /etc/apt/keyrings/phisys-archive-keyring.gpg /tmp/phisys.asc
 . /etc/os-release
-echo "deb [signed-by=/etc/apt/keyrings/phisys-archive-keyring.gpg] https://apt.phisys.com/testing $VERSION_CODENAME main" \
+echo "deb [signed-by=/etc/apt/keyrings/phisys-archive-keyring.gpg] https://apt.phisys.com/stable $VERSION_CODENAME main" \
   | sudo tee /etc/apt/sources.list.d/phisys.list
 sudo apt update && sudo apt install pvai
 pvai --version
@@ -48,9 +48,9 @@ pvai --version
 
 apt checks every package against the key; the fingerprint check above is
 what makes the key itself trustworthy. (Plain `http://` works as well, for
-older sources.) pvai is in `testing` for now; once it moves on to
-`stable`, the same line with `stable` instead of `testing` follows only
-released versions.
+older sources.) `stable` follows the releases; the same line with
+`testing` instead of `stable` gets each release first, usually three days
+before it moves on to `stable`.
 
 The package installs `/usr/bin/pvai`, two firewall profiles for direct
 access (ufw and firewalld, see "Connect the app"; they open nothing) and a
@@ -134,13 +134,12 @@ UCRT64 shell (`--test` also runs the tests; `--help` lists what it needs).
 `.github/workflows/windows-package.yml` builds it on every tag, installs,
 upgrades and uninstalls it on a fresh runner and adds it to the release.
 
-### Static Linux binary (planned)
+### Static Linux binary
 
 For distributions without a package: one self-contained `pvai` (musl,
 OpenSSL linked in, no libraries needed) per architecture, attached to each
 release as `pvai-X.Y.Z-linux-amd64.tar.gz` and `pvai-X.Y.Z-linux-arm64.tar.gz`
-with a `SHA256SUMS` file. Not published yet: the releases page has no assets
-since 0.6.0. The build script is `scripts/linux-static.sh`. Once published:
+with a `SHA256SUMS` file. The build script is `scripts/linux-static.sh`.
 
 ```
 tar -xzf pvai-X.Y.Z-linux-amd64.tar.gz
@@ -148,12 +147,51 @@ sudo install -m 755 pvai-X.Y.Z-linux-amd64/pvai /usr/local/bin/pvai
 pvai --version
 ```
 
-### Fedora, RHEL and openSUSE (planned)
+### Fedora, RHEL and openSUSE over dnf or zypper (since 0.15.0)
 
-The RPM spec is `packaging/rpm/pvai.spec`; one build on RHEL 9 (or Rocky 9)
-serves Fedora, RHEL 9 and 10 and openSUSE (see `packaging/rpm/README.md`). No
-package is published yet; a COPR project is planned. Until then build the RPM
-yourself, use the static binary above or build from source.
+One RPM per architecture (x86_64, aarch64), built on RHEL 9, serves RHEL,
+AlmaLinux and Rocky 9 and 10, Fedora and openSUSE (Leap 16, Tumbleweed).
+The repository and its packages are signed with this key:
+
+```
+pub   rsa3072 2026-12-25 [SC]
+      1297 29BD 1094 428D 7B79  5297 85EA 963C 6C17 4DD5
+uid   Phisys RPM Repository Signing <rpm-repo@phisys.com>
+```
+
+Fetch the key, check that it is this one, then add the repository and
+install. With dnf (Fedora, RHEL, AlmaLinux, Rocky):
+
+```
+curl -fsSL https://apt.phisys.com/rpm/RPM-GPG-KEY-phisys -o /tmp/phisys-rpm.asc
+gpg --show-keys --with-fingerprint /tmp/phisys-rpm.asc   # must show the fingerprint above
+sudo rpm --import /tmp/phisys-rpm.asc
+sudo curl -fsSLo /etc/yum.repos.d/phisys-rpm-stable.repo https://apt.phisys.com/rpm/phisys-rpm-stable.repo
+sudo dnf --refresh install pvai
+pvai --version
+```
+
+With zypper (openSUSE):
+
+```
+curl -fsSL https://apt.phisys.com/rpm/RPM-GPG-KEY-phisys -o /tmp/phisys-rpm.asc
+gpg --show-keys --with-fingerprint /tmp/phisys-rpm.asc   # must show the fingerprint above
+sudo rpm --import /tmp/phisys-rpm.asc
+sudo curl -fsSLo /etc/zypp/repos.d/phisys-rpm-stable.repo https://apt.phisys.com/rpm/phisys-rpm-stable.repo
+sudo zypper refresh phisys-rpm-stable
+sudo zypper install --from phisys-rpm-stable pvai
+pvai --version
+```
+
+dnf and zypper check the repository's data and every package against the
+key. dnf asks once more to accept the key, for the repository's data: it
+shows the same fingerprint. `stable` follows the releases; `phisys-rpm-testing.repo` (in both the
+file name and the repository's name) gets each release first. Use one of
+the two, not both. `rpm -q --qf '%{RSAHEADER:pgpsig}\n' pvai` shows the
+signature of the installed package.
+
+The spec is `packaging/rpm/pvai.spec` (see `packaging/rpm/README.md`); the
+unsigned RPMs are also attached to each release on GitHub.
 
 Like the Debian package, the RPM installs the firewalld service and the
 fail2ban filter and jail (off) in place. The ufw profile is only in
@@ -459,7 +497,8 @@ Only a running daemon listens. After a reboot it starts with the first
 
 ## Update
 
-- Debian: `sudo apt update && sudo apt upgrade`.
+- Debian and Ubuntu: `sudo apt update && sudo apt upgrade`.
+- Fedora, RHEL: `sudo dnf upgrade --refresh pvai`; openSUSE: `sudo zypper refresh && sudo zypper update pvai`.
 - Homebrew: `brew upgrade pvai`.
 - Windows: install the new MSI over the old one; it restarts the daemon
   itself (see "Windows installer").
