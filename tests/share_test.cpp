@@ -872,12 +872,12 @@ int main(int argc, char **argv)
     // Without 127.0.0.N aliases (macOS) every guest above came from 127.0.0.1, and the refused
     // attempts add up to the lockout: a restart of the daemon forgets them.
     if (!g_aliases) {
+        daemon.stop(); // first: a wrapper that goes while the daemon runs ends its share
         for (auto *&w : g_wrappers) {
             delete w;
             w = nullptr;
         }
         g_wrappers.clear();
-        daemon.stop();
         startDaemon();
         app.reconnect();
         app.send({{"type", "hello"}, {"client", "share-test-owner"}, {"version", "0"}});
@@ -932,12 +932,12 @@ int main(int argc, char **argv)
         check(guest.pair(link.code, "Emil") == "paired", "a guest for wgone pairs");
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(500)); // lastSeen and the like
+    daemon.stop(); // first: a wrapper that goes while the daemon runs ends its share
     for (auto *&w : g_wrappers) {
         delete w;
         w = nullptr;
     }
     g_wrappers.clear();
-    daemon.stop();
     check(deviceNamed("Anna phone")["guest"].value("state", "") == "active", "after the daemon stopped, Anna's share is still active in the file");
     startDaemon();
     // wa and wb come back (a wrapper registers again while its Claude Code runs), wgone does not.
