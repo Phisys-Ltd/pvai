@@ -311,7 +311,7 @@ ClaudeSession::ClaudeSession(Host &host, Conn &wrapper, const json &registration
             }
         }
         claimKept();
-        if (wrapperVersion_ != kVersion)
+        if (wrapperOlder())
             host_.log(id_ + ": taken on, its pvai run is " + (wrapperVersion_.empty() ? std::string("older than 0.5.52") : wrapperVersion_)
                       + ", the daemon " + kVersion);
         host_.log(id_ + ": taken on while running, " + (transcript_.empty() ? "no transcript known" : transcript_ + ": " + state_));
@@ -919,12 +919,13 @@ bool ClaudeSession::terminateGracefully()
     return true;
 }
 
-// A wrapper of another pvai only starts Claude Code again inside itself,
+// A wrapper of an older pvai only starts Claude Code again inside itself,
 // and stays what it is: it ends instead, and the daemon starts a wrapper of
 // the installed pvai with the same session id and conversation.
 std::string DetachedClaudeSession::restart()
 {
-    if (wrapperVersion() == kVersion)
+    // A newer one stays: it is not replaced by the older program.
+    if (!wrapperOlder())
         return ClaudeSession::restart();
     if (!restartable())
         return "not-restartable";

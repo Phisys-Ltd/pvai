@@ -503,7 +503,8 @@ std::string firstSentence(const std::string &answer)
     }
     plain = trim(plain);
     for (std::size_t i = 0; i < plain.size(); ++i) {
-        if ((plain[i] == '.' || plain[i] == '!' || plain[i] == '?' || plain[i] == ':')
+        // Not at a colon: "Fixed: the parser ..." would say "Fixed" only.
+        if ((plain[i] == '.' || plain[i] == '!' || plain[i] == '?')
             && (i + 1 == plain.size() || plain[i + 1] == ' ')) {
             plain.resize(i + 1);
             break;

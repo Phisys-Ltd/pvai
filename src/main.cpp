@@ -965,6 +965,14 @@ static int parsePortArg(const std::string &text)
     return static_cast<int>(value);
 }
 
+// An option that takes a value and got none: the word must not become a
+// directory or a command.
+int missingValue(const char *verb, const std::string &option)
+{
+    std::fprintf(stderr, "pvai %s: %s needs a value\n", verb, option.c_str());
+    return 2;
+}
+
 int runPair(const std::vector<std::string> &args)
 {
     json request = {{"type", "pair-open"}, {"wait", true}};
@@ -1713,6 +1721,8 @@ int main(int argc, char **argv)
                     options.label = args[++i];
                 } else if (args[i] == "--id" && i + 1 < args.size()) {
                     options.id = args[++i];
+                } else if (args[i] == "--name" || args[i] == "--id") {
+                    return missingValue("run", args[i]);
                 } else if (args[i] == "--detached") {
                     options.detached = true;
                 } else if (args[i] == "--new") {
@@ -1789,6 +1799,8 @@ int main(int argc, char **argv)
             for (std::size_t i = 1; i < args.size(); ++i) {
                 if (args[i] == "--name" && i + 1 < args.size()) {
                     message["label"] = args[++i];
+                } else if (args[i] == "--name") {
+                    return missingValue("start", args[i]);
                 } else if (args[i] == "--") {
                     for (++i; i < args.size(); ++i)
                         message["args"].push_back(args[i]);
@@ -1878,6 +1890,8 @@ int main(int argc, char **argv)
                     demo = true;
                 else if (args[i] == "--listen" && i + 1 < args.size())
                     listen = args[++i];
+                else if (args[i] == "--port" || args[i] == "--listen")
+                    return missingValue("daemon", args[i]);
                 else if (args[i] == "--task")
                     continue;
                 else if (args[i].rfind("-", 0) == 0)
@@ -1961,20 +1975,32 @@ int main(int argc, char **argv)
         if (verb == "send" && args.size() >= 3) {
             const bool voice = args[1] == "--voice";
             const std::size_t at = voice ? 2 : 1;
-            if (args.size() != at + 2) {
+            std::vector<std::string> rest(args.begin() + static_cast<long>(at), args.end()); // SESSION TEXT
+            if (rest.size() == 3) { // a `--` before either of them: what follows is text
+                if (const auto dashes = std::find(rest.begin(), rest.end() - 1, "--"); dashes != rest.end() - 1)
+                    rest.erase(dashes);
+            }
+            if (rest.size() != 2) {
                 std::fputs(kUsage, stderr);
                 return 2;
             }
-            return localClient({{"type", "prompt"}, {"ref", "cli"}, {"session", args[at]},
-                                {"text", args[at + 1]}, {"voice", voice}}, false);
+            return localClient({{"type", "prompt"}, {"ref", "cli"}, {"session", rest[0]},
+                                {"text", rest[1]}, {"voice", voice}}, false);
         }
         if (verb == "propose") {
             // --reply ID and --file PATH (repeatable) anywhere; then HOST/SESSION and an optional TEXT.
             std::string replyTo;
             std::vector<std::string> files, positional;
             bool bad = false;
+            bool literal = false; // after a bare `--` everything is target or text
+            std::size_t literalText = 0; // where that began in `positional`
             for (std::size_t i = 1; i < args.size(); ++i) {
-                if ((args[i] == "--reply" || args[i] == "--file") && i + 1 < args.size()) {
+                if (literal)
+                    positional.push_back(args[i]);
+                else if (args[i] == "--") {
+                    literal = true;
+                    literalText = positional.size();
+                } else if ((args[i] == "--reply" || args[i] == "--file") && i + 1 < args.size()) {
                     const bool reply = args[i] == "--reply";
                     const std::string &value = args[++i];
                     if (reply)
@@ -1982,15 +2008,16 @@ int main(int argc, char **argv)
                     else
                         files.push_back(value);
                 }
-                else if (args[i].rfind("--", 0) == 0 && args[i] != "--")
+                else if (args[i].rfind("--", 0) == 0)
                     bad = true;
                 else
                     positional.push_back(args[i]);
             }
             if (!bad && (positional.size() == 1 || positional.size() == 2)) {
                 // Without a text, stdin is the text; with files it is only read for "-".
-                const bool hasText = positional.size() == 2 && !(positional[1] == "-");
-                const bool stdinText = positional.size() == 1 ? files.empty() : positional[1] == "-";
+                const bool dash = positional.size() == 2 && positional[1] == "-" && !(literal && literalText <= 1);
+                const bool hasText = positional.size() == 2 && !dash;
+                const bool stdinText = positional.size() == 1 ? files.empty() : dash;
                 return runPropose(positional[0], hasText ? positional[1] : "", stdinText, replyTo, files);
             }
         }

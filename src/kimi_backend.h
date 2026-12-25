@@ -122,7 +122,7 @@ class KimiBackend : public RpcBackend {
 public:
     explicit KimiBackend(Host &host);
     KimiBackend(Host &host, AcpAgent agent);
-    // `pvai demo-agent` (since next version): assistant `demo`.
+    // `pvai demo-agent` (since 0.13.0): assistant `demo`.
     static AcpAgent demoAgent();
 
     std::string name() const override { return agent_.name; }

@@ -210,6 +210,28 @@ std::string questionOf(const json &holder)
     return text;
 }
 
+long long unixMillis(const std::string &stamp)
+{
+    const long long seconds = unixTime(stamp);
+    if (seconds == 0 || stamp.size() < 19)
+        return 0;
+    std::size_t at = 19;
+    long long millis = 0;
+    if (at < stamp.size() && stamp[at] == '.') {
+        int scale = 100;
+        for (++at; at < stamp.size() && stamp[at] >= '0' && stamp[at] <= '9'; ++at, scale /= 10)
+            millis += (stamp[at] - '0') * scale;
+    }
+    long long offset = 0;
+    int hours = 0, minutes = 0, used = 0;
+    if (at < stamp.size() && (stamp[at] == '+' || stamp[at] == '-') && std::sscanf(stamp.c_str() + at + 1, "%2d%n", &hours, &used) == 1) {
+        const char *rest = stamp.c_str() + at + 1 + used; // ":30", "30" or nothing
+        std::sscanf(*rest == ':' ? rest + 1 : rest, "%2d", &minutes);
+        offset = (stamp[at] == '+' ? 1 : -1) * (hours * 3600LL + minutes * 60);
+    }
+    return (seconds - offset) * 1000 + millis;
+}
+
 int compareVersions(std::string_view a, std::string_view b)
 {
     auto next = [](std::string_view &v) {

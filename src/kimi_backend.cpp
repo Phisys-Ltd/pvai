@@ -176,15 +176,17 @@ void KimiSession::submit(const Prompt &prompt)
     if (!voiceSent_) {
         blocks.push_back({{"type", "resource"},
                           {"resource", {{"uri", "pvai://voice-context"}, {"mimeType", "text/plain"}, {"text", kVoiceContext}}}});
-        voiceSent_ = true;
     }
     promptId_ = "p" + randomHex(6);
     pushEntries({{{"kind", "prompt"}, {"text", cut(text, kMaxText)}, {"id", promptId_}, {"time", nowIso()}}});
     Host &host = host_;
     const std::string id = id_;
     backend_.call("session/prompt", {{"sessionId", id_}, {"prompt", blocks}}, [&host, id](const json &result, const json &error) {
-        if (auto *self = sessionAs<KimiSession>(host, id))
+        if (auto *self = sessionAs<KimiSession>(host, id)) {
+            if (error.is_null())
+                self->voiceSent_ = true; // a prompt that failed takes the context again
             self->turnEnded(result, error);
+        }
     }, KimiBackend::kNoLimit);
 }
 

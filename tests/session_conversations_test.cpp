@@ -158,6 +158,20 @@ int main(int argc, char **argv)
     a.send({{"type", "stop"}, {"ref", 24}, {"session", "wold"}});
     check(waitGone("wold"), "stale: the new one stops");
 
+    // A newer wrapper (the daemon not restarted yet) is not replaced by the older program: it restarts inside.
+    {
+        LineClient newer;
+        newer.send({{"type", "register"}, {"claudePid", 4242}, {"version", "99.0.0"}, {"id", "wnew"}, {"cwd", project}, {"label", "newer"},
+                    {"detached", true}, {"restart", true}, {"verify", true}});
+        hook("wnew", {{"hook_event_name", "SessionStart"}, {"session_id", "c0ffee00-1111-2222-3333-555566667777"}, {"source", "startup"}});
+        check(!waitSession(a, "wnew", [](const json &s) { return s.value("state", "") == "idle" && s.value("restartable", false); }).empty(),
+              "a detached session under a newer pvai run");
+        a.send({{"type", "restart"}, {"ref", 25}, {"session", "wnew"}});
+        check(a.next("restarting").value("session", "") == "wnew", "newer: restarting");
+        check(!newer.next("restart").empty(), "newer: the wrapper is asked to restart claude, not ended");
+    }
+    check(waitGone("wnew"), "newer: it goes with its wrapper");
+
     // ---- Versions and updates.
     a.send({{"type", "update"}, {"ref", 20}});
     json updated = a.next("updated", {}, 10000);

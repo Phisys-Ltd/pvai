@@ -5,6 +5,7 @@
 #include "pairing.h"
 #include "run.h"
 #include "service.h"
+#include "session.h"
 #include "text.h"
 #include "support.h"
 
@@ -365,6 +366,19 @@ int main(int, char **argv)
         check(sanitizeUploadName("a.\xE2\x80\x8E./b") == "b" && sanitizeUploadName(".\xE2\x80\xAE.x") == "x", "dots around one do not hide");
         check(printableLine("a\nb\r\t\x1b[2J\x7f\xC2\x9B\xE2\x80\xAE\xC3\xBC") == "a\\nb\\r\\t\\x1b[2J\\x7f\\u009b\\u202e\xC3\xBC",
               "a log line shows control characters as escapes");
+    }
+
+    // ---- The first sentence does not end at a colon.
+    check(firstSentence("Fixed: the parser now works. More.") == "Fixed: the parser now works.", "a colon is no end of a sentence");
+    check(firstSentence("Really? Yes.") == "Really?" && firstSentence("Done! More.") == "Done!", "the other ends stay");
+
+    // ---- Stamps of different shapes compare by the moment they name.
+    {
+        const long long base = unixMillis("2026-10-28T19:20:28.000Z");
+        check(base == unixTime("2026-10-28T19:20:28Z") * 1000 && unixMillis("2026-10-28T19:20:28Z") == base, "without a fraction");
+        check(unixMillis("2026-10-28T19:20:28.5Z") == base + 500 && unixMillis("2026-10-28T19:20:28.623456Z") == base + 623, "a fraction of any length");
+        check(unixMillis("2026-10-28T21:20:28+02:00") == base && unixMillis("2026-10-28T14:50:28.000-0430") == base, "an offset");
+        check(unixMillis("yesterday") == 0, "no stamp: 0");
     }
 
     // ---- A new session id skips one that is taken or has files.

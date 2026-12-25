@@ -92,6 +92,7 @@ public:
     bool confirmsDelivery() const override { return verify_; }
 
 protected:
+    bool wrapperOlder() const; // than the daemon; unversioned counts
     bool restartNow() const;
     void submit(const Prompt &prompt) override;
     void terminate();
@@ -150,7 +151,6 @@ private:
     int exitSignal_ = 0;
     bool canRestart_ = false;
     std::string claudeSession_;
-    bool wrapperOlder() const; // than the daemon; unversioned counts
     std::string wrapperVersion_; // `register.version`, empty before 0.5.52
     std::string transcript_;
     TranscriptTail tail_;

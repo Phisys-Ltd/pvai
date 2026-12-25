@@ -229,6 +229,28 @@ int main(int argc, char **argv)
         check(kimi.call("session/close").value("params", json()).value("sessionId", "") == "k-old", "stop is session/close");
         a.send({{"type", "stop"}, {"ref", 46}, {"session", "k-1"}});
         check(!kimi.call("session/close").is_null(), "for both");
+
+        // A first prompt that fails does not use up the voice context: the next one takes it.
+        a.send({{"type", "start"}, {"ref", 93}, {"assistant", "kimi"}, {"cwd", project}});
+        kimi.respond(kimi.call("session/new"), {{"sessionId", "k-voice"}});
+        check(a.next("started", [](const json &m) { return m.value("ref", 0) == 93; }).value("session", "") == "k-voice", "a session for the voice context");
+        const auto blocksOf = [](const json &m) { return m.value("params", json()).value("prompt", json()).size(); };
+        a.send({{"type", "prompt"}, {"ref", 94}, {"session", "k-voice"}, {"text", "eins"}});
+        const json first = kimi.call("session/prompt");
+        check(blocksOf(first) == 2, "the first prompt carries the context");
+        kimi.send({{"jsonrpc", "2.0"}, {"id", first["id"]}, {"error", {{"code", 1}, {"message", "no"}}}});
+        check(!waitSession(a, "k-voice", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "it failed");
+        a.send({{"type", "prompt"}, {"ref", 95}, {"session", "k-voice"}, {"text", "zwei"}});
+        const json second = kimi.call("session/prompt");
+        check(blocksOf(second) == 2, "after a failed prompt the context goes again: " + second.dump());
+        kimi.respond(second, {{"stopReason", "end_turn"}});
+        check(!waitSession(a, "k-voice", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "idle");
+        a.send({{"type", "prompt"}, {"ref", 96}, {"session", "k-voice"}, {"text", "drei"}});
+        const json third = kimi.call("session/prompt");
+        check(blocksOf(third) == 1, "once it went in, not again: " + third.dump());
+        kimi.respond(third, {{"stopReason", "end_turn"}});
+        a.send({{"type", "stop"}, {"ref", 97}, {"session", "k-voice"}});
+        kimi.call("session/close");
     }
     check(welcome.value("conversations", false), "welcome.conversations");
 

@@ -454,8 +454,8 @@ daemon knows every live one on its host.
   is `The prompt stands in the box, not sent: ` and its first 60 characters
   instead, and `dialogInfo.text` stays the screen. A prompt whose Return
   Claude Code did not take (`submitted` with `ok: false`) is typed again at
-  most once, after an `answer` (`allow`, `send`) or `clearInput` (since next
-  version, 0.5.80; before, every action of the owner typed it again and
+  most once, after an `answer` (`allow`, `send`) or `clearInput` (since 0.5.80;
+  before, every action of the owner typed it again and
   again). If the Return fails a second time the prompt is `dropped` (the app
   may offer a resend) and never typed again, `stuck` is raised as before, and
   the session is `idle` with the dialog closed. What is still queued then is
@@ -788,8 +788,8 @@ daemon knows every live one on its host.
   presses Return again (twice at most, 1.5 s apart); if the box still holds
   the text after that, it empties the box (`draft` dirty until done) and
   sends `{"type": "submitted", "ok": false}`; a Return that took sends
-  `{"type": "submitted", "ok": true}` (the daemon ignores it; since next
-  version also `"why": "overlay"` when Claude Code's `/btw` side-question
+  `{"type": "submitted", "ok": true}` (the daemon ignores it; since
+  0.13.0 also `"why": "overlay"` when Claude Code's `/btw` side-question
   overlay stands instead of the box: the question line, "Answering..." or the
   answer, and an "esc to close" footer; the Return took, nothing is cleared or
   typed again, the session waits on the overlay as a screen dialog and an Esc
@@ -797,8 +797,8 @@ daemon knows every live one on its host.
   also carries `screen`, the wrapper's snapshot of the screen as the box
   showed it, from which the daemon logs the prompt box and footer
   (about 300 characters, for a slash or shell command only). On `ok: false`
-  the daemon types a pending slash or shell command once more (since next
-  version; `/model` and `/effort` from the app are not typed again and fail as
+  the daemon types a pending slash or shell command once more (since
+  0.10.2; `/model` and `/effort` from the app are not typed again and fail as
   before); the second failure of the same command puts it at the front of
   the queue behind the `undelivered` dialog (reason `return-ignored`, attention
   `undelivered`), like a normal prompt, and the owner can resend it with
@@ -2246,8 +2246,8 @@ that is not there yet is waited for, see `ended`).
   session id for it), else `conversation-mismatch`. The share becomes `active`.
 - Expiry: `expires` is checked on every request (`expired`), and a timer
   sends `{"type": "share-state", "state": "expired", "session"}` to the
-  guest's live connections when it passes, closes them, and (since next
-  version) **deletes the guest's entry from `devices.json`**, as `pvai share
+  guest's live connections when it passes, closes them, and (since
+  0.13.0) **deletes the guest's entry from `devices.json`**, as `pvai share
   revoke` would; the device is unknown afterwards. (Before, the entry stayed
   until it was revoked and a later login got that notice.) A share that
   expired while the daemon was down is removed at its first tick. The sessions

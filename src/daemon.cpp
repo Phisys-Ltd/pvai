@@ -621,7 +621,7 @@ public:
         prompts_ = std::make_unique<GuestPrompts>(configDir() + "/guest-prompts.json");
         refreshGuests(true);
         if (demo_) {
-            // The demo host (since next version) has the one assistant `demo`, and nothing of
+            // The demo host (since 0.13.0) has the one assistant `demo`, and nothing of
             // the owner's: no Claude Code, Codex or Kimi, no restore after a reboot.
             backends_.push_back(std::make_unique<KimiBackend>(*this, KimiBackend::demoAgent()));
             std::error_code ec;
@@ -1005,7 +1005,8 @@ public:
             auto at = merged.end();
             while (at != merged.begin()) {
                 const std::string before = str(*(at - 1), "time");
-                if (before.empty() || before <= time)
+                // By the moment, not the text: an assistant's stamps need not look like ours.
+                if (before.empty() || unixMillis(before) <= unixMillis(time))
                     break;
                 --at;
             }
@@ -5200,7 +5201,7 @@ private:
             return answer({{"type", "shares"}, {"ref", ref}, {"shares", list}, {"invites", open}});
         }
         if (type == "share") {
-            // `share --new` (since next version): a session of the demo assistant is started for this
+            // `share --new` (since 0.13.0): a session of the demo assistant is started for this
             // invitation and goes with it.
             if (message.contains("new") && !message["new"].is_null()) {
                 if (!message["new"].is_string() || message["new"].get<std::string>() != "demo" || !demo_)
@@ -5341,7 +5342,7 @@ private:
     {
         invitesOpen();
         const auto now = Clock::now();
-        std::vector<Device> expired; // their entries go (since next version)
+        std::vector<Device> expired; // their entries go (since 0.13.0)
         for (auto &[fingerprint, device] : guests_) {
             Guest &g = *device.guest;
             if (expiredShare(g)) {
@@ -5634,7 +5635,7 @@ int runDaemon(int port, bool demo, const std::string &listen)
         std::fprintf(stderr, ", 127.0.0.1:%d", port);
     std::fprintf(stderr, "\n");
     if (!listen.empty()) {
-        // `--listen` (since next version) is `pvai listen ADDR[:PORT] --no-announce` made by the daemon itself, so a
+        // `--listen` (since 0.13.0) is `pvai listen ADDR[:PORT] --no-announce` made by the daemon itself, so a
         // container needs no second command: the key is made when missing, the setting is kept for the next start.
         ListenSetting setting;
         setting.spec = listen.find(':') == std::string::npos ? listen + ":7471" : listen;

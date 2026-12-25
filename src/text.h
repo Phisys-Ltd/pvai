@@ -66,6 +66,9 @@ long long integer(const json &object, const char *key, long long fallback = 0);
 const json &member(const json &object, const char *key);
 // Unix seconds of an ISO 8601 stamp ("2026-10-28T19:20:28.623Z"), 0 if it is none.
 long long unixTime(const std::string &stamp);
+// The same in milliseconds, with the fraction and an offset ("+02:00") taken
+// into account; 0 if it is none.
+long long unixMillis(const std::string &stamp);
 // -1, 0 or 1: `a` before, equal to or after `b`, comparing dotted numbers
 // part by part ("0.5.9" < "0.5.10"); a missing or non-numeric part is 0.
 int compareVersions(std::string_view a, std::string_view b);

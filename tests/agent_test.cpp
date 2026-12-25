@@ -583,6 +583,31 @@ int main(int argc, char **argv)
         r = run("propose testhost/wtarget --file '" + h + "/.npmrc-notes.txt' 'x'", "PVAI_ID=wsec");
         check(r.status == 0, "a file beside them is proposed: " + r.out);
     }
+    // ---- A text that starts with "--" goes after a bare "--".
+    {
+        LineClient owner;
+        owner.send(hello());
+        owner.next("welcome");
+        for (const std::string text : {"--forse was a typo", "--", "--file", "-"}) {
+            r = run("propose testhost/wtarget -- '" + text + "'", "PVAI_ID=wdash");
+            const std::string id = proposalId(r);
+            check(r.status == 0 && listOf(owner, id).value("text", "") == text, "propose -- " + text + ": " + r.out);
+            owner.send({{"type", "dismiss"}, {"ref", "d"}, {"id", id}});
+        }
+        r = run("propose -- testhost/wtarget '--reply'", "PVAI_ID=wdash2");
+        check(r.status == 0 && listOf(owner, proposalId(r)).value("text", "") == "--reply", "the target may follow it too: " + r.out);
+        LineClient sink;
+        sink.send({{"type", "register"}, {"claudePid", 4242}, {"id", "wdashes"}, {"label", "d"}, {"cwd", "/x"}, {"running", true}});
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        r = run("send wdashes -- '--x y'");
+        check(r.status == 0 && sink.next("type").value("text", "") == "--x y", "send SESSION -- TEXT: " + r.out);
+    }
+
+    // ---- An option without its value is a usage error, not a directory or a command.
+    for (const char *line : {"start --name", "run --name", "run --id", "daemon --port", "daemon --listen"}) {
+        r = run(line);
+        check(r.status == 2 && r.out.find("needs a value") != std::string::npos, std::string(line) + ": " + r.out);
+    }
     daemon3.stop();
 
     // ---- A fault in one request or one job's callback does not end the daemon (PVAI_TEST_THROW).
