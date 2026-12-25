@@ -110,7 +110,9 @@ std::string windowsTaskXml(const std::string &exe, const std::string &user)
         "    <Enabled>true</Enabled>\n"
         "    <Hidden>false</Hidden>\n"
         "    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n"
-        "    <Priority>7</Priority>\n"
+        // 7, the scheduler's default, runs the daemon and all it starts (sessions,
+        // Claude Code, its builds) below normal, with low I/O and memory priority.
+        "    <Priority>4</Priority>\n"
         "    <IdleSettings>\n"
         "      <StopOnIdleEnd>false</StopOnIdleEnd>\n"
         "      <RestartOnIdle>false</RestartOnIdle>\n"
