@@ -728,6 +728,7 @@ void TranscriptTail::resetState()
     wakePending_ = false;
     cache_ = nullptr;
     limited_ = nullptr;
+    resume_ = nullptr;
     retry_ = nullptr;
     retryStamp_.clear();
     retryChanges_ = 0;
@@ -802,7 +803,9 @@ std::vector<json> TranscriptTail::poll()
         start = nl == std::string::npos ? partial_.size() : nl + 1;
     }
     for (std::size_t end; (end = partial_.find('\n', start)) != std::string::npos; start = end + 1) {
-        if (skippableLine(std::string_view(partial_).substr(start, end - start)))
+        // An api-request row is read only while a dequeue waits for its turn.
+        const std::string_view raw = std::string_view(partial_).substr(start, end - start);
+        if (skippableLine(raw) && !(resume_.is_object() && raw.find("\"type\":\"api-request\"") != std::string_view::npos))
             continue;
         const json line = json::parse(partial_.begin() + static_cast<long>(start), partial_.begin() + static_cast<long>(end), nullptr, false);
         if (!line.is_object())
@@ -879,12 +882,31 @@ std::string tagValue(const std::string &text, const std::string &tag)
 void TranscriptTail::clearLimited()
 {
     limited_ = nullptr;
+    resume_ = nullptr;
     ++limitClears_;
+}
+
+// The dequeue under a limit led to a turn.
+void TranscriptTail::resume(std::vector<json> &out)
+{
+    if (resume_.is_object() && limited_.is_object()) {
+        out.push_back(std::move(resume_));
+        clearLimited();
+    }
 }
 
 void TranscriptTail::take(const json &line, std::vector<json> &out)
 {
     const std::string type = str(line, "type");
+    // What a dequeue under a limit led to: a user row, a request or an answer
+    // is a turn. A row that is only recorded (a notification written down) is
+    // none, and nothing else says either way.
+    if (!flag(line, "isSidechain") && (type == "user" || type == "api-request" || type == "assistant")) {
+        if (type == "user" && flag(line, "queueTranscriptOnly"))
+            resume_ = nullptr;
+        else
+            resume(out);
+    }
     if (!flag(line, "isSidechain")) {
         if (const std::string text = notificationText(line); text.find("<task-notification>") != std::string::npos) {
             const std::string id = tagValue(text, "task-id"), status = tagValue(text, "status");
@@ -973,11 +995,9 @@ void TranscriptTail::take(const json &line, std::vector<json> &out)
             if (const auto it = std::find(queued_.begin(), queued_.end(), content.get<std::string>()); it != queued_.end())
                 queued_.erase(it);
         }
-        if (operation == "dequeue" && limited_.is_object()) {
-            clearLimited();
-            json entry = {{"kind", "resumed"}, {"id", str(line, "uuid")}, {"time", str(line, "timestamp")}};
-            out.push_back(std::move(entry));
-        }
+        // Not yet: what follows says whether a turn starts (see take()).
+        if (operation == "dequeue" && limited_.is_object())
+            resume_ = json{{"kind", "resumed"}, {"id", str(line, "uuid")}, {"time", str(line, "timestamp")}};
         return;
     }
     if (type == "assistant" && !flag(line, "isSidechain")) {
@@ -1002,10 +1022,13 @@ void TranscriptTail::take(const json &line, std::vector<json> &out)
         } else if (!flag(line, "isMeta")) {
             ++replies_;
         }
-        // A model's own quota (Fable's, model_requires_usage_credits) has no
+        // A model's own quota (Fable's): `model_requires_usage_credits`, or
+        // `usage_limit_reached` with `limit_kind` "model". The first has no
         // quotaLimits: its reset is in apiErrorParams.rate_limit_info.
         const std::string apiError = str(line, "apiError");
-        const bool model = apiError == "model_requires_usage_credits";
+        const json params = member(line, "apiErrorParams");
+        const bool model = apiError == "model_requires_usage_credits"
+            || (apiError == "usage_limit_reached" && params.is_object() && str(params, "limit_kind") == "model");
         if (flag(line, "isApiErrorMessage") && (apiError == "usage_limit_reached" || model)) {
             std::string text;
             const json content = line.contains("message") && line["message"].is_object() ? member(line["message"], "content") : json();
@@ -1018,10 +1041,8 @@ void TranscriptTail::take(const json &line, std::vector<json> &out)
             text = cut(text, kMaxText);
             std::replace(text.begin(), text.end(), '\n', ' ');
             json quota = member(line, "quotaLimits");
-            if (model) {
-                const json params = member(line, "apiErrorParams");
+            if (model && !quota.is_object())
                 quota = params.is_object() ? member(params, "rate_limit_info") : json();
-            }
             json at = nullptr, kind = nullptr;
             if (quota.is_object()) {
                 if (quota.contains("resetsAt") && quota["resetsAt"].is_number())

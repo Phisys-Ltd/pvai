@@ -441,6 +441,104 @@ int main(int argc, char **argv)
     }
 #endif
 
+    // A model's quota named by `limit_kind`, screen dialogs in the log, and the
+    // busy state a closed dialog leaves behind (30 s of idle prompt, 0.75 s here).
+    {
+        LineClient mw;
+        mw.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wlim"}, {"cwd", project}, {"label", "lim"}, {"restart", true}, {"verify", true},
+                 {"clear", true}, {"submitCheck", true}});
+        const std::string tr = home + "/lim-tr/lim-1.jsonl";
+        writeFile(tr, userLine("start") + json({{"type", "system"}, {"subtype", "turn_duration"}}).dump() + "\n");
+        hook("wlim", {{"hook_event_name", "SessionStart"}, {"session_id", "lim-1"}, {"source", "startup"}, {"transcript_path", tr}});
+        auto state = [&](const std::string &want, int ms) {
+            return !waitSession(a, "wlim", [&](const json &s) { return s.value("state", "") == want; }, ms).empty();
+        };
+        check(state("idle", 5000), "limit_kind: a session");
+        auto append = [&](const json &line) { std::ofstream(tr, std::ios::app) << line.dump() << "\n"; };
+        char stamp[32];
+        const std::time_t now = std::time(nullptr);
+        std::strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%S.000Z", std::gmtime(&now));
+        json limit = json::parse(
+            R"json({"parentUuid":"p-limit","isSidechain":false,"type":"assistant","uuid":"u-limit","timestamp":"2026-12-25T02:32:05.782Z","message":{"id":"msg_fixture","model":"<synthetic>","role":"assistant","stop_reason":"stop_sequence","type":"message","content":[{"type":"text","text":"You've hit your Fable limit · resets Dec 29, 2pm (Europe/Zurich)"}]},"requestId":"req_fixture")json"
+            R"json(,"apiError":"usage_limit_reached","apiErrorParams":{"rate_limit_info":{"status":"rejected","resetsAt":1798549200,"rateLimitType":"seven_day_overage_included","overageStatus":"rejected","overageDisabledReason":"org_level_disabled","isUsingOverage":false},"limit_kind":"model","limit_model":"Fable","plan_limit_line":"You've hit your Fable limit · resets Dec 29, 2pm (Europe/Zurich)"})json"
+            R"json(,"quotaLimits":{"status":"rejected","resetsAt":1798549200,"unifiedRateLimitFallbackAvailable":true,"rateLimitType":"seven_day_overage_included","overageStatus":"rejected","overageDisabledReason":"org_level_disabled","upgradePaths":["upgrade_plan","overage"],"isUsingOverage":false})json"
+            R"json(,"error":"rate_limit","isApiErrorMessage":true,"apiErrorStatus":429,"apiErrorType":"rate_limit_error","perTurnEffort":"high","failedResponseHadNoToolCall":true,"madeBy":"model","session_id":"fixture-session","userType":"external","entrypoint":"cli","cwd":"/tmp/project","sessionId":"fixture-session","version":"2.1.358","gitBranch":"main","slug":"fixture","dataFlowOn":true})json");
+        limit["timestamp"] = stamp;
+        // No StopFailure hook: the poll alone reads a notification and the refusal of its turn.
+        hook("wlim", {{"hook_event_name", "UserPromptSubmit"}, {"prompt", "fable job"}});
+        check(state("busy", 5000), "limit_kind: busy");
+        json note = json::parse(userLine("<task-notification><task-id>t1</task-id><status>completed</status></task-notification>"));
+        std::ofstream(tr, std::ios::app) << note.dump() << "\n" << limit.dump() << "\n";
+        const json attention = a.next("attention", [](const json &m) { return m.value("kind", "") == "limited" && m.value("session", "") == "wlim"; }, 3000);
+        check(attention.value("text", "").find("Fable limit") != std::string::npos, "limit_kind: attention limited: " + attention.dump());
+        const json after = waitSession(a, "wlim", [](const json &s) { return s.value("state", "") == "idle"; }, 3000);
+        check(!after.empty() && after["limited"].is_null(), "limit_kind: idle at once, limited null: " + after.dump());
+        check(a.next("attention", [](const json &m) { return m.value("kind", "") == "limited" && m.value("session", "") == "wlim"; }, 2500).empty(),
+              "limit_kind: the attention comes once");
+        check(!state("busy", 500), "limit_kind: stays idle");
+
+        auto screen = [&](const json &dialog, bool working) {
+            mw.send({{"type", "screen"}, {"dialog", dialog}, {"prompt", dialog.is_null()}, {"working", working}});
+        };
+        const std::string label(70, 'l');
+        const std::string body = "\n  secret-command --token\n\n";
+        const std::string first = "Pick one" + body + "\xE2\x9D\xAF 1. Switch   secret-description\n  2. " + label;
+        const std::string moved = "Pick one" + body + "  1. Switch   secret-description\n\xE2\x9D\xAF 2. " + label;
+        auto openDialog = [&](const std::string &text) {
+            hook("wlim", {{"hook_event_name", "UserPromptSubmit"}, {"prompt", "go " + std::to_string(text.size())}});
+            check(state("busy", 5000), "dialog: busy");
+            screen(text, false);
+            check(state("waiting", 5000), "dialog: waiting");
+        };
+        auto count = [&](const std::string &what) {
+            const std::string log = readFile(fixture.daemonLog);
+            std::size_t n = 0;
+            for (std::size_t p = 0; (p = log.find(what, p)) != std::string::npos; p += what.size())
+                ++n;
+            return n;
+        };
+        auto logs = [&](const std::string &what) { // the log line comes a moment after the message
+            for (int i = 0; i < 100 && count(what) == 0; ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            return count(what) == 1;
+        };
+        const std::string logged = "wlim: screen dialog \"Pick one\", options: 1=\"Switch\", 2=\"" + std::string(60, 'l') + "\xE2\x80\xA6\"";
+        openDialog(first);
+        screen(moved, false); // the pointer moved: nothing new to log
+        screen("Other title\n\n\xE2\x9D\xAF 1. Wait\n  2. Stop", false);
+        const std::string other = "wlim: screen dialog \"Other title\", options: 1=\"Wait\", 2=\"Stop\"";
+        check(logs(other), "dialog: a changed text is logged"); // and is in before the answer (another socket)
+        a.send({{"type", "answer"}, {"ref", 170}, {"session", "wlim"}, {"choice", "key:1"}});
+        check(mw.next("keys").value("data", "") == "1", "dialog: the key goes to the screen");
+        check(logs("wlim: answer key:1 (\"Wait\")"), "dialog: the chosen label is logged");
+        check(count(logged) == 1 && count(other) == 1,
+              "dialog: one line for each dialog text");
+        check(count("secret-") == 0, "dialog: no other text of a dialog in the log");
+
+        const std::string forced = "wlim: busy since a screen dialog closed";
+        screen(nullptr, true);
+        check(state("busy", 5000), "safety net: busy again");
+        check(!state("idle", 2000) && count(forced) == 0, "safety net: work on the screen keeps it busy");
+        screen(nullptr, false);
+        check(state("idle", 4000) && count(forced) == 1, "safety net: an idle prompt ends it");
+        // A reply, then a hook, speak for the turn: the net is off.
+        openDialog(first + " ");
+        screen(nullptr, true);
+        check(state("busy", 5000), "safety net: busy (reply)");
+        append({{"type", "assistant"}, {"uuid", "r1"}, {"message", {{"content", {{{"type", "text"}, {"text", "on it"}}}}}}});
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        screen(nullptr, false);
+        check(!state("idle", 2500), "safety net: off after a reply");
+        hook("wlim", {{"hook_event_name", "Stop"}, {"last_assistant_message", "on it"}});
+        check(state("idle", 5000), "safety net: Stop ends it");
+        openDialog(first + "  ");
+        screen(nullptr, true);
+        check(state("busy", 5000), "safety net: busy (hook)");
+        hook("wlim", {{"hook_event_name", "PostToolUse"}, {"tool_name", "Bash"}, {"tool_use_id", "tu1"}});
+        screen(nullptr, false);
+        check(!state("idle", 2500) && count(forced) == 1, "safety net: off after a hook");
+    }
+
     daemon.stop();
     return finish();
 }

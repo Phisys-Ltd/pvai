@@ -19,6 +19,8 @@
 
 namespace pvai {
 
+static json screenInfo(const std::string &text);
+
 namespace {
 
 // How long the screen must show a free prompt and no work before a pending
@@ -487,6 +489,45 @@ void ClaudeSession::submit(const Prompt &original)
     state_ = "busy";
 }
 
+// An option's label as the log shows it.
+static std::string logLabel(const json &option)
+{
+    return "\"" + cut(oneLine(str(option, "label"), 200), 60) + "\"";
+}
+
+// What the log says about a screen dialog: its first line (only when options
+// were recognised) and the option labels. Never the rest: a dialog may show a
+// command, a file or an account.
+void ClaudeSession::logDialog(const std::string &text)
+{
+    const json info = screenInfo(text);
+    std::string line = "screen dialog";
+    if (const json &options = member(info, "options"); options.is_array()) {
+        line += " \"" + cut(oneLine(text.substr(0, text.find('\n')), 200), 80) + "\", options:";
+        for (std::size_t i = 0; i < options.size() && i < 8; ++i)
+            line += (i ? ", " : " ") + str(options[i], "id") + "=" + logLabel(options[i]);
+    } else {
+        line += ", no options recognised";
+    }
+    if (line == dialogLogged_) // the pointer moved, a countdown ticked
+        return;
+    dialogLogged_ = line;
+    host_.log(id_ + ": " + line);
+}
+
+// The label of the option `key:N` picks in a screen dialog, for the log.
+std::string ClaudeSession::chosenLabel(const std::string &choice) const
+{
+    if (dialog_ != "screen" || screenText_.empty() || choice.rfind("key:", 0) != 0)
+        return {};
+    const json info = screenInfo(screenText_);
+    if (const json &options = member(info, "options"); options.is_array())
+        for (const auto &option : options)
+            if (str(option, "id") == choice.substr(4))
+                return " (" + logLabel(option) + ")";
+    return {};
+}
+
 // The app answers the dialog the session waits on: allow is the first,
 // highlighted choice of a permission or question (Return), or "Yes, I
 // trust this folder" (the second, below "No, exit"); deny is Esc.
@@ -494,7 +535,7 @@ std::string ClaudeSession::answer(const std::string &choice)
 {
     if (state_ != "waiting" || dialog_.empty())
         return "no-dialog";
-    host_.log(id_ + ": answer " + cut(choice, 40));
+    host_.log(id_ + ": answer " + cut(choice, 40) + chosenLabel(choice));
     if (dialog_ == "question" && dialogInfo_.is_object() && dialogInfo_.contains("questions")
         && (choice.rfind("option:", 0) == 0 || choice.rfind("text:", 0) == 0 || choice == "next"))
         return answerQuestion(choice);
@@ -996,6 +1037,7 @@ void ClaudeSession::onHook(const json &event, long long claudePid)
     if (name == "UserPromptSubmit" || stopLike || name == "SessionStart") // only these end a dialog
         dialog_.clear();
     screenBusy_ = false; // a hook speaks for the turn now
+    restoredBusy_.reset();
     if (workingSince_)
         workingSince_ = Clock::now(); // the status line may outlive the hook by a moment
     if (name == "UserPromptSubmit" || stopLike || name == "SessionStart")
@@ -1446,6 +1488,7 @@ void ClaudeSession::onScreen(const std::string &text, bool prompt, const std::st
             attention("screen", screenGist(text));
         }
         if (!text.empty() && member(dialogInfo_, "text") != json(text)) {
+            logDialog(text);
             dialogInfo_ = screenInfo(text);
             if (!blockReason_.empty())
                 dialogInfo_["reason"] = blockReason_;
@@ -1472,8 +1515,14 @@ void ClaudeSession::onScreen(const std::string &text, bool prompt, const std::st
                     effortDone("done");
                 state_ = "idle";
             }
+            // The turn the dialog stood in may be over without a word: tick()
+            // watches for that.
+            if (state_ == "busy")
+                restoredBusy_ = tail_.replies();
+            dialogLogged_.clear();
             deliver();
         } else {
+            logDialog(text);
             dialogInfo_ = screenInfo(text);
         }
         changed();
@@ -1761,6 +1810,9 @@ bool ClaudeSession::notDelivered(const std::string &screen, bool retry, bool qui
         changed();
         return true;
     }
+    restoredBusy_.reset();
+    if (!screenText_.empty()) // a real dialog, not only a snapshot of the failed typing
+        logDialog(screenText_);
     if (!asked) {
         std::string first = stands.substr(0, stands.find('\n'));
         if (first.size() > 60)
@@ -1891,6 +1943,9 @@ void ClaudeSession::openScreenDialog()
     dialog_ = "screen";
     dialogInfo_ = screenInfo(screenText_);
     attention("screen", screenGist(screenText_));
+    restoredBusy_.reset();
+    dialogLogged_.clear();
+    logDialog(screenText_);
     changed();
 }
 
@@ -2078,6 +2133,23 @@ void ClaudeSession::tick(Clock::time_point now)
         deliver();
         changed();
     }
+    if (restoredBusy_) {
+        drain();
+        if (state_ != "busy" || !dialog_.empty() || tail_.replies() != *restoredBusy_) {
+            restoredBusy_.reset();
+        } else if (restoredIdle() && now - *idleScreenSince_ >= screenQuiet(kRestoredQuiet)) {
+            host_.log(id_ + ": busy since a screen dialog closed, but no reply and no hook, and the prompt box stood idle for "
+                      + std::to_string(kRestoredQuiet.count()) + " s: idle");
+            restoredBusy_.reset();
+            state_ = "idle";
+            screenBusy_ = false;
+            turnOver();
+            submitDeadline_.reset();
+            stopCheck_.reset();
+            deliver();
+            changed();
+        }
+    }
     if (stopCheck_ && now >= *stopCheck_) {
         // The turn ended in the transcript and no Stop came: Claude Code
         // writes no Stop for some ends. Still busy only when it went on.
@@ -2175,6 +2247,12 @@ void ClaudeSession::tick(Clock::time_point now)
     }
 }
 
+// The screen shows the idle prompt box and the daemon waits for nothing.
+bool ClaudeSession::restoredIdle() const
+{
+    return idleScreenSince_ && !blocked_ && !inFlight_ && !slashPending_ && !limited_.is_object();
+}
+
 bool ClaudeSession::quiet() const
 {
     return state_ == "idle" && queue_.empty() && !slashPending_ && !inFlight_;
@@ -2212,6 +2290,8 @@ std::optional<Clock::time_point> ClaudeSession::deadline() const
         next = std::min(next, quietUntil_);
     // Each of these under the very condition tick() acts on: a time that passed
     // and is not acted on would make the daemon's loop spin.
+    if (restoredBusy_ && state_ == "busy" && dialog_.empty() && restoredIdle())
+        next = std::min(next, *idleScreenSince_ + screenQuiet(kRestoredQuiet));
     if (workingSince_ && state_ == "idle" && !blocked_ && dialog_.empty() && !inFlight_ && !slashPending_)
         next = std::min(next, *workingSince_ + kScreenBusy);
     if (screenBusy_ && state_ == "busy" && !inFlight_ && !slashPending_ && !limited_.is_object() && idleScreenSince_
@@ -2566,6 +2646,9 @@ void ClaudeSession::pollTranscript()
                     turnOver();
                 }
                 stopCheck_.reset();
+                // The refused request was the answer to a notification: no turn
+                // starts from it (below).
+                wakeMark_ = tail_.wakeTurns();
                 attention("limited", tail_.limited().value("text", ""));
                 changed();
             }

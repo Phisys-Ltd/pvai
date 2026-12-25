@@ -481,7 +481,8 @@ int main()
               && tail.limited().value("text", "") == "You've hit your session limit resets 7:30pm" && tail.limitHits() == 1 && tail.turnEndCount() == 1,
           "limited(): " + tail.limited().dump());
     check(tail.recent().back().value("resetsAt", 0LL) == 1791826200, "the entry carries resetsAt");
-    std::ofstream(limit, std::ios::app) << R"({"type":"queue-operation","operation":"dequeue","timestamp":"t2"})" "\n";
+    std::ofstream(limit, std::ios::app) << R"({"type":"queue-operation","operation":"dequeue","timestamp":"t2"})" "\n"
+                                        << userLine(45, "<task-notification></task-notification>");
     check(kinds() == "resumed|" && tail.limited().is_null() && tail.limitClears() == 1, "a dequeue ends the limit with a resumed entry");
     std::ofstream(limit, std::ios::app) << R"({"type":"assistant","uuid":"u50","isApiErrorMessage":true,"apiError":"usage_limit_reached","message":{"content":[{"type":"text","text":"Limit"}]}})" "\n"
                                         << R"({"type":"assistant","uuid":"u51","message":{"content":[{"type":"text","text":"Back."}]}})" "\n";
@@ -500,6 +501,65 @@ int main()
               && tail.limited().value("model", false) && tail.limitHits() == 1,
           "a model's limit is read from apiErrorParams and flagged: " + tail.limited().dump());
     check(tail.recent().back().value("model", false) && tail.recent().back().value("resetsAt", 0LL) == 1791836400, "the entry carries the model flag");
+    // A model's quota as `usage_limit_reached` with `limit_kind` "model" (Claude Code 2.1.357).
+    const std::string kind = home.path + "/kind.jsonl";
+    const std::string kindLine =
+        R"json({"parentUuid":"p-limit","isSidechain":false,"type":"assistant","uuid":"u-limit","timestamp":"2026-12-25T02:32:05.782Z","message":{"id":"msg_fixture","model":"<synthetic>","role":"assistant","stop_reason":"stop_sequence","type":"message","content":[{"type":"text","text":"You've hit your Fable limit · resets Dec 29, 2pm (Europe/Zurich)"}]},"requestId":"req_fixture")json"
+        R"json(,"apiError":"usage_limit_reached","apiErrorParams":{"rate_limit_info":{"status":"rejected","resetsAt":1798549200,"rateLimitType":"seven_day_overage_included","overageStatus":"rejected","overageDisabledReason":"org_level_disabled","isUsingOverage":false},"limit_kind":"model","limit_model":"Fable","plan_limit_line":"You've hit your Fable limit · resets Dec 29, 2pm (Europe/Zurich)"})json"
+        R"json(,"quotaLimits":{"status":"rejected","resetsAt":1798549200,"unifiedRateLimitFallbackAvailable":true,"rateLimitType":"seven_day_overage_included","overageStatus":"rejected","overageDisabledReason":"org_level_disabled","upgradePaths":["upgrade_plan","overage"],"isUsingOverage":false})json"
+        R"json(,"error":"rate_limit","isApiErrorMessage":true,"apiErrorStatus":429,"apiErrorType":"rate_limit_error","perTurnEffort":"high","failedResponseHadNoToolCall":true,"madeBy":"model","session_id":"fixture-session","userType":"external","entrypoint":"cli","cwd":"/tmp/project","sessionId":"fixture-session","version":"2.1.358","gitBranch":"main","slug":"fixture","dataFlowOn":true})json";
+    std::ofstream(kind) << userLine(63, "fable job") << kindLine << "\n";
+    tail.follow(kind);
+    check(kinds() == "prompt|limited|", "a limit_kind model line is a limited entry");
+    check(tail.limited().is_object() && tail.limited().value("model", false) && tail.limited().value("resetsAt", 0LL) == 1798549200
+              && tail.limited().value("type", "") == "seven_day_overage_included" && tail.recent().back().value("model", false)
+              && tail.recent().back().value("resetsAt", 0LL) == 1798549200 && tail.apiErrors() == 0,
+          "usage_limit_reached with limit_kind model is a model's limit: " + tail.limited().dump());
+    // A dequeue under an account limit resumes only once a turn shows.
+    const std::string recorded = home.path + "/recorded.jsonl";
+    const std::string enqueueLine = R"({"type":"queue-operation","operation":"enqueue","content":"<event kind=\"repl-eval\">made up</event>"})" "\n";
+    const std::string dequeueLine = R"({"type":"queue-operation","operation":"dequeue","timestamp":"t4"})" "\n";
+    const std::string recordedRow = R"({"type":"user","uuid":"u82","rowSource":"recorded","queueTranscriptOnly":true,"message":{"content":"<task-notification></task-notification>"}})" "\n";
+    const std::string turnRow = R"({"type":"user","uuid":"u83","isMeta":true,"rowSource":"harness","message":{"content":"go on"}})" "\n";
+    const std::string requestRow = R"({"type":"api-request","timestamp":"t5"})" "\n";
+    const std::string otherRows = R"({"type":"attachment","attachment":{"type":"made_up"}})" "\n"
+                                  R"({"type":"system","subtype":"informational","content":"x"})" "\n"
+                                  R"({"type":"data-flow-records"})" "\n"
+                                  R"({"type":"user","isSidechain":true,"message":{"content":"side"}})" "\n";
+    const std::string accountLimit = R"({"type":"assistant","uuid":"u81","isApiErrorMessage":true,"apiError":"usage_limit_reached","message":{"content":[{"type":"text","text":"Limit"}]}})" "\n";
+    auto put = [&](const std::string &text) { std::ofstream(recorded, std::ios::app) << text << std::flush; };
+    auto waits = [&](const std::string &got) { return got.find("resumed") == std::string::npos && tail.limited().is_object(); };
+    put(accountLimit);
+    tail.follow(recorded);
+    check(kinds() == "limited|", "an account limit");
+    put(enqueueLine + dequeueLine + enqueueLine + dequeueLine + otherRows);
+    check(waits(kinds()), "bare enqueue/dequeue pairs do not resume");
+    put(enqueueLine + dequeueLine + recordedRow);
+    check(waits(kinds()) && tail.limitClears() == 0, "a recorded-only dequeue does not resume");
+    // Split across two polls, only recorded.
+    put(dequeueLine);
+    check(waits(kinds()), "a dequeue alone decides nothing");
+    put(recordedRow);
+    check(waits(kinds()), "then it was a recorded one");
+    put(requestRow);
+    check(waits(kinds()), "and it is cancelled: a later request resumes nothing by it");
+    // Split across two polls, a turn.
+    put(dequeueLine + turnRow.substr(0, 30));
+    check(waits(kinds()), "a half written row decides nothing");
+    put(turnRow.substr(30) + requestRow);
+    check(kinds() == "resumed|" && tail.limited().is_null() && tail.limitClears() == 1, "a dequeue and its turn resume, once");
+    // In one read: dequeue, user row, request.
+    put(accountLimit);
+    kinds();
+    put(dequeueLine + userLine(84, "go on") + requestRow);
+    check(kinds() == "resumed|prompt|" && tail.limited().is_null() && tail.limitClears() == 2, "a dequeue that starts a turn resumes");
+    // A request alone confirms too.
+    put(accountLimit);
+    kinds();
+    put(dequeueLine);
+    check(waits(kinds()), "armed");
+    put(requestRow);
+    check(kinds() == "resumed|" && tail.limited().is_null(), "an api-request confirms the dequeue");
     // An authentication failure, from the structured fields Claude Code 2.1.319 writes for a dead token
     // (its text says "Please run /login" too, but the text is never what counts). A limit is no login problem.
     const std::string auth = home.path + "/auth.jsonl";

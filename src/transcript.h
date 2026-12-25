@@ -212,6 +212,7 @@ private:
     void resetState();
     void clearLimited();
     void take(const json &line, std::vector<json> &out);
+    void resume(std::vector<json> &out);
 
     std::string path_;
     off_t offset_ = 0;
@@ -232,6 +233,7 @@ private:
     bool wakePending_ = false; // a task notification, no answer yet
     json cache_;
     json limited_;
+    json resume_; // the `resumed` entry of a dequeue under a limit, until a turn shows
     json retry_;
     std::string retryStamp_;
     std::size_t retryChanges_ = 0;

@@ -2398,6 +2398,21 @@ but Claude Code does not go on by itself at its reset: the session goes
 `kind: "limited"` (its `text`, to offer a model switch), and the history
 entry carries `"model": true`.
 
+Since 0.15.0 `apiError` `usage_limit_reached` with
+`apiErrorParams.limit_kind` `model` is such a model quota too; its reset is
+read from `quotaLimits`, else from `apiErrorParams.rate_limit_info`.
+`usage_limit_reached` without that `limit_kind` is the account's limit, as
+above. Since 0.15.0 a dequeue alone does not count as going on: it does
+once a user row, an API request or an answer follows it. A user row that
+Claude Code only records (`queueTranscriptOnly`) starts no turn.
+
+Also since 0.15.0, a session that went back to `busy` because a screen
+dialog closed goes `idle` when the wrapper has shown a free prompt box with
+no work for 30 seconds and no reply and no hook has come since the dialog
+closed. The daemon logs that, and for a screen dialog its option labels
+(with its first line) and the label chosen with `key:<id>`, never the rest
+of the dialog.
+
 `limited` goes back to `null`, with a `sessions` update, when the turn
 goes on or ends: Claude Code's resumption (a `resumed` history entry), an
 answer that is no API error, UserPromptSubmit, the session ending or

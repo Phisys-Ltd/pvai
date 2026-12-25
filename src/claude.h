@@ -120,6 +120,9 @@ private:
     void remember() const;
     void claimKept();
     void openScreenDialog();
+    void logDialog(const std::string &text);
+    std::string chosenLabel(const std::string &choice) const;
+    bool restoredIdle() const;
     bool ownProcess(long long claudePid, const std::string &what);
     bool ours(const std::string &claudeSession, const std::string &source) const;
     void noteMode(const std::string &mode);
@@ -227,6 +230,10 @@ private:
     std::string screenText_;
     std::optional<Clock::time_point> screenAt_;
     std::string screenFrom_ = "idle";
+    std::string dialogLogged_; // the last log line about the screen dialog
+    // Busy again since a screen dialog closed: the transcript's reply count
+    // then. Empty once a reply, a hook or another dialog speaks for the turn.
+    std::optional<std::size_t> restoredBusy_;
     Clock::time_point began_ = Clock::now();
     // Delivery under a wrapper that verifies (pvai 0.5.15 and later): the
     // prompt typed now, until UserPromptSubmit (or for a slash command the
@@ -286,6 +293,7 @@ private:
     static constexpr std::chrono::seconds kShellQuiet{20};     // free screen after work seen: interrupted
     static constexpr std::chrono::seconds kShellNeverRan{600}; // free screen, work never seen
     static constexpr std::chrono::seconds kLimitQuiet{120};
+    static constexpr std::chrono::seconds kRestoredQuiet{30};  // idle prompt after a dialog closed to busy: no turn runs
     static constexpr std::chrono::seconds kCompactQuiet{120};  // a compaction ends by its boundary or SessionStart; this only bounds one that never started
     bool limitExpired() const;
     bool slashAbandoned(Clock::time_point now) const;

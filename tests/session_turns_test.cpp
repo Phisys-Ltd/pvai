@@ -796,6 +796,7 @@ int main(int argc, char **argv)
         check(waitSession(a, "wterm", [](const json &s) { return s.value("state", "") == "idle"; }, 4500).empty(),
               "a turn end while limited does not end the busy state");
         append(dequeue);
+        append(R"({"type":"user","message":{"role":"user","content":"continue"}})");
         term = waitSession(a, "wterm", [](const json &s) { return s["limited"].is_null(); });
         check(!term.empty() && term.value("state", "") == "busy", "the dequeue: limited null, still busy: " + term.dump());
         hook("wterm", {{"hook_event_name", "Stop"}, {"last_assistant_message", "done"}});
