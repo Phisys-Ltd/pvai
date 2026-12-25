@@ -1,4 +1,5 @@
 // What the transcript tail makes of the user lines Claude Code writes.
+#include <algorithm>
 #include "claude.h"
 #include "support.h"
 #include <filesystem>
@@ -29,17 +30,32 @@ int main()
     {
         const auto name = [](const std::string &cwd) { return std::filesystem::path(pvai::ClaudeBackend::projectDir(cwd)).filename().string(); };
         // The expected names come from Claude Code's own two functions run in Node.
+        // On Windows the hash is that of the path with '\\', as Claude Code has it.
+#ifdef _WIN32
+        const char *const longHash = "-ydcdup", *const deepHash = "-4f8hcr";
+#else
+        const char *const longHash = "-bl1rws", *const deepHash = "-af0nko";
+#endif
         check(name("/home/x/B\xC3\xBCro") == "-home-x-B-ro", "projects: one dash for an umlaut: " + name("/home/x/B\xC3\xBCro"));
         check(name("/tmp/a \xF0\x9F\x98\x80" "b/\xE4\xB8\xAD_x.y") == "-tmp-a---b---x-y", "projects: two for an emoji, one for a CJK character");
         check(name("/home/x/" + std::string(192, 'd')) == "-home-x-" + std::string(192, 'd'), "projects: 200 stay whole");
-        check(name("/home/x/" + std::string(193, 'd')) == "-home-x-" + std::string(192, 'd') + "-bl1rws", "projects: longer is cut and hashed");
+        check(name("/home/x/" + std::string(193, 'd')) == "-home-x-" + std::string(192, 'd') + longHash, "projects: longer is cut and hashed");
         std::string deep = "/home/x/", cut = "-home-x-";
         for (int i = 0; i < 40; ++i)
             deep += "B\xC3\xBCro\xF0\x9F\x98\x80/";
         while (cut.size() < 200)
             cut += "B-ro---";
         cut.resize(200);
-        check(name(deep) == cut + "-af0nko", "projects: the hash is over the code units: " + name(deep));
+        check(name(deep) == cut + deepHash, "projects: the hash is over the code units: " + name(deep));
+#ifdef _WIN32
+        // Measured with Claude Code on Windows, in a folder of 215 characters.
+        const std::string measured = "D:/Projekte/pvai-f6d1264/priv/pd/long-" + std::string(177, 'a');
+        const std::string folder = "D--Projekte-pvai-f6d1264-priv-pd-long-" + std::string(162, 'a') + "-cprahb";
+        check(name(measured) == folder, "projects: a long Windows path, forward slashes: " + name(measured));
+        std::string backslashes = measured;
+        std::replace(backslashes.begin(), backslashes.end(), '/', '\\');
+        check(name(backslashes) == folder, "projects: a long Windows path, backslashes: " + name(backslashes));
+#endif
     }
     // The files a shell command shows, for the app's colours.
     using pvai::commandFiles;

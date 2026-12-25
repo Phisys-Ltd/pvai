@@ -2869,6 +2869,12 @@ std::string ClaudeBackend::projectDir(const std::string &cwd)
     std::string name;
     std::uint32_t hash = 0; // h * 31 + unit over the code units, wrapping
     const auto unit = [&](std::uint32_t u) {
+#ifdef _WIN32
+        // pvai keeps paths with '/'; Claude Code hashes process.cwd(), which has
+        // '\'. The name is the same with either, the hash is not.
+        if (u == '/')
+            u = '\\';
+#endif
         hash = hash * 31 + u;
         name += u < 0x80 && std::isalnum(static_cast<int>(u)) ? static_cast<char>(u) : '-';
     };
