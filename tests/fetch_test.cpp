@@ -50,7 +50,8 @@ std::string reason(const json &answer) { return answer.value("type", "") == "rej
 
 void startSession(const std::string &id, const std::string &cwd, const std::string &transcript = "")
 {
-    auto *wrapper = new LineClient; // lives to the end of the test
+    static std::vector<std::unique_ptr<LineClient>> wrappers; // they live to the end of the test
+    auto *wrapper = wrappers.emplace_back(std::make_unique<LineClient>()).get();
     wrapper->send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", id}, {"cwd", cwd}, {"label", id}});
     json event = {{"hook_event_name", "SessionStart"}, {"session_id", "c-" + id}, {"source", "startup"}};
     if (!transcript.empty())
