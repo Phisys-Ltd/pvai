@@ -16,6 +16,8 @@
 #include <sys/stat.h>
 #ifndef _WIN32
 #include <unistd.h>
+#else
+#include <wtsapi32.h>
 #endif
 
 #ifdef __APPLE__
@@ -174,6 +176,26 @@ long long bootTimeByClock()
 }
 #endif
 
+#ifdef _WIN32
+// When the user signed in to this process's session (FILETIME), 0 when that
+// cannot be told. A stored time of the session, the same for every token in
+// it: an elevated process has another logon id, but not another session.
+// Session 0 (services, SSH) has no sign-in of its own.
+long long logonTime()
+{
+    DWORD session = 0;
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &session) || session == 0)
+        return 0;
+    LPWSTR buffer = nullptr;
+    DWORD bytes = 0;
+    if (!WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSSessionInfo, &buffer, &bytes))
+        return 0;
+    const long long at = bytes >= sizeof(WTSINFOW) ? reinterpret_cast<const WTSINFOW *>(buffer)->LogonTime.QuadPart : 0;
+    WTSFreeMemory(buffer);
+    return at > 0 ? at : 0;
+}
+#endif
+
 } // namespace
 
 // ---- Boot identity ----
@@ -183,13 +205,17 @@ std::string bootId()
     if (const char *test = env("PVAI_TEST_BOOT_ID"))
         return test;
 #if defined(_WIN32)
-    // The OS loader's count of boots: no clock in it, readable without elevated
-    // rights. A shutdown with Fast Startup does not count (nor did it restart
-    // the tick count). Not a bare number: sameBoot() allows numbers to drift.
+    // The OS loader's count of boots and the sign-in: no running clock in
+    // either, both readable without elevated rights. A shutdown with Fast
+    // Startup does not count as a boot, but it signs the user out, and no
+    // process of the user outlives that. Not a bare number: sameBoot() allows
+    // numbers to drift.
     DWORD count = 0, size = sizeof count;
     if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters",
-                     L"BootId", RRF_RT_REG_DWORD, nullptr, &count, &size) == ERROR_SUCCESS)
-        return "bootid-" + std::to_string(count);
+                     L"BootId", RRF_RT_REG_DWORD, nullptr, &count, &size) == ERROR_SUCCESS) {
+        const long long signedIn = logonTime();
+        return "bootid-" + std::to_string(count) + (signedIn ? " logon-" + std::to_string(signedIn) : std::string());
+    }
     return std::to_string(bootTimeByClock());
 #elif defined(__APPLE__)
     timeval boot{};
@@ -222,6 +248,12 @@ bool sameBoot(const std::string &a, const std::string &b)
     // the boot time is checked against the one of now, as the older pvai did,
     // so that an update alone does not look like a reboot.
     const bool countA = a.rfind("bootid-", 0) == 0, countB = b.rfind("bootid-", 0) == 0;
+    // One side without a sign-in (session 0): the boot count alone decides.
+    // Two different sign-ins are two.
+    if (countA && countB) {
+        const std::size_t signA = a.find(" logon-"), signB = b.find(" logon-");
+        return (signA == std::string::npos) != (signB == std::string::npos) && a.substr(0, signA) == b.substr(0, signB);
+    }
     if ((countA && numeric(b)) || (countB && numeric(a)))
         return std::llabs(std::atoll((countA ? b : a).c_str()) - bootTimeByClock()) <= 5;
 #endif

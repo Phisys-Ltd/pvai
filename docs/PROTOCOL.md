@@ -1675,7 +1675,8 @@ answer.
 **What the daemon keeps.** `restore.json` in the config directory
 (`~/.config/pvai`, written atomically on every change of the session list):
 the host's boot identity (Linux `/proc/sys/kernel/random/boot_id`, macOS
-`kern.boottime`, Windows the boot count `PrefetchParameters\BootId`, which no clock change moves) and one record per running session
+`kern.boottime`, Windows the boot count `PrefetchParameters\BootId` with the time of the sign-in, so that a sign-out, also the
+one of a shutdown with Fast Startup, counts as a reboot) and one record per running session
 of pvai's own (a Codex thread that another client runs is not one):
 
 ```json

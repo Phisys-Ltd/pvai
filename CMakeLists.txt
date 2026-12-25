@@ -75,7 +75,7 @@ if(WIN32)
     # environment and console text are UTF-8 inside pvai (sys.h).
     target_compile_definitions(pvai_core PUBLIC _WIN32_WINNT=0x0A00 WINVER=0x0A00 UNICODE _UNICODE
                                                 WIN32_LEAN_AND_MEAN NOMINMAX)
-    target_link_libraries(pvai_core PUBLIC ws2_32 iphlpapi bcrypt advapi32 userenv shell32 ole32)
+    target_link_libraries(pvai_core PUBLIC ws2_32 iphlpapi bcrypt advapi32 userenv shell32 ole32 wtsapi32)
     # `stop` with `force` on Windows (procctl.cpp is the POSIX one).
     target_sources(pvai_core PRIVATE src/procctl_win.cpp)
 endif()

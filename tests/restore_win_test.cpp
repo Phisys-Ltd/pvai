@@ -31,7 +31,8 @@ int dump(int argc, char **argv)
 {
     wchar_t cwd[4096];
     GetCurrentDirectoryW(4096, cwd);
-    json out = {{"cwd", sys::slashes(sys::narrow(cwd))}, {"args", json::array()}, {"console", GetConsoleWindow() != nullptr}};
+    json out = {{"cwd", sys::slashes(sys::narrow(cwd))}, {"args", json::array()}, {"console", GetConsoleWindow() != nullptr},
+                {"boot", restore::bootId()}};
     for (int i = 3; i < argc; ++i)
         out["args"].push_back(argv[i]); // ASCII here
     const std::wstring file = sys::widen(argv[2]);
@@ -94,8 +95,29 @@ int main(int argc, char **argv)
     {
         ::unsetenv("PVAI_TEST_BOOT_ID");
         const std::string boot = restore::bootId();
-        check(boot.rfind("bootid-", 0) == 0 && boot.size() > 7 && boot.find_first_not_of("0123456789", 7) == std::string::npos,
-              "the boot identity is the boot count: " + boot);
+        DWORD session = 0;
+        ProcessIdToSessionId(GetCurrentProcessId(), &session);
+        const std::size_t sign = boot.find(" logon-");
+        const std::string counted = boot.substr(0, sign);
+        check(counted.rfind("bootid-", 0) == 0 && counted.size() > 7 && counted.find_first_not_of("0123456789", 7) == std::string::npos,
+              "the boot identity starts with the boot count: " + boot);
+        check(session == 0 ? sign == std::string::npos
+                           : sign != std::string::npos && boot.size() > sign + 7 && boot.find_first_not_of("0123456789", sign + 7) == std::string::npos,
+              "and names the sign-in, outside session 0");
+        check(!restore::sameBoot(counted + " logon-1", counted + " logon-2"), "another sign-in in the same boot is another");
+        check(restore::sameBoot(counted, counted + " logon-1") && restore::sameBoot(counted + " logon-1", counted),
+              "without a sign-in the boot count decides");
+        check(!restore::sameBoot(counted + "1", counted + " logon-1"), "and another count stays another");
+        {
+            const std::string file = home.path + "/signin.json";
+            std::ofstream(wide(file), std::ios::binary)
+                << json({{"version", 1}, {"boot", counted + " logon-1"},
+                         {"sessions", json::array({{{"id", "w1"}, {"assistant", "claude"}, {"cwd", folder}, {"conversation", "c1"}}})},
+                         {"restorable", json::array()}}).dump();
+            restore::Store store(file, boot);
+            store.load(1000);
+            check(store.rebooted() == (session != 0), "after another sign-in the sessions are offered");
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(1100));
         check(restore::bootId() == boot && restore::sameBoot(boot, restore::bootId()), "the same at a second call");
         const long long count = std::atoll(boot.c_str() + 7);
@@ -144,6 +166,7 @@ int main(int argc, char **argv)
         check(spawnChild(options) >= 0, "it starts");
         const json got = readWhenThere(out);
         check(got.value("console", false), "it has a console");
+        check(got.value("boot", "") == restore::bootId(), "another process, with its own console, has the same boot identity");
         check(got.value("cwd", "") == folder, "it runs in that folder: " + got.value("cwd", ""));
         std::vector<std::string> words(command.begin() + 3, command.end());
         check(got.value("args", json()) == jsonOf(words), "the label and arguments arrive verbatim: " + got.value("args", json()).dump());

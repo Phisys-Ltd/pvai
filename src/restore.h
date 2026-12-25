@@ -15,8 +15,9 @@
 namespace pvai::restore {
 
 // What identifies this boot of the host: Linux /proc/sys/kernel/random/boot_id,
-// macOS kern.boottime (seconds), Windows "bootid-N" with the OS loader's boot
-// count (registry, PrefetchParameters\BootId). PVAI_TEST_BOOT_ID replaces it,
+// macOS kern.boottime (seconds), Windows "bootid-N logon-T": the OS loader's
+// boot count (registry, PrefetchParameters\BootId) and the time of this
+// session's sign-in. PVAI_TEST_BOOT_ID replaces it,
 // for tests.
 std::string bootId();
 // Two boot identities of one boot. Equal text; for the numeric ones (macOS)
