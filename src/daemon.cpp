@@ -3566,6 +3566,9 @@ private:
         options.out = Stdio::null();
         options.err = Stdio::null();
         options.env = launch->env;
+#ifdef _WIN32
+        options.newConsole = launch->newConsole;
+#endif
         if (spawnChild(options) < 0) {
             note = "launch-failed";
             return "fallback";

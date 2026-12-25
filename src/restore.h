@@ -132,6 +132,9 @@ struct Launch {
     std::vector<std::pair<std::string, std::string>> env;
     std::string cwd;
     std::string terminal; // the program that was chosen
+#ifdef _WIN32
+    bool newConsole = false; // argv is the program itself, in a console window of its own
+#endif
 };
 
 // Whether the daemon's user has a graphical session that a terminal can be

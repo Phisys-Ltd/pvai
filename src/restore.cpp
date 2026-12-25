@@ -111,6 +111,33 @@ std::string terminalOfProgram(const std::string &exe)
     return {};
 }
 
+#ifdef _WIN32
+// pvaiw.exe (the logon task's daemon) is a GUI program and gets no console:
+// pvai.exe beside it is the same program with one.
+std::string consoleProgram(const std::string &program)
+{
+    const std::size_t slash = program.find_last_of("/\\");
+    const std::size_t at = slash == std::string::npos ? 0 : slash + 1;
+    if (lower(program.substr(at)) != "pvaiw.exe")
+        return program;
+    const std::string console = program.substr(0, at) + "pvai.exe";
+    std::error_code ec;
+    return std::filesystem::is_regular_file(std::filesystem::path(sys::widen(console)), ec) ? console : program;
+}
+
+// Whether the user chose the Windows Console Host as the default terminal
+// (Settings, "Default terminal application"). Unset or "let Windows decide"
+// is Windows Terminal where that is installed.
+bool defaultIsConsoleHost()
+{
+    wchar_t value[64] = {};
+    DWORD size = sizeof value;
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Console\\%%Startup", L"DelegationTerminal", RRF_RT_REG_SZ, nullptr, value, &size) != ERROR_SUCCESS)
+        return false;
+    return _wcsicmp(value, L"{B23D10C0-E52E-411E-9D5B-C09FDF709C7D}") == 0;
+}
+#endif
+
 #ifdef __APPLE__
 std::string quoteShell(const std::string &word)
 {
@@ -620,14 +647,17 @@ std::optional<Launch> terminalLaunch(const std::string &terminal, const std::str
         return std::nullopt;
     }
 #if defined(_WIN32)
-    if (terminal != "conhost" && onPath("wt")) {
-        launch.terminal = "windows-terminal";
-        launch.argv = {"wt.exe", "-d", cwd};
-    } else {
-        launch.terminal = "conhost";
-        launch.argv = {"cmd.exe", "/c", "start", "", "/D", cwd};
-    }
-    launch.argv.insert(launch.argv.end(), command.begin(), command.end());
+    // No cmd.exe and no wt.exe in between: the folder, the label and the
+    // arguments are data from restore.json, and cmd reads & | ^ % < > ( ) !
+    // in them, wt splits its command line at ; and both expand %VAR%. The
+    // program gets a new console window instead, its folder as its current
+    // one; the default terminal (Windows Terminal, else the console host)
+    // shows it.
+    launch.argv = command;
+    if (!launch.argv.empty())
+        launch.argv[0] = consoleProgram(launch.argv[0]);
+    launch.newConsole = true;
+    launch.terminal = defaultIsConsoleHost() || !onPath("wt") ? "conhost" : "windows-terminal";
     return launch;
 #elif defined(__APPLE__)
     std::string shell = "cd " + quoteShell(cwd) + " && exec";

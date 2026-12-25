@@ -161,6 +161,11 @@ struct ChildOptions {
     int ptyRows = 0, ptyCols = 0;
     int *ptyMaster = nullptr;
     const char *execFailure = nullptr; // perror() label of a child whose exec failed
+#ifdef _WIN32
+    // A console window of its own (the default terminal shows it); the streams
+    // above are not touched then.
+    bool newConsole = false;
+#endif
 };
 // Forks and starts the child. The pid, 0 for a detached child that started,
 // -1 when the fork failed (errno as fork left it). Does not wait, except for

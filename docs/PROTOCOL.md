@@ -1748,7 +1748,9 @@ an empty list is `bad-request`.
   `alacritty --working-directory … -e`, `wezterm start --cwd`, `foot`. The graphical session is the daemon's own
   `DISPLAY` or `WAYLAND_DISPLAY`, else a Wayland socket in the user's own runtime directory or an X11 socket the user
   owns; never another user's. macOS: Terminal or iTerm (`osascript`), when the console is the daemon's user's.
-  Windows: `wt.exe -d`, else `cmd /c start`.
+  Windows: the program itself in a new console window
+  (`CREATE_NEW_CONSOLE`, the folder as its current directory), which the default terminal shows; no `cmd` or `wt`
+  reads the folder, label or arguments.
 - **Fallback.** Without a graphical session, without a terminal program, when launching fails, or when no session registers within
   20 s (the late wrapper is told to terminate), the session is restored detached and the result says so:
   `as: "detached"`, `fellBack: true`, `note` one of `no-graphical-session`, `no-terminal-program`, `launch-failed`,

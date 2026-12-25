@@ -172,6 +172,9 @@ if(BUILD_TESTING)
         # (the force-stop cases of session-terminal need fork and /bin/sh).
         list(APPEND PVAI_WINDOWS_TESTS pvai-procctl-test)
         pvai_test(pvai-procctl-test tests/procctl_win_test.cpp procctl-win $<TARGET_FILE:pvai>)
+        # The terminal a restore opens and batch files: hostile names arrive verbatim.
+        list(APPEND PVAI_WINDOWS_TESTS pvai-restore-win-test)
+        pvai_test(pvai-restore-win-test tests/restore_win_test.cpp restore-win)
     endif()
 endif()
 

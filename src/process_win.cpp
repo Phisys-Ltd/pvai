@@ -47,6 +47,41 @@ void appendQuoted(std::wstring &line, const std::wstring &arg)
     line += L'"';
 }
 
+// One argument for a batch file's command line. cmd.exe reads that line
+// before the program does, so whatever it could take for syntax is inside
+// quotes: a quote is doubled ("" , which leaves cmd inside the quotes and
+// is one quote for the CRT), and each % is followed by an expansion to
+// nothing, so that no %NAME% is left to expand. Delayed expansion is off
+// (/v:OFF), so ! is a plain character.
+void appendBatchQuoted(std::wstring &line, const std::wstring &arg)
+{
+    const bool plain = !arg.empty() && std::all_of(arg.begin(), arg.end(), [](wchar_t c) {
+        return (c < 128 && std::iswalnum(c)) || std::wcschr(L"-_.:/\\", c) != nullptr;
+    });
+    if (plain) {
+        line += arg;
+        return;
+    }
+    line += L'"';
+    std::size_t backslashes = 0;
+    for (const wchar_t c : arg) {
+        if (c == L'\\') {
+            ++backslashes;
+        } else {
+            if (c == L'"') {
+                line.append(backslashes, L'\\'); // doubled: they stand before a quote
+                line += L'"';
+            } else if (c == L'%') {
+                line += L"%%cd:~,";
+            }
+            backslashes = 0;
+        }
+        line += c;
+    }
+    line.append(backslashes, L'\\');
+    line += L'"';
+}
+
 bool endsWithNoCase(const std::string &text, const char *suffix)
 {
     const std::size_t n = std::strlen(suffix);
@@ -78,12 +113,13 @@ std::wstring commandLine(const std::string &program, const std::vector<std::stri
         GetSystemDirectoryW(system, MAX_PATH);
         application = std::wstring(system) + L"\\cmd.exe";
         // cmd /s /c "<line>": the outer quotes are removed, the rest is kept.
-        line = L"cmd.exe /d /s /c \"";
+        // /e:ON for the expansion appendBatchQuoted uses, /v:OFF for !.
+        line = L"cmd.exe /e:ON /v:OFF /d /s /c \"";
         std::wstring inner;
-        appendQuoted(inner, sys::widen(program));
+        appendBatchQuoted(inner, sys::widen(program));
         for (std::size_t i = 1; i < argv.size(); ++i) {
             inner += L' ';
-            appendQuoted(inner, sys::widen(argv[i]));
+            appendBatchQuoted(inner, sys::widen(argv[i]));
         }
         line += inner + L"\"";
         return line;
@@ -431,15 +467,27 @@ pid_t spawnChild(const ChildOptions &options)
     }
     const std::string program = resolveProgram(options.exe.empty() ? options.argv.at(0) : options.exe, options.search);
     std::wstring application;
+    // A line break ends cmd's command line: what follows it cannot be passed
+    // to a batch file.
+    if ((endsWithNoCase(program, ".cmd") || endsWithNoCase(program, ".bat"))
+        && std::any_of(options.argv.begin(), options.argv.end(), [](const std::string &arg) { return arg.find_first_of("\r\n") != std::string::npos; })) {
+        errno = EINVAL;
+        if (options.execFailure)
+            std::fprintf(stderr, "%s: %s: a line break in an argument of a batch file\n", options.execFailure, program.c_str());
+        return -1;
+    }
     std::wstring line = commandLine(program, options.argv, application);
     std::wstring environment = environmentBlock(options);
     if (options.ptyMaster)
         return spawnPty(options, program, application, line, environment);
 
+    // With a console of its own the child's streams are that console's: none
+    // of ours are passed.
+    const bool window = options.newConsole;
     bool ownIn = false, ownOut = false, ownErr = false;
-    HANDLE in = streamHandle(options.in, STD_INPUT_HANDLE, nullptr, ownIn);
-    HANDLE out = streamHandle(options.out, STD_OUTPUT_HANDLE, nullptr, ownOut);
-    HANDLE err = streamHandle(options.err, STD_ERROR_HANDLE, out, ownErr);
+    HANDLE in = window ? nullptr : streamHandle(options.in, STD_INPUT_HANDLE, nullptr, ownIn);
+    HANDLE out = window ? nullptr : streamHandle(options.out, STD_OUTPUT_HANDLE, nullptr, ownOut);
+    HANDLE err = window ? nullptr : streamHandle(options.err, STD_ERROR_HANDLE, out, ownErr);
 
     // Only these three handles go to the child, not every inheritable one.
     std::vector<HANDLE> inherited;
@@ -457,21 +505,24 @@ pid_t spawnChild(const ChildOptions &options)
 
     STARTUPINFOEXW startup{};
     startup.StartupInfo.cb = sizeof startup;
-    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.dwFlags = window ? 0 : STARTF_USESTDHANDLES;
     startup.StartupInfo.hStdInput = in;
     startup.StartupInfo.hStdOutput = out;
     startup.StartupInfo.hStdError = err;
     startup.lpAttributeList = attributes;
 
     DWORD flags = CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED;
-    if (options.detach || options.newSession) {
+    if (window) {
+        // Not CREATE_NEW_PROCESS_GROUP: it would switch Ctrl+C off in there.
+        flags |= CREATE_NEW_CONSOLE | CREATE_BREAKAWAY_FROM_JOB;
+    } else if (options.detach || options.newSession) {
         // Belongs to nobody: its own process group, no console window, and out
         // of any job of ours (a service's job would end it with us).
         flags |= CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB;
     }
     // Without a console of our own (pvaiw.exe, the logon task) a console
     // program would get a window of its own: none.
-    if (!GetConsoleWindow())
+    if (!window && !GetConsoleWindow())
         flags |= CREATE_NO_WINDOW;
     std::wstring cwd = sys::widen(options.cwd);
     std::replace(cwd.begin(), cwd.end(), L'/', L'\\');
@@ -489,12 +540,12 @@ pid_t spawnChild(const ChildOptions &options)
     }
 
     PROCESS_INFORMATION process{};
-    BOOL started = CreateProcessW(application.c_str(), line.data(), nullptr, nullptr, TRUE, flags, environment.data(),
+    BOOL started = CreateProcessW(application.c_str(), line.data(), nullptr, nullptr, window ? FALSE : TRUE, flags, environment.data(),
                                   options.cwd.empty() ? nullptr : cwd.c_str(), &startup.StartupInfo, &process);
     if (!started && (flags & CREATE_BREAKAWAY_FROM_JOB) && GetLastError() == ERROR_ACCESS_DENIED) {
         // A job that does not allow breaking away: stay in it.
         flags &= ~static_cast<DWORD>(CREATE_BREAKAWAY_FROM_JOB);
-        started = CreateProcessW(application.c_str(), line.data(), nullptr, nullptr, TRUE, flags, environment.data(),
+        started = CreateProcessW(application.c_str(), line.data(), nullptr, nullptr, window ? FALSE : TRUE, flags, environment.data(),
                                  options.cwd.empty() ? nullptr : cwd.c_str(), &startup.StartupInfo, &process);
     }
     const DWORD error = started ? 0 : GetLastError();
