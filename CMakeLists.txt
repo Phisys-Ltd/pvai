@@ -5,7 +5,7 @@ cmake_minimum_required(VERSION 3.21)
 set(PVAI_VERSION_SUFFIX "")
 
 project(pvai
-    VERSION 0.15.0
+    VERSION 0.15.1
     DESCRIPTION "pvai: Claude Code and Codex sessions reachable by voice from the PhiVoice AI app"
     LANGUAGES CXX
 )

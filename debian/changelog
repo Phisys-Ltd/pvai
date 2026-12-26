@@ -1,3 +1,16 @@
+pvai (0.15.1-1) trixie; urgency=medium
+
+  * First run without a terminal: with nothing stored the daemon listens on 127.0.0.1:7471 (the app port + 1 when that was moved), never announced, and an app on this computer pairs on the screen: its request brings up a dialog with the comparison code (macOS and Windows), at most three requests in ten minutes. The daemon tells the app beforehand by its ALPN answer whether it can show the dialog (pvai-screen/1) or not (pvai-noscreen/1: started over ssh, a service, a locked screen, Linux), and then the app names the link way.
+  * After the upgrade a host on which direct access was off listens on 127.0.0.1, for this computer only; pvai listen off is stored now and turns that off for good. A stored single other address gets the loopback socket beside it.
+  * pvai pair asks where to turn direct access on when it is off, and on the default asks whether the device is on this computer or in the network; pvai pair --to NAME announces the request for the app on that computer.
+  * A device this host no longer knows (a revoked one, say) that reconnects by itself is answered unknown-device; while a pairing window or an invitation is open that costs neither the window nor the address. For an hour after a revoke, or after a share was revoked or ran out, the device's connections are refused without counting against its address, so it can be paired again from there.
+  * For the app: welcome on a direct connection carries fp and fp2.
+  * Sessions: a session whose busy state came from the screen is no longer left busy after a compaction; a released message whose prompt was lost can be released again; a slash or shell command pending for over two minutes is logged once a minute with the screen's status line.
+  * Windows: the pairing dialog has Don't Allow preselected, comes to the front and closes itself as Don't Allow when the time is over; pvai listen [::]:PORT no longer leaves 127.0.0.1 unreachable.
+  * Install guide: the RPM repository for dnf and zypper, the apt line on stable, and the static Linux binary.
+
+ -- Marius Schumacher <marius.schumacher@phisys.com>  Sat, 26 Dec 2026 19:11:12 +0100
+
 pvai (0.15.0-1) trixie; urgency=medium
 
   * The protocol has a version: apps send hello.protocol (absent counts as 1), the daemon answers welcome.protocol 2 and refuses a version below its minimum with error protocol; older apps keep working.
