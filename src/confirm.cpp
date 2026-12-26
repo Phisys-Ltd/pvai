@@ -4,6 +4,11 @@
 
 #ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
+#elif defined(_WIN32)
+#include <string>
+#include <windows.h>
+#include <commctrl.h>
+#include <wtsapi32.h>
 #endif
 
 namespace pvai {
@@ -95,22 +100,150 @@ bool askOnScreen(const std::string &name, const std::string &code, long long sec
 
 #elif defined(_WIN32)
 
-// STUB, to be written for Windows: the dialog (and whether there is an
-// interactive desktop, in platformAvailable). Until then there is no
-// confirmer. confirmerCommand may then name pvaiw.exe beside `self`.
+std::wstring wide(const std::string &text)
+{
+    if (text.empty())
+        return {};
+    const int size = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    std::wstring out(static_cast<std::size_t>(size > 0 ? size : 0), L'\0');
+    if (size > 0)
+        MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), size);
+    return out;
+}
+
+// A dialog reaches the user only from a session someone sits at: not from
+// session 0 (a service, the processes of Windows' sshd), not from a session
+// that is disconnected, not from a window station other than the interactive
+// one, and not while the screen is locked (the input desktop is Winlogon's
+// then, and a dialog behind it would only run out its time).
 bool platformAvailable()
 {
-    return false; // STUB: no confirmer
+    DWORD session = 0;
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &session) || session == 0)
+        return false;
+    LPWSTR buffer = nullptr;
+    DWORD bytes = 0;
+    if (!WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, session, WTSConnectState, &buffer, &bytes) || !buffer)
+        return false;
+    const bool active = bytes >= sizeof(WTS_CONNECTSTATE_CLASS) && *reinterpret_cast<WTS_CONNECTSTATE_CLASS *>(buffer) == WTSActive;
+    WTSFreeMemory(buffer);
+    if (!active)
+        return false;
+    wchar_t station[64] = {};
+    if (!GetUserObjectInformationW(GetProcessWindowStation(), UOI_NAME, station, sizeof station - sizeof(wchar_t), nullptr)
+        || _wcsicmp(station, L"WinSta0") != 0)
+        return false;
+    const HDESK input = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+    if (!input)
+        return false;
+    CloseDesktop(input);
+    return true;
 }
 
-bool askOnScreen(const std::string &, const std::string &, long long)
-{
-    return false; // STUB
-}
-
+// "de" of the user's UI language, "de-DE".
 std::string systemLanguage()
 {
-    return "en"; // STUB: GetUserDefaultUILanguage
+    wchar_t name[LOCALE_NAME_MAX_LENGTH] = {};
+    if (LCIDToLocaleName(MAKELCID(GetUserDefaultUILanguage(), SORT_DEFAULT), name, LOCALE_NAME_MAX_LENGTH, 0) <= 0)
+        return {};
+    std::string language;
+    for (const wchar_t *c = name; *c && *c != L'-' && *c != L'_' && language.size() < 8; ++c)
+        language += static_cast<char>(*c < 128 ? *c : '?');
+    return language;
+}
+
+// The task dialog's state: when it showed, its time, and how it ended.
+struct ConfirmDialog {
+    ULONGLONG shownAt = 0;
+    ULONGLONG limitMs = 0;
+    bool timedOut = false;
+};
+
+constexpr int kAllowButton = 100;
+constexpr int kDenyButton = 101;
+// Keys and clicks that reach the dialog within this time after it came up are
+// not taken as an answer: someone typing Enter or Space in another window as
+// it appears neither allows nor denies by accident.
+constexpr ULONGLONG kGuardMs = 1000;
+
+HRESULT CALLBACK confirmDialogEvent(HWND window, UINT event, WPARAM, LPARAM, LONG_PTR data)
+{
+    auto *dialog = reinterpret_cast<ConfirmDialog *>(data);
+    switch (event) {
+    case TDN_CREATED:
+        dialog->shownAt = GetTickCount64();
+        // On top of every window, and to the front where Windows lets it:
+        // the app asked for this daemon's request with
+        // AllowSetForegroundWindow, so the foreground may pass to the dialog.
+        SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        SetForegroundWindow(window);
+        FlashWindow(window, TRUE);
+        break;
+    case TDN_TIMER:
+        if (GetTickCount64() - dialog->shownAt >= dialog->limitMs) {
+            dialog->timedOut = true;
+            SendMessageW(window, TDM_CLICK_BUTTON, kDenyButton, 0);
+        }
+        break;
+    case TDN_BUTTON_CLICKED:
+        if (!dialog->timedOut && GetTickCount64() - dialog->shownAt < kGuardMs)
+            return S_FALSE; // too early to be an answer: stays open
+        break;
+    default:
+        break;
+    }
+    return S_OK;
+}
+
+using TaskDialogIndirectFunction = HRESULT(WINAPI *)(const TASKDIALOGCONFIG *, int *, int *, BOOL *);
+
+// TaskDialogIndirect is in Common Controls 6 (the manifest asks for them);
+// looked up at run time so that pvai still starts where it is missing.
+TaskDialogIndirectFunction taskDialogIndirect()
+{
+    const HMODULE controls = LoadLibraryExW(L"comctl32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    return controls ? reinterpret_cast<TaskDialogIndirectFunction>(reinterpret_cast<void *>(GetProcAddress(controls, "TaskDialogIndirect")))
+                    : nullptr;
+}
+
+// Whether Allow was pressed. Don't Allow is the default button; the dialog
+// closes itself as Don't Allow after `seconds` (and the daemon ends this
+// process a little later in any case).
+bool askOnScreen(const std::string &name, const std::string &code, long long seconds)
+{
+    const ConfirmText &text = confirmText(dialogLanguage());
+    const std::wstring header = wide(text.header);
+    const std::wstring message = wide(confirmMessage(text, name, code));
+    const std::wstring deny = wide(text.deny);
+    const std::wstring allow = wide(text.allow);
+
+    if (const TaskDialogIndirectFunction show = taskDialogIndirect()) {
+        const TASKDIALOG_BUTTON buttons[] = {{kAllowButton, allow.c_str()}, {kDenyButton, deny.c_str()}};
+        ConfirmDialog dialog;
+        dialog.limitMs = static_cast<ULONGLONG>(seconds) * 1000;
+        TASKDIALOGCONFIG config{};
+        config.cbSize = sizeof config;
+        config.dwFlags = TDF_CALLBACK_TIMER | TDF_POSITION_RELATIVE_TO_WINDOW;
+        config.pszWindowTitle = L"pvai";
+        config.pszMainIcon = TD_WARNING_ICON;
+        config.pszMainInstruction = header.c_str();
+        config.pszContent = message.c_str();
+        config.cButtons = 2;
+        config.pButtons = buttons;
+        config.nDefaultButton = kDenyButton;
+        config.pfCallback = confirmDialogEvent;
+        config.lpCallbackData = reinterpret_cast<LONG_PTR>(&dialog);
+        int pressed = 0;
+        if (SUCCEEDED(show(&config, &pressed, nullptr, nullptr)))
+            return pressed == kAllowButton && !dialog.timedOut;
+    }
+
+    // Without task dialogs: a message box, Yes for Allow, No the default. It
+    // cannot time out; the daemon ends this process when the time is over.
+    const std::wstring body = message + L"\n\n" + allow + L" = Yes / " + deny + L" = No";
+    return MessageBoxW(nullptr, body.c_str(), header.c_str(),
+                       MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST | MB_SETFOREGROUND)
+           == IDYES;
 }
 
 #else

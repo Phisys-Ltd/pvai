@@ -357,6 +357,14 @@ void raiseDescriptors()
 
 namespace {
 
+// The daemon's direct access as `pvai listen` shows it (all systems).
+json listening()
+{
+    LineClient c;
+    c.send({{"type", "listen"}});
+    return c.next("listening");
+}
+
 // ---- Since 0.15.1 (POSIX: a sh script stands in for the dialog, a pseudo terminal for the owner's).
 #ifndef _WIN32
 
@@ -387,13 +395,6 @@ bool connects(int host, int port)
     const bool ok = sys::connect(fd, reinterpret_cast<sockaddr *>(&to), sizeof to) == 0;
     sys::close(fd);
     return ok;
-}
-
-json listening()
-{
-    LineClient c;
-    c.send({{"type", "listen"}});
-    return c.next("listening");
 }
 
 // `pvai pair` on a terminal of its own, `answer` typed at the question; what it showed.

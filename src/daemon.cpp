@@ -485,7 +485,13 @@ bool needsLoopbackBeside(const std::string &address)
     if (const auto v4 = ipv4Of(address))
         return *v4 != std::array<unsigned char, 4>{0, 0, 0, 0} && *v4 != std::array<unsigned char, 4>{127, 0, 0, 1};
     in6_addr v6;
+#ifdef _WIN32
+    // "::" on Windows is IPv6 only (IPV6_V6ONLY is on by default there), so
+    // it does not take 127.0.0.1 either.
+    return ::inet_pton(AF_INET6, address.c_str(), &v6) == 1 && !IN6_IS_ADDR_LOOPBACK(&v6);
+#else
     return ::inet_pton(AF_INET6, address.c_str(), &v6) == 1 && !IN6_IS_ADDR_UNSPECIFIED(&v6) && !IN6_IS_ADDR_LOOPBACK(&v6);
+#endif
 }
 
 // Private or link-local: where a comparison request may come from. Loopback
