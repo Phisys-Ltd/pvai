@@ -4445,6 +4445,8 @@ private:
         auto accept = std::make_unique<TlsAccept>(tls_->context(), fd);
         if (mayAskOnScreen(address))
             accept->offerScreen();
+        else if (!demo_ && isThisComputer(address))
+            accept->offerNoScreen();
         handshakes_.push_back({std::move(accept), address, Clock::now() + preAuth()});
     }
 

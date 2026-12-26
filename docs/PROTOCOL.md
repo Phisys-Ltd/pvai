@@ -143,14 +143,21 @@ so this path must hold up like ssh.
   daemon selects it only when the client offers it, the connection comes from
   `127.0.0.1` or `::1`, and it can ask on its screen whether a device may pair
   (see "Pairing by comparison code"; the limit of 3 requests does not count
-  here). Otherwise it selects `pvai/1`, so a client offers both. A daemon
-  before 0.15.1 selects `pvai/1`.
+  here). Otherwise it selects `pvai-noscreen/1` (below) or `pvai/1`, so a
+  client offers `pvai/1` too. A daemon before 0.15.1 selects `pvai/1`.
+- ALPN `pvai-noscreen/1` (since 0.15.1): the same protocol as `pvai/1`. The
+  daemon selects it only when the client offers it, the connection comes from
+  `127.0.0.1` or `::1` and it cannot ask on its screen now (started over ssh,
+  a service, a locked screen, or a system without the dialog such as Linux);
+  a demo host never does. The state can pass, so an app asks again. An app
+  that wants it offers `pvai-screen/1`, `pvai-noscreen/1`, `pvai/1` in that
+  order.
 - Probe (since 0.15.1): a handshake from `127.0.0.1` or `::1` that fails only
   because the client showed no certificate is no failure: no log line, no
   system log, nothing counted. An app may so look whether pvai answers: ALPN
   is chosen before the certificate is asked for. It must complete its side of
   the handshake; then it closes. From any other address this counts as before.
-- TLS 1.3 only, ALPN `pvai/1` (or `pvai-screen/1`), client certificate required. The daemon
+- TLS 1.3 only, ALPN `pvai/1` (or `pvai-screen/1`, `pvai-noscreen/1`), client certificate required. The daemon
   accepts a client whose fingerprint is in `~/.config/pvai/devices.json`
   (`[{"fingerprint", "name", "added", "lastSeen"}]`; since 0.7.0 an entry
   may also hold a `guest` object, see "Sharing a session") and, while a

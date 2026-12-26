@@ -70,6 +70,9 @@ public:
     // (the same protocol as pvai/1; it says that this daemon can ask on its
     // screen whether that client may pair).
     void offerScreen();
+    // Instead of it: pvai-noscreen/1 (the same protocol again), for a daemon
+    // that would ask there but cannot now.
+    void offerNoScreen();
     Step step();
     const std::string &error() const { return error_; }
     // After Done: the client's fingerprint, and the stream (taken once).
@@ -84,7 +87,7 @@ private:
     std::string error_;
 };
 
-// The server side: TLS 1.3 only, ALPN pvai/1 (see offerScreen), a client certificate required.
+// The server side: TLS 1.3 only, ALPN pvai/1 (see offerScreen and offerNoScreen), a client certificate required.
 // `admit` decides in the handshake whether a client fingerprint may connect.
 class TlsServer {
 public:

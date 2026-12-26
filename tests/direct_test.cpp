@@ -640,6 +640,9 @@ struct Confirmer {
 
 const std::string kBothNames = std::string("\x0d") + "pvai-screen/1" + "\x06" + "pvai/1";
 
+// What an app that knows of pvai-noscreen/1 offers.
+const std::string kAllNames = std::string("\x0d") + "pvai-screen/1" + "\x0f" + "pvai-noscreen/1" + "\x06" + "pvai/1";
+
 void screenCases(const std::string &home)
 {
     const std::string file = configDir() + "/listen";
@@ -660,6 +663,8 @@ void screenCases(const std::string &home)
         const TestDevice d = newDevice("screen-ok");
         Client client(d, 1, nullptr, kBothNames);
         check(client.protocol() == "pvai-screen/1", "ALPN: this computer and a confirmer: pvai-screen/1: " + client.protocol());
+        Client all({}, 1, nullptr, kAllNames);
+        check(all.protocol() == "pvai-screen/1", "ALPN: a confirmer, all three offered: pvai-screen/1: " + all.protocol());
         const json compare = json::parse(request(client, "Screen Mac"), nullptr, false);
         const std::string mine = clientCompareCode(client.ssl);
         check(compare.is_object() && compare.value("type", "") == "pair-compare" && compare.value("code", "") == mine
@@ -861,9 +866,42 @@ void screenCases(const std::string &home)
             check(client.protocol() == "pvai/1", "ALPN: no confirmer: pvai/1");
             check(typeOf(request(client, "None")) == "(none)", "no confirmer, no window: refused in the handshake");
         }
-        run("pair --link");
+        const Link link = parseLink(run("pair --link"));
         Client client(d, 1);
         check(typeOf(request(client, "None")) == "rejected:no-window", "no confirmer: no-window");
+        Client named(d, 1, nullptr, kAllNames);
+        check(named.protocol() == "pvai-noscreen/1" && typeOf(request(named, "None")) == "rejected:no-window",
+              "no confirmer: over pvai-noscreen/1 a pair-request is no-window too");
+        const TestDevice paired = newDevice("noscreen-paired");
+        Client byLink(paired, 1, nullptr, kAllNames);
+        check(typeOf(byLink.pair(link.code, "No screen")) == "paired", "no confirmer: a link pairs over pvai-noscreen/1");
+        Client again(paired, 1, nullptr, kAllNames);
+        check(again.protocol() == "pvai-noscreen/1" && again.welcome().value("type", "") == "welcome",
+              "no confirmer: a paired device is welcomed over pvai-noscreen/1");
+    }
+    {
+        // The new name is chosen only when offered and only for this computer.
+        const TestDevice d = newDevice("noscreen-names");
+        {
+            Client client(d, 1, nullptr, kAllNames);
+            check(typeOf(request(client, "None")) == "(none)", "no confirmer, no window, pvai-noscreen/1: refused in the handshake");
+        }
+        check(Client({}, 1).protocol() == "pvai/1", "ALPN: no confirmer, only pvai/1 offered: pvai/1");
+        if (g_aliases)
+            check(Client({}, 2, nullptr, kAllNames).protocol() == "pvai/1", "ALPN: no confirmer, another address: pvai/1");
+        stopDaemon();
+        startDaemon();
+        const int rejected = logCount("127.0.0.1: rejected"), blocked = logCount("127.0.0.1: blocked");
+        for (int i = 0; i < 8; ++i) {
+            Client probe({}, 1, nullptr, kAllNames);
+            check(probe.protocol() == "pvai-noscreen/1", "probe " + std::to_string(i + 1) + " sees pvai-noscreen/1");
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        check(logCount("127.0.0.1: rejected") == rejected && logCount("127.0.0.1: blocked") == blocked,
+              "probes of a daemon without a screen are not logged");
+        run("pair --link");
+        Client after(d, 1, nullptr, kAllNames);
+        check(typeOf(request(after, "None")) == "rejected:no-window", "and the address is not blocked");
     }
     {
         LineClient terminal;

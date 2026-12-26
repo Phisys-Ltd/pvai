@@ -26,6 +26,15 @@ const unsigned char kAlpn[] = {6, 'p', 'v', 'a', 'i', '/', '1'};
 // In the order of preference: pvai-screen/1, then pvai/1.
 const unsigned char kAlpnScreen[] = {13, 'p', 'v', 'a', 'i', '-', 's', 'c', 'r', 'e', 'e', 'n', '/', '1',
                                      6,  'p', 'v', 'a', 'i', '/', '1'};
+// The same for a daemon that knows that path but cannot ask now.
+const unsigned char kAlpnNoScreen[] = {15, 'p', 'v', 'a', 'i', '-', 'n', 'o', 's', 'c', 'r', 'e', 'e', 'n', '/', '1',
+                                       6,  'p', 'v', 'a', 'i', '/', '1'};
+struct AlpnList {
+    const unsigned char *names;
+    unsigned int length;
+};
+AlpnList kOfferScreen{kAlpnScreen, sizeof kAlpnScreen};
+AlpnList kOfferNoScreen{kAlpnNoScreen, sizeof kAlpnNoScreen};
 const char *kPairLabel = "EXPORTER-pvai-pair";
 
 std::string lastError()
@@ -58,9 +67,9 @@ int selectAlpn(SSL *ssl, const unsigned char **out, unsigned char *outLength, co
                unsigned int inLength, void *)
 {
     unsigned char *chosen = nullptr;
-    const bool screen = SSL_get_app_data(ssl) != nullptr; // TlsAccept::offerScreen
+    const auto *list = static_cast<const AlpnList *>(SSL_get_app_data(ssl)); // TlsAccept::offerScreen, offerNoScreen
     // The first name of our list that the client offers too.
-    if (SSL_select_next_proto(&chosen, outLength, screen ? kAlpnScreen : kAlpn, screen ? sizeof kAlpnScreen : sizeof kAlpn, in, inLength)
+    if (SSL_select_next_proto(&chosen, outLength, list ? list->names : kAlpn, list ? list->length : sizeof kAlpn, in, inLength)
         != OPENSSL_NPN_NEGOTIATED)
         return SSL_TLSEXT_ERR_ALERT_FATAL;
     *out = chosen;
@@ -226,9 +235,14 @@ TlsAccept::~TlsAccept()
 
 void TlsAccept::offerScreen()
 {
-    static char marker;
     if (ssl_)
-        SSL_set_app_data(ssl_, &marker);
+        SSL_set_app_data(ssl_, &kOfferScreen);
+}
+
+void TlsAccept::offerNoScreen()
+{
+    if (ssl_)
+        SSL_set_app_data(ssl_, &kOfferNoScreen);
 }
 
 TlsAccept::Step TlsAccept::step()
