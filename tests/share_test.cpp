@@ -476,9 +476,16 @@ int main(int argc, char **argv)
         check(wrong.handshake && wrong.serverFp == link.fp, "the daemon's fingerprint is the link's");
         check(wrong.pair(link.code, "x", true) == "rejected:bad-proof", "a wrong proof is rejected");
     }
+    // An unknown device that says hello while only invitations are open.
+    for (int i = 0; i < 10; ++i) {
+        Tls stale(devX, 4);
+        stale.send({{"type", "hello"}, {"client", "share-test"}, {"version", "0"}});
+        const json answer = stale.next("rejected");
+        check(answer.value("reason", "") == "unknown-device", "a hello from an unknown device: unknown-device " + std::to_string(i + 1));
+    }
     {
         Tls guest(devA, 4);
-        check(guest.pair(link.code, "Anna phone") == "paired", "the guest pairs (a wrong proof before did not spend the invitation)");
+        check(guest.pair(link.code, "Anna phone") == "paired", "the guest pairs (a wrong proof before did not spend the invitation, nor did hellos)");
     }
     {
         Tls again(devX, 5);

@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <sstream>
+#include <utility>
 
 namespace pvai {
 
@@ -355,6 +356,28 @@ void Lockout::prune(Clock::time_point now)
     std::erase_if(entries_, [&](const auto &item) {
         return now - item.second.last > std::chrono::hours(1) && now >= item.second.until;
     });
+}
+
+void RevokedLately::add(const std::string &fingerprint, Clock::time_point now)
+{
+    std::erase_if(entries_, [&](const Entry &e) { return e.fingerprint == fingerprint || now - e.added >= kKept; });
+    if (entries_.size() >= kMaxEntries)
+        entries_.pop_front();
+    entries_.push_back({fingerprint, now});
+}
+
+bool RevokedLately::contains(const std::string &fingerprint, Clock::time_point now) const
+{
+    return std::any_of(entries_.begin(), entries_.end(),
+                       [&](const Entry &e) { return e.fingerprint == fingerprint && now - e.added < kKept; });
+}
+
+bool RevokedLately::note(const std::string &fingerprint, Clock::time_point now)
+{
+    for (Entry &e : entries_)
+        if (e.fingerprint == fingerprint && now - e.added < kKept)
+            return !std::exchange(e.noted, true);
+    return false;
 }
 
 std::string defaultListenSpec(int appPort)

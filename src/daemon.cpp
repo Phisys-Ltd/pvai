@@ -440,6 +440,7 @@ std::chrono::milliseconds compareTime()
 // Neither a wrong proof nor a refused comparison request ends the window at
 // once: anyone on the network could shut the owner's device out with one.
 constexpr int kMaxWrongProofs = 8;
+constexpr int kMaxHelloNotes = 3;
 constexpr int kMaxRequestsPerAddress = 5;
 constexpr int kMaxRequests = 20; // however many addresses one stranger has
 constexpr std::size_t kCompareLineMax = 256;
@@ -4412,7 +4413,10 @@ private:
             admitted_ = {print, *device, Clock::now()};
             return true;
         }
-        return !admitBlocked_ && ((window_ && Clock::now() < window_->until) || invitesOpen() || admitScreen_);
+        const bool admitted = !admitBlocked_ && ((window_ && Clock::now() < window_->until) || invitesOpen() || admitScreen_);
+        if (!admitted)
+            refusedPrint_ = print;
+        return admitted;
     }
 
     static std::string peerAddress(const sockaddr_storage &address)
@@ -4471,6 +4475,17 @@ private:
         }
     }
 
+    // An unknown certificate refused: counted, unless its device was revoked
+    // lately (it reconnects by itself and must be able to pair again).
+    void refuseUnknown(const std::string &address, const std::string &fingerprint, const std::string &detail = {})
+    {
+        const auto now = Clock::now();
+        if (!revoked_.contains(fingerprint, now))
+            directFailure(address, "unknown device", detail);
+        else if (!lockout_.blocked(address, now) && revoked_.note(fingerprint, now))
+            logLine(address + ": revoked device, refused (pair it again)");
+    }
+
     // A handshake that throws is closed, nothing else.
     void shakeHands(Handshake &h)
     {
@@ -4488,6 +4503,7 @@ private:
     {
         admitBlocked_ = lockout_.blocked(h.address, Clock::now());
         admitScreen_ = mayAskOnScreen(h.address);
+        refusedPrint_.clear();
         switch (h.accept->step()) {
         case TlsAccept::Step::Again:
             return;
@@ -4505,7 +4521,10 @@ private:
                 h.done = true;
                 return;
             }
-            directFailure(h.address, reason, error);
+            if (std::strcmp(reason, "unknown device") == 0)
+                refuseUnknown(h.address, refusedPrint_, error);
+            else
+                directFailure(h.address, reason, error);
             h.done = true;
             return;
         }
@@ -4545,7 +4564,7 @@ private:
             peer->conn->setMaxLine(kPairLineMax);
             logLine(h.address + ": pairing attempt");
         } else {
-            directFailure(h.address, "unknown device", "the pairing window closed");
+            refuseUnknown(h.address, print, "the pairing window closed");
             return;
         }
         peers_.push_back(std::move(peer));
@@ -4566,6 +4585,18 @@ private:
         peer->conn->closeAfterFlush();
         auto reject = [&](const char *reason) { rejectUnnumbered(peer, reason); };
         const bool windowOpen = window_ && Clock::now() < window_->until;
+        // A `hello` is a device that does not know it is unknown here (revoked,
+        // say) and reconnects by itself: no guess at a code.
+        if (stringAt(message, "type") == "hello") {
+            reject("unknown-device");
+            if (!windowOpen && !invitesOpen())
+                refuseUnknown(peer->address, peer->pairing); // let in only to ask on the screen
+            else if (helloNotes_ < kMaxHelloNotes) {
+                ++helloNotes_;
+                logLine(peer->address + ": unknown device (says hello while pairing is open; pair it again)");
+            }
+            return;
+        }
         if (!windowOpen && !invitesOpen()) {
             reject("no-window");
             directFailure(peer->address, "no pairing window");
@@ -4881,6 +4912,7 @@ private:
         if (host.empty())
             host = linkHost();
         const std::string name = message.value("name", "").empty() ? hostName() : message.value("name", "");
+        helloNotes_ = 0;
         window_ = PairWindow{pairCode(), Clock::now() + std::chrono::seconds(ttl),
                              message.value("wait", false) ? peer->serial : 0};
         window_->to = window_->waiter ? to : std::string();
@@ -4986,6 +5018,7 @@ private:
         json names = json::array();
         for (const auto &device : removed) {
             names.push_back(device.name);
+            revoked_.add(device.fingerprint, Clock::now());
             logLine("revoked \"" + device.name + "\" " + device.fingerprint + (device.guest ? " (guest of " + device.guest->session + ")" : std::string()));
             dropDevice(device);
         }
@@ -5601,6 +5634,7 @@ private:
             invite.until = Clock::now() + std::chrono::seconds(opts.ttl);
         }
         const std::string link = shareLink(opts.host, opts.port, tls_->fingerprint(), tls_->fingerprint2(), invite.code, opts.name, invite.session);
+        helloNotes_ = 0;
         invites_.push_back(invite);
         logLine("share created: session " + invite.session + " (" + invite.assistant + "), invitation " + invite.id
                 + (invite.dialogs ? ", dialogs on" : "") + (opts.ttl > 0 ? ", " + std::to_string(opts.ttl) + " s" : ", no expiry")
@@ -5715,6 +5749,7 @@ private:
             json names = json::array(), cancelled = json::array();
             for (const Device &device : removed) {
                 names.push_back(device.name);
+                revoked_.add(device.fingerprint, Clock::now());
                 logLine("share revoked: \"" + device.name + "\" " + device.fingerprint + " (" + device.guest->session + ")");
                 dropDevice(device);
             }
@@ -5824,6 +5859,7 @@ private:
                     }
                 continue;
             }
+            revoked_.add(device.fingerprint, Clock::now());
             dropDevice(device);
         }
         if (!expired.empty())
@@ -5971,6 +6007,7 @@ private:
     bool listenDefault_ = false; // listenSpec_ is the default, nothing was chosen
     bool defaultBusy_ = false;   // and its port is taken
     std::deque<std::chrono::steady_clock::time_point> screenRequests_; // dialogs started lately
+    int helloNotes_ = 0; // log lines for unknown devices saying hello since a window or invitation was opened
     bool announce_ = true; // the stored setting: announce on the local network while direct access listens
     DirectListener direct_;
     std::unique_ptr<TlsServer> tls_;
@@ -5980,6 +6017,8 @@ private:
     bool announcedPair_ = false; // the TXT record in the air carries pair=1
     std::string announcedTo_;    // and this to=
     Lockout lockout_;
+    RevokedLately revoked_;
+    std::string refusedPrint_; // the certificate admit() refused in the handshake step now running
 
     // Sharing a session: open invitations, the guests (the devices that have
     // a share, as devices.json holds them, read again when it changes), what

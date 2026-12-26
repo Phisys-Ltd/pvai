@@ -801,8 +801,28 @@ void screenCases(const std::string &home)
         // Anything but pair-request leads nowhere.
         const TestDevice d = newDevice("screen-hello");
         Client client(d, 1);
+        const int counted = logCount("127.0.0.1: rejected: unknown device");
         client.sendLine(R"({"type":"hello","client":"test","version":"0"})");
-        check(typeOf(client.readLine()) == "rejected:no-window", "an unpaired hello from this computer is no-window");
+        check(typeOf(client.readLine()) == "rejected:unknown-device", "an unpaired hello from this computer is unknown-device");
+        check(waitUntil([&] { return logCount("127.0.0.1: rejected: unknown device") == counted + 1; }),
+              "and with no window it counts as an unknown device");
+    }
+    {
+        // The same from a device revoked lately: not counted.
+        const Link link = parseLink(run("pair --link"));
+        const TestDevice d = newDevice("screen-revoked");
+        {
+            Client client(d, 1);
+            check(typeOf(client.pair(link.code, "Screen revoked")) == "paired", "a device to revoke");
+        }
+        run("revoke \"Screen revoked\"");
+        const int counted = logCount("127.0.0.1: rejected: unknown device"), notes = logCount("127.0.0.1: revoked device, refused");
+        Client client(d, 1);
+        client.sendLine(R"({"type":"hello","client":"test","version":"0"})");
+        check(typeOf(client.readLine()) == "rejected:unknown-device", "a revoked device's hello with no window: unknown-device");
+        check(waitUntil([&] { return logCount("127.0.0.1: revoked device, refused") == notes + 1; })
+                  && logCount("127.0.0.1: rejected: unknown device") == counted,
+              "and it is not counted");
     }
 
     // The quiet probe: a handshake without a certificate from this computer.
@@ -1044,6 +1064,20 @@ int main(int argc, char **argv)
             lockout.fail("10." + std::to_string(i / 250) + "." + std::to_string(i % 250) + ".1", now);
         check(lockout.size() <= Lockout::kMaxEntries, "the lockout map is capped: " + std::to_string(lockout.size()));
         check(lockout.blocked("2001:db8:1:2::9", now), "an entry that blocks stays when the map is full");
+
+        RevokedLately revoked;
+        revoked.add("a", now);
+        check(revoked.contains("a", now + RevokedLately::kKept - std::chrono::seconds(1)) && !revoked.contains("a", now + RevokedLately::kKept)
+                  && !revoked.contains("b", now),
+              "a revoked fingerprint is remembered for an hour");
+        check(revoked.note("a", now) && !revoked.note("a", now) && !revoked.note("b", now), "noted once");
+        revoked.add("a", now + std::chrono::minutes(30));
+        check(revoked.contains("a", now + RevokedLately::kKept) && revoked.note("a", now + RevokedLately::kKept),
+              "revoked again: the hour and the note start over");
+        for (std::size_t i = 0; i < RevokedLately::kMaxEntries; ++i)
+            revoked.add("x" + std::to_string(i), now + std::chrono::minutes(31));
+        check(!revoked.contains("a", now + std::chrono::minutes(31)) && revoked.contains("x0", now + std::chrono::minutes(31)),
+              "at the limit the oldest is dropped");
 
         const std::string path = home + "/devices-unit.json";
         {
@@ -1401,6 +1435,50 @@ int main(int argc, char **argv)
         Client later(unlucky, 98);
         check(!later.login(), "and the device is not paired");
         }
+    }
+    // A revoked device keeps reconnecting: refused, not counted, so pairing it
+    // again from the same address works.
+    {
+        freshAddress();
+        link = parseLink(run("pair --link"));
+        const TestDevice gone = newDevice("gone");
+        {
+            Client client(gone, 131);
+            check(typeOf(client.pair(link.code, "Gone")) == "paired", "a device to revoke pairs");
+        }
+        check(run("revoke Gone").find("revoked: Gone") != std::string::npos, "and is revoked");
+        const std::string note = "revoked device, refused (pair it again)";
+        const int notes = logCount(note), unknown = logCount("rejected: unknown device"), blocked = logCount("blocked");
+        for (int i = 0; i < 10; ++i) {
+            Client client(gone, 131);
+            check(!client.login(), "revoked device, attempt " + std::to_string(i + 1) + " is refused");
+        }
+        check(waitUntil([&] { return logCount(note) == notes + 1; }) && logCount("rejected: unknown device") == unknown
+                  && logCount("blocked") == blocked,
+              "its attempts are not counted and are logged once");
+        link = parseLink(run("pair --link"));
+        Client client(gone, 131);
+        check(typeOf(client.pair(link.code, "Gone")) == "paired", "and it pairs again from the same address");
+    }
+    // A device this host does not know (revoked, say) says hello while a window
+    // is open: told so, and it costs neither the window nor the address.
+    {
+        freshAddress();
+        link = parseLink(run("pair --link"));
+        const TestDevice stale = newDevice("stale");
+        const std::string note = "unknown device (says hello while pairing is open; pair it again)";
+        const int bad = logCount("rejected: bad proof"), blocked = logCount("blocked"), wrong = logCount("too many wrong proofs"),
+                  notes = logCount(note);
+        for (int i = 0; i < 10; ++i) {
+            Client client(stale, 130);
+            client.sendLine(R"({"type":"hello","client":"test","version":"0"})");
+            check(typeOf(client.readLine()) == "rejected:unknown-device", "stale device " + std::to_string(i + 1) + ": unknown-device");
+        }
+        Client client(stale, 130);
+        check(typeOf(client.pair(link.code, "Stale")) == "paired", "after its hellos the window is open and the address free: it pairs");
+        check(logCount("rejected: bad proof") == bad && logCount("blocked") == blocked && logCount("too many wrong proofs") == wrong
+                  && logCount(note) == notes + 3,
+              "the hellos count as nothing and are logged three times");
     }
     // `pvai pair` waits for its device longer than the time before a hello (2 s here).
     {

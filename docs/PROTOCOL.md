@@ -215,7 +215,12 @@ so this path must hold up like ssh.
    adds the device, or `rejected` with `reason` `bad-proof` (also for a
    line that is no well-formed `pair`: since 0.5.52 that includes JSON without a
    `type`, JSON that is no object, and text that is no JSON at all) or `no-window`; either way it closes
-   the connection. `paired` also ends the window; a wrong proof does not
+   the connection. Since 0.15.1 a first line that is a `hello` is answered
+   `unknown-device` instead: it comes from a device this host does not know
+   (one that was revoked, say) while pairing is open or possible. It is no
+   guess at the code, does not use up the window and, while a window or an
+   invitation is open, does not count against the address; the device has to
+   be paired again. A daemon before 0.15.1 answers `bad-proof` there. `paired` also ends the window; a wrong proof does not
    (since 0.15.0), only the eighth in one window does (`pvai pair` prints that
    it closed), and each one counts against the sender's address. The app then
    connects again as a paired device. A device that is already paired (a guest too) and sends `pair` or
@@ -340,6 +345,10 @@ terminal on the host, after comparing the codes.
   not paired is refused in the handshake there, also while a pairing
   window or an invitation is open, so it cannot pair from it or spend a
   proof. Refusals of a blocked address are neither logged nor counted.
+- Since 0.15.1 a device revoked (or whose share was revoked or expired)
+  within the last hour is refused but not counted, so that pairing it again
+  from the same address is not blocked by its own reconnects; the daemon
+  keeps this in memory only.
 - Every login, pairing, revoke and failure goes to the daemon's log with the
   peer address.
 

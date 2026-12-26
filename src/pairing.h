@@ -170,4 +170,28 @@ private:
     std::map<std::string, Entry> entries_;
 };
 
+// Fingerprints removed a short while ago (revoked, or a share that ran out), so
+// that their own reconnects do not count as a stranger's failures (they are
+// refused all the same). In memory only: a restart forgets them.
+class RevokedLately {
+public:
+    using Clock = std::chrono::steady_clock;
+    static constexpr std::chrono::hours kKept{1};
+    static constexpr std::size_t kMaxEntries = 64; // the oldest go first
+
+    // A fingerprint added again starts over.
+    void add(const std::string &fingerprint, Clock::time_point now);
+    bool contains(const std::string &fingerprint, Clock::time_point now) const;
+    // True the first time for an entry that is there (one log line each).
+    bool note(const std::string &fingerprint, Clock::time_point now);
+
+private:
+    struct Entry {
+        std::string fingerprint;
+        Clock::time_point added;
+        bool noted = false;
+    };
+    std::deque<Entry> entries_; // the oldest first
+};
+
 } // namespace pvai
