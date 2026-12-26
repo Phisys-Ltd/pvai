@@ -344,7 +344,30 @@ To undo it, remove the folder's entry from `projects` in `~/.claude.json`
 
 ## Connect the app
 
-The app reaches a host in one of two ways.
+### The app on the same computer (since 0.15.1)
+
+pvai listens on `127.0.0.1:7471` from the start, reachable from this computer
+only.
+
+- **Mac and Windows**: the app pairs by itself; pvai shows a dialog with a
+  six-digit code. Allow it only if the app shows the same code.
+- **Linux**: nothing to do.
+
+`pvai listen off` turns this off; `pvai listen 127.0.0.1` turns it on again.
+
+### Asking the app on another computer to pair (since 0.15.1)
+
+On the host, with direct access open to the network (`pvai listen 0.0.0.0`),
+run `pvai pair --to NAME` with the computer's name (its short host name, e.g.
+`pvai pair --to M4`). The PhiVoice AI app on that computer then shows the
+request by itself when it is open and in the same network (with an app version
+that knows this; otherwise pick the host in the app as usual). Compare the
+codes and confirm on both sides. `pvai devices` lists the device with the
+computer's name.
+
+### Other computers and phones
+
+The app reaches another host in one of two ways.
 
 ### (a) Over ssh (recommended)
 
@@ -390,6 +413,12 @@ address of the host (port 7471 unless you give one):
 pvai listen 192.168.1.10          # or 192.168.1.10:7471; 0.0.0.0 for every interface
 pvai pair                         # prints a link and a QR code, valid 10 minutes for one device
 ```
+
+Without the first line (since 0.15.1) direct access is on for this computer
+only, and `pvai pair` on a terminal asks first whether the link is for an app
+on this computer (or one through an ssh tunnel) or for another device in the
+network, and stores the choice. `pvai pair --link`, and `pvai pair` without a
+terminal, do not ask; their link is for this computer.
 
 Scan the code or open the link in the app. Only paired devices get past the
 TLS handshake; `pvai devices` lists them, `pvai revoke NAME` removes one,

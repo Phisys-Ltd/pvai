@@ -4,9 +4,12 @@
 // loopback address so the lockout of one does not spill into the next.
 // Where there are no such addresses (macOS has only 127.0.0.1 on lo0), the
 // daemon is restarted instead, which forgets the lockout, and the one check
-// that needs two addresses is skipped.
+// that needs two addresses is skipped. Since 0.15.1 also: the default listen,
+// the dialog on this computer (PVAI_TEST_CONFIRM stands in for it), the quiet
+// probe, ALPN pvai-screen/1 and 127.0.0.1 beside a single address.
 //
 // usage: pvai-direct-test /path/to/pvai
+#include "confirm.h"
 #include "pairing.h"
 #include "support.h"
 #ifndef _WIN32
@@ -39,6 +42,7 @@ namespace {
 
 std::string g_pvai;
 int g_port = 0;
+int g_app = 0; // the daemon's app port; its default direct port is the next one
 bool g_aliases = true; // 127.0.0.2 and up can be bound
 DaemonProcess g_daemon;
 std::string g_daemonLog;
@@ -61,9 +65,10 @@ std::vector<std::pair<std::string, std::string>> g_extraEnv; // what the daemon 
 void startDaemon(const std::vector<std::pair<std::string, std::string>> &extraEnv = {})
 {
     g_extraEnv = extraEnv;
-    std::vector<std::pair<std::string, std::string>> env = {{"PVAI_PREAUTH_MS", "2000"}};
+    // No dialog unless a case brings its own stand-in: on a Mac the real one would show.
+    std::vector<std::pair<std::string, std::string>> env = {{"PVAI_PREAUTH_MS", "2000"}, {"PVAI_TEST_CONFIRM", "none"}};
     env.insert(env.end(), extraEnv.begin(), extraEnv.end());
-    g_daemon.start(g_pvai, g_port + 1, 500, false, env);
+    g_daemon.start(g_pvai, g_app, 500, false, env);
 }
 
 void stopDaemon() { g_daemon.stop(); }
@@ -138,18 +143,20 @@ struct Client {
     bool handshake = false;
 
     // `sigalgs`: a signature_algorithms list to restrict the client to (a client that cannot do Ed25519).
-    Client(const TestDevice &device, int source, const char *sigalgs = nullptr)
+    // A device without a certificate shows none (a probe). `alpn`: what is offered, in wire form.
+    Client(const TestDevice &device, int source, const char *sigalgs = nullptr, const std::string &alpn = "\x06pvai/1")
     {
         ctx = SSL_CTX_new(TLS_client_method());
         SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION);
-        static const unsigned char alpn[] = {6, 'p', 'v', 'a', 'i', '/', '1'};
-        SSL_CTX_set_alpn_protos(ctx, alpn, sizeof alpn);
+        SSL_CTX_set_alpn_protos(ctx, reinterpret_cast<const unsigned char *>(alpn.data()), static_cast<unsigned>(alpn.size()));
         BIO *kb = BIO_new_mem_buf(device.key.data(), static_cast<int>(device.key.size()));
         BIO *cb = BIO_new_mem_buf(device.cert.data(), static_cast<int>(device.cert.size()));
         EVP_PKEY *key = PEM_read_bio_PrivateKey(kb, nullptr, nullptr, nullptr);
         X509 *cert = PEM_read_bio_X509(cb, nullptr, nullptr, nullptr);
-        SSL_CTX_use_certificate(ctx, cert);
-        SSL_CTX_use_PrivateKey(ctx, key);
+        if (cert && key) {
+            SSL_CTX_use_certificate(ctx, cert);
+            SSL_CTX_use_PrivateKey(ctx, key);
+        }
         X509_free(cert);
         EVP_PKEY_free(key);
         BIO_free(kb);
@@ -192,6 +199,16 @@ struct Client {
             sys::close(fd);
     }
 
+    // The ALPN name the server chose.
+    std::string protocol() const
+    {
+        const unsigned char *name = nullptr;
+        unsigned int length = 0;
+        if (handshake)
+            SSL_get0_alpn_selected(ssl, &name, &length);
+        return name ? std::string(reinterpret_cast<const char *>(name), length) : std::string();
+    }
+
     bool sendLine(const std::string &line)
     {
         const std::string data = line + "\n";
@@ -231,6 +248,16 @@ struct Client {
         readLine(); // the session list and the proposals that follow
         readLine();
         return true;
+    }
+
+    // `hello`, and the welcome itself (with what follows it read away).
+    json welcome()
+    {
+        sendLine(R"({"type":"hello","client":"test","version":"0"})");
+        const json answer = json::parse(readLine(), nullptr, false);
+        readLine();
+        readLine();
+        return answer.is_object() ? answer : json::object();
     }
 
     std::string pair(const std::string &code, const std::string &name, bool spoil = false)
@@ -328,6 +355,561 @@ void raiseDescriptors()
 #endif
 }
 
+namespace {
+
+// ---- Since 0.15.1 (POSIX: a sh script stands in for the dialog, a pseudo terminal for the owner's).
+#ifndef _WIN32
+
+// A socket holding 127.0.0.1:`port`, listening.
+int holdPort(int port)
+{
+    const int fd = sys::socket(AF_INET, SOCK_STREAM, 0);
+    const int one = 1;
+    sys::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    sockaddr_in to{};
+    to.sin_family = AF_INET;
+    to.sin_port = htons(static_cast<uint16_t>(port));
+    to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (sys::bind(fd, reinterpret_cast<sockaddr *>(&to), sizeof to) != 0 || sys::listen(fd, 4) != 0) {
+        sys::close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+bool connects(int host, int port)
+{
+    const int fd = sys::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in to{};
+    to.sin_family = AF_INET;
+    to.sin_port = htons(static_cast<uint16_t>(port));
+    to.sin_addr.s_addr = htonl(0x7f000000u | static_cast<unsigned>(host));
+    const bool ok = sys::connect(fd, reinterpret_cast<sockaddr *>(&to), sizeof to) == 0;
+    sys::close(fd);
+    return ok;
+}
+
+json listening()
+{
+    LineClient c;
+    c.send({{"type", "listen"}});
+    return c.next("listening");
+}
+
+// `pvai pair` on a terminal of its own, `answer` typed at the question; what it showed.
+std::string pairOnTerminal(const std::string &answer, int &status, const std::vector<std::string> &options_ = {"--link"})
+{
+    int master = -1;
+    ChildOptions options;
+    options.argv = {g_pvai, "pair"};
+    options.argv.insert(options.argv.end(), options_.begin(), options_.end());
+    options.ptyRows = 24;
+    options.ptyCols = 200;
+    options.ptyMaster = &master;
+    const pid_t pid = spawnChild(options);
+    std::string seen;
+    bool typed = false;
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (pid > 0 && std::chrono::steady_clock::now() < until) {
+        pvai::pollfd p{master, POLLIN, 0};
+        if (::poll(&p, 1, 200) <= 0)
+            continue;
+        char chunk[4096];
+        const ssize_t n = sys::read(master, chunk, sizeof chunk);
+        if (n <= 0)
+            break;
+        seen.append(chunk, static_cast<std::size_t>(n));
+        if (!typed && seen.find("n = cancel] ") != std::string::npos) {
+            typed = true;
+            (void)!sys::write(master, answer.data(), answer.size());
+        }
+    }
+    status = -1;
+    if (pid > 0)
+        sys::waitpid(pid, &status, 0);
+    status = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    sys::close(master);
+    return seen;
+}
+
+void defaultListenCases()
+{
+    const std::string file = configDir() + "/listen";
+    g_port = g_app + 1;
+    const std::string spec = "127.0.0.1:" + std::to_string(g_port);
+    const TestDevice mine = newDevice("default-phone");
+    stopDaemon();
+    std::filesystem::remove(file);
+    int announced = logCount("announcing on the local network");
+    startDaemon();
+    std::string out = run("listen");
+    check(out.find("direct access on " + spec + " (default: this computer only)") != std::string::npos, "default listen: " + out);
+    {
+        // Nothing chosen: a plain `pvai pair` on a terminal asks who it is for. (2 opens the port to the network: not here.)
+        const std::string question = "[1] an app on this computer or through an ssh tunnel (127.0.0.1)";
+        int status = 0;
+        std::string seen = pairOnTerminal("n\n", status, {"--seconds", "1"});
+        check(seen.find(question) != std::string::npos && seen.find("nothing changed") != std::string::npos && status == 1
+                  && seen.find("pvai://") == std::string::npos && !std::filesystem::exists(file),
+              "default, on a terminal: n opens no window and stores nothing: " + seen);
+        seen = run("pair --seconds 1 2>&1");
+        check(seen.find(question) == std::string::npos && seen.find("this computer only; for another device first") != std::string::npos
+                  && !std::filesystem::exists(file),
+              "default, no terminal: link and hint, no question: " + seen);
+        seen = pairOnTerminal("", status, {"--link"});
+        check(seen.find(question) == std::string::npos && seen.find("pvai://") != std::string::npos && !std::filesystem::exists(file),
+              "default, pair --link on a terminal: no question: " + seen);
+        seen = pairOnTerminal("\n", status, {"--seconds", "1"});
+        check(seen.find(question) != std::string::npos && seen.find("stored: pvai listen " + spec) != std::string::npos
+                  && seen.find("pvai://") != std::string::npos && readWholeFile(file) == spec + "\n",
+              "default, on a terminal: Enter stores this computer only and goes on: " + seen);
+        seen = pairOnTerminal("", status, {"--seconds", "1"});
+        check(seen.find(question) == std::string::npos && seen.find("this computer only; for another device first") != std::string::npos,
+              "and is not asked again: " + seen);
+        std::filesystem::remove(file);
+        stopDaemon();
+        startDaemon();
+    }
+    check(listening().value("default", false) && listening().value("spec", "") == spec && !std::filesystem::exists(file),
+          "default listen: the answer says so, nothing is stored");
+    check(logCount("announcing on the local network") == announced, "default listen: not announced");
+    {
+        const Link link = parseLink(run("pair --link"));
+        Client client(mine, 1);
+        check(link.port == g_port && typeOf(client.pair(link.code, "Default")) == "paired", "default listen: a device pairs by link");
+    }
+
+    // announce off with nothing set leaves the default.
+    out = run("announce off");
+    check(readWholeFile(file) == "no-announce\n", "announce off with nothing set: stored as no-announce: " + out);
+    stopDaemon();
+    startDaemon();
+    out = run("listen");
+    check(out.find("(default: this computer only)") != std::string::npos && out.find("announce off") != std::string::npos,
+          "and the default listen stays: " + out);
+    run("announce on");
+    check(!std::filesystem::exists(file), "announce on with nothing set removes the file");
+
+    // off is stored and survives a restart.
+    out = run("listen off");
+    check(readWholeFile(file) == "off\n" && out.find(kNotListening) != std::string::npos, "listen off is stored: " + out);
+    check(!connects(1, g_port), "listen off: the port is closed");
+    stopDaemon();
+    startDaemon();
+    check(!connects(1, g_port) && listening().value("spec", "x").empty() && !listening().contains("default"),
+          "off stays off across a restart");
+    out = run("pair 2>&1; echo status=$?");
+    check(out.find(kNotListening) != std::string::npos && out.find("status=1") != std::string::npos && readWholeFile(file) == "off\n",
+          "pvai pair without a terminal changes nothing and says what to do: " + out);
+    {
+        LineClient c;
+        c.send({{"type", "pair-open"}});
+        const json answer = c.next("error");
+        check(answer.value("code", "") == "not-listening" && answer.value("text", "") == kNotListening,
+              "pair-open: not-listening: " + answer.dump());
+    }
+    // (1 and 2 would bind port 7471: not here.)
+    int status = 0;
+    out = pairOnTerminal("n\n", status);
+    check(out.find("[1] this computer only (127.0.0.1)") != std::string::npos && out.find("nothing changed") != std::string::npos
+              && status == 1 && readWholeFile(file) == "off\n",
+          "pvai pair on a terminal asks; n changes nothing: " + out);
+
+    // The default port is another's: one line, no error.
+    stopDaemon();
+    std::filesystem::remove(file);
+    const int held = holdPort(g_port);
+    const std::string line = "direct access (default, this computer only): port " + std::to_string(g_port) + " on 127.0.0.1 is in use; not listening";
+    const int before = logCount(line);
+    announced = logCount("announcing on the local network");
+    startDaemon();
+    out = run("listen 2>&1; echo status=$?");
+    const json answer = listening();
+    check(held >= 0 && out.find("direct access is off: " + spec) != std::string::npos && out.find("status=0") != std::string::npos,
+          "default port taken: listen says so: " + out);
+    check(answer.value("ok", false) && answer.value("spec", "x").empty() && answer.value("defaultBusy", "") == spec && logCount(line) == before + 1,
+          "default port taken: no error, logged once: " + answer.dump());
+    sys::close(held);
+}
+
+// `pvai pair --to`: 127.0.0.2 counts as a network address, so the name is taken.
+void pairToCases()
+{
+    const int port = g_app + 1;
+    stopDaemon();
+    startDaemon({{"PVAI_TEST_LOOPBACK_LOCAL", "1"}});
+    for (const char *bad : {"pair --to M4 --link", "pair --to ''", "pair --to"})
+        check(runPvai(g_pvai, bad).status == 2, std::string("usage error: ") + bad);
+    run("listen 127.0.0.1:" + std::to_string(port));
+    {
+        const std::string out = run("pair --to M4 2>&1; echo status=$?");
+        check(out.find(kLoopbackOnly) != std::string::npos && out.find("status=1") != std::string::npos,
+              "pair --to on this computer only, no terminal: says what to run: " + out);
+        LineClient plain;
+        plain.send({{"type", "pair-open"}, {"wait", true}, {"ttl", 30}});
+        check(plain.next("pair-window").value("thisComputerOnly", false), "a window on this computer only says so");
+    }
+#ifdef __linux__
+    run("listen 127.0.0.2:" + std::to_string(port));
+    {
+        LineClient first;
+        first.send({{"type", "pair-open"}, {"wait", true}, {"ttl", 30}, {"to", "M\n4" + std::string(100, 'x')}});
+        const json window = first.next("pair-window");
+        const std::string to = window.value("to", "");
+        check(to.size() <= kDeviceNameMax && to.starts_with("M 4x") && !window.contains("thisComputerOnly"),
+              "to is cleaned and cut like a device name: " + to);
+        LineClient second;
+        second.send({{"type", "pair-open"}, {"wait", true}, {"ttl", 30}, {"to", "M4"}});
+        check(second.next("pair-window").value("to", "") == "M4" && first.next("pair-closed").value("reason", "") == "replaced",
+              "a window replaces one with another name");
+        const Link link = parseLink(run("pair --link"));
+        const TestDevice plain = newDevice("to-plain");
+        {
+            Client client(plain, 1);
+            check(typeOf(client.pair(link.code, "PhiVoice AI")) == "paired"
+                      && run("devices").find("PhiVoice AI (") == std::string::npos,
+                  "a window without --to keeps the name as sent");
+        }
+    }
+    {
+        LineClient terminal;
+        terminal.send({{"type", "pair-open"}, {"wait", true}, {"ttl", 30}, {"to", "M4"}});
+        const json window = terminal.next("pair-window");
+        const TestDevice d = newDevice("to-link");
+        Client client(d, 1);
+        check(typeOf(client.pair(parseLink(window.value("link", "")).code, "PhiVoice AI")) == "paired"
+                  && terminal.next("pair-done").value("device", "") == "PhiVoice AI (M4)",
+              "--to window: the device is stored with the computer's name (link)");
+    }
+    {
+        LineClient terminal;
+        terminal.send({{"type", "pair-open"}, {"wait", true}, {"ttl", 30}, {"to", "Studio"}});
+        check(!terminal.next("pair-window").empty(), "--to window for a comparison");
+        const TestDevice d = newDevice("to-compare");
+        Client client(d, 1);
+        client.sendLine(R"({"type":"pair-request","name":"PhiVoice AI"})");
+        check(typeOf(client.readLine()) == "pair-compare", "--to window: a comparison request");
+        client.sendLine(R"({"type":"pair-confirm"})");
+        terminal.send({{"type", "pair-accept"}});
+        check(typeOf(client.readLine()) == "paired" && terminal.next("pair-done").value("device", "") == "PhiVoice AI (Studio)"
+                  && run("devices").find("PhiVoice AI (Studio)") != std::string::npos,
+              "--to window: the device is stored with the computer's name (comparison)");
+    }
+    run("listen off");
+    {
+        int status = 0;
+        const std::string out = run("pair --to M4 2>&1; echo status=$?");
+        check(out.find(kNotListening) != std::string::npos && out.find("status=1") != std::string::npos, "pair --to with direct access off: " + out);
+    }
+#endif
+}
+
+// The stand-in for the dialog: what it does is read from a file.
+struct Confirmer {
+    std::string script, mode, log;
+    explicit Confirmer(const std::string &home)
+        : script(home + "/confirm.sh")
+        , mode(home + "/confirm.mode")
+        , log(home + "/confirm.log")
+    {
+        textfile::writeFile(script, "#!/bin/sh\nprintf '%s|%s|%s|%s\\n' $$ \"$1\" \"$2\" \"$3\" >> '" + log + "'\n"
+                                    "case \"$(cat '" + mode + "')\" in\nallow) exit 0 ;;\nslow) exec sleep 30 ;;\nesac\nexit 1\n",
+                            true);
+        set("deny");
+    }
+    void set(const std::string &what) const { textfile::writeFile(mode, what); }
+    // The lines it wrote, one per start.
+    std::vector<std::string> starts() const
+    {
+        std::vector<std::string> out;
+        std::istringstream in(readWholeFile(log));
+        for (std::string line; std::getline(in, line);)
+            out.push_back(line);
+        return out;
+    }
+    // Waits for start number `n`; its process.
+    pid_t pid(std::size_t n) const
+    {
+        if (!waitUntil([&] { return starts().size() >= n; }))
+            return -1;
+        return static_cast<pid_t>(std::atol(starts()[n - 1].c_str()));
+    }
+    static bool gone(pid_t pid) { return pid > 0 && waitUntil([&] { return ::kill(pid, 0) != 0; }, 3000); }
+};
+
+const std::string kBothNames = std::string("\x0d") + "pvai-screen/1" + "\x06" + "pvai/1";
+
+void screenCases(const std::string &home)
+{
+    const std::string file = configDir() + "/listen";
+    const Confirmer dialog(home);
+    const std::vector<std::pair<std::string, std::string>> env = {{"PVAI_TEST_CONFIRM", dialog.script}, {"PVAI_PAIR_COMPARE_MS", "2500"}};
+    auto restart = [&] {
+        stopDaemon();
+        startDaemon(env);
+    };
+    auto request = [](Client &client, const std::string &name) {
+        client.sendLine(json({{"type", "pair-request"}, {"name", name}}).dump());
+        return client.readLine();
+    };
+    std::filesystem::remove(file);
+    restart();
+    {
+        dialog.set("allow");
+        const TestDevice d = newDevice("screen-ok");
+        Client client(d, 1, nullptr, kBothNames);
+        check(client.protocol() == "pvai-screen/1", "ALPN: this computer and a confirmer: pvai-screen/1: " + client.protocol());
+        const json compare = json::parse(request(client, "Screen Mac"), nullptr, false);
+        const std::string mine = clientCompareCode(client.ssl);
+        check(compare.is_object() && compare.value("type", "") == "pair-compare" && compare.value("code", "") == mine
+                  && compare.value("seconds", 0) == 3 && compare.value("user", "") == userName() && !userName().empty(),
+              "on screen: pair-compare with code, seconds and user: " + compare.dump());
+        client.sendLine(R"({"type":"pair-confirm"})");
+        check(typeOf(client.readLine()) == "paired", "on screen: allowed and confirmed: paired");
+        const std::string started = dialog.starts().empty() ? "" : dialog.starts().back();
+        check(started.ends_with("|Screen Mac|" + mine + "|3"), "on screen: the dialog gets name, code and seconds: " + started);
+        check(run("devices").find("Screen Mac") != std::string::npos, "on screen: the device is in the list");
+        Client again(d, 1, nullptr, kBothNames);
+        check(again.login(), "on screen: and logs in");
+    }
+    {
+        dialog.set("deny");
+        const TestDevice d = newDevice("screen-deny");
+        Client client(d, 1);
+        check(client.protocol() == "pvai/1", "ALPN: a client that offers pvai/1 only gets it: " + client.protocol());
+        check(typeOf(request(client, "Deny")) == "pair-compare" && typeOf(client.readLine()) == "rejected:denied", "on screen: Don't Allow is denied");
+        check(run("devices").find("Deny") == std::string::npos, "on screen: nothing is paired");
+    }
+    {
+        dialog.set("slow");
+        const TestDevice d = newDevice("screen-slow");
+        Client client(d, 1);
+        check(typeOf(request(client, "Slow")) == "pair-compare", "on screen: a slow answer");
+        client.sendLine(R"({"type":"pair-confirm"})");
+        const pid_t child = dialog.pid(3);
+        check(typeOf(client.readLine()) == "rejected:timeout", "on screen: no answer in time is timeout");
+        check(Confirmer::gone(child), "on screen: the dialog's process is gone after the timeout");
+    }
+    {
+        const TestDevice d = newDevice("screen-fourth");
+        Client client(d, 1);
+        check(typeOf(request(client, "Fourth")) == "rejected:too-many" && dialog.starts().size() == 3,
+              "on screen: the fourth request in ten minutes is too-many, no dialog");
+    }
+    restart();
+    {
+        const TestDevice d = newDevice("screen-cancel"), other = newDevice("screen-busy");
+        pid_t child = -1;
+        {
+            Client client(d, 1);
+            check(typeOf(request(client, "Cancel")) == "pair-compare", "on screen: a request to cancel");
+            child = dialog.pid(4);
+            Client second(other, 1);
+            check(typeOf(request(second, "Second")) == "rejected:busy", "on screen: a second request is busy");
+            client.sendLine(R"({"type":"pair-cancel"})");
+            check(Confirmer::gone(child), "on screen: a cancel by the app ends the dialog");
+        }
+        {
+            Client client(d, 1);
+            check(typeOf(request(client, "Closed")) == "pair-compare", "on screen: a request whose connection ends");
+            child = dialog.pid(5);
+        }
+        check(Confirmer::gone(child), "on screen: the closed connection ends the dialog");
+    }
+#ifdef __linux__
+    // A `pvai pair` that waits (here with --to, so beside a network address)
+    // does not take this computer's request.
+    stopDaemon();
+    startDaemon({{"PVAI_TEST_CONFIRM", dialog.script}, {"PVAI_PAIR_COMPARE_MS", "2500"}, {"PVAI_TEST_LOOPBACK_LOCAL", "1"}});
+    run("listen 127.0.0.2:" + std::to_string(g_port) + " --no-announce");
+    {
+        dialog.set("allow");
+        LineClient terminal;
+        terminal.send({{"type", "pair-open"}, {"wait", true}, {"ttl", 30}, {"to", "M4"}});
+        check(terminal.next("pair-window").value("to", "") == "M4", "on screen: a waiting --to window");
+        const std::size_t starts = dialog.starts().size();
+        const TestDevice d = newDevice("screen-terminal"), other = newDevice("screen-terminal-other");
+        Client client(d, 1);
+        check(typeOf(request(client, "Own computer")) == "pair-compare", "on screen: asked although a `pvai pair` waits");
+        client.sendLine(R"({"type":"pair-confirm"})");
+        check(typeOf(client.readLine()) == "paired" && dialog.starts().size() == starts + 1, "on screen: paired by the dialog");
+        const std::string devices = run("devices");
+        check(devices.find("Own computer") != std::string::npos && devices.find("Own computer (M4)") == std::string::npos,
+              "on screen: with the plain name, also inside a --to window: " + devices);
+        check(terminal.next(300).empty(), "on screen: the waiting `pvai pair` is told nothing");
+        Client second(other, 2);
+        second.sendLine(R"({"type":"pair-request","name":"Phone"})");
+        check(typeOf(second.readLine()) == "pair-compare" && terminal.next("pair-request").value("name", "") == "Phone",
+              "and its window stays open: another device asks the terminal");
+        second.sendLine(R"({"type":"pair-confirm"})");
+        terminal.send({{"type", "pair-accept"}});
+        check(typeOf(second.readLine()) == "paired" && terminal.next("pair-done").value("device", "") == "Phone (M4)",
+              "and pairs through the window");
+    }
+    run("listen 127.0.0.1:" + std::to_string(g_port) + " --announce");
+    std::filesystem::remove(file);
+#endif
+    restart();
+    {
+        // The dialog's request is no window's: the terminal cannot answer it, a window leaves it alone.
+        dialog.set("slow");
+        const TestDevice d = newDevice("screen-alone");
+        Client client(d, 1);
+        check(typeOf(request(client, "Alone")) == "pair-compare", "on screen: a pending request");
+        client.sendLine(R"({"type":"pair-confirm"})");
+        LineClient terminal;
+        terminal.send({{"type", "pair-open"}, {"wait", true}, {"ttl", 30}});
+        check(!terminal.next("pair-window").empty(), "on screen: a window opens meanwhile");
+        terminal.send({{"type", "pair-accept"}});
+        check(typeOf(client.readLine()) == "rejected:timeout", "on screen: the terminal does not answer it");
+        check(terminal.next(300).empty(), "on screen: and is told nothing");
+    }
+    restart();
+    {
+        dialog.set("allow");
+        const Link link = parseLink(run("pair --link"));
+        const TestDevice d = newDevice("screen-window"), e = newDevice("screen-link");
+        Client client(d, 1);
+        check(typeOf(request(client, "Beside")) == "pair-compare", "on screen: beside a link window");
+        client.sendLine(R"({"type":"pair-confirm"})");
+        check(typeOf(client.readLine()) == "paired", "on screen: pairs");
+        Client byLink(e, 1, nullptr, kBothNames);
+        check(typeOf(byLink.pair(link.code, "By link")) == "paired", "and the link window is still open, also over pvai-screen/1");
+    }
+    if (g_aliases) {
+        // 127.0.0.2 is not "this computer" for the dialog.
+        const std::size_t starts = dialog.starts().size();
+        const TestDevice d = newDevice("screen-elsewhere");
+        {
+            Client client(d, 2, nullptr, kBothNames);
+            check(client.protocol() == "pvai/1", "ALPN: another address gets pvai/1");
+            check(typeOf(request(client, "Elsewhere")) == "(none)", "another address without a window: refused in the handshake");
+        }
+        run("pair --link");
+        Client client(d, 2);
+        check(typeOf(request(client, "Elsewhere")) == "rejected:no-window" && dialog.starts().size() == starts,
+              "another address without a waiting `pvai pair` is no-window");
+    }
+    restart();
+    {
+        // Anything but pair-request leads nowhere.
+        const TestDevice d = newDevice("screen-hello");
+        Client client(d, 1);
+        client.sendLine(R"({"type":"hello","client":"test","version":"0"})");
+        check(typeOf(client.readLine()) == "rejected:no-window", "an unpaired hello from this computer is no-window");
+    }
+
+    // The quiet probe: a handshake without a certificate from this computer.
+    restart();
+    {
+        const int rejected = logCount("127.0.0.1: rejected"), blocked = logCount("127.0.0.1: blocked");
+        for (int i = 0; i < 8; ++i) {
+            Client probe({}, 1, nullptr, kBothNames);
+            check(probe.protocol() == "pvai-screen/1", "probe " + std::to_string(i + 1) + " sees pvai-screen/1");
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        check(logCount("127.0.0.1: rejected") == rejected && logCount("127.0.0.1: blocked") == blocked, "probes are not logged");
+        dialog.set("allow");
+        const TestDevice d = newDevice("screen-probed");
+        Client client(d, 1);
+        check(typeOf(request(client, "Probed")) == "pair-compare", "and the address is not blocked: a request is taken");
+        client.sendLine(R"({"type":"pair-confirm"})");
+        check(typeOf(client.readLine()) == "paired", "and pairs");
+    }
+    if (g_aliases) {
+        const int blocked = logCount("127.0.0.90: blocked"), rejected = logCount("127.0.0.90: rejected: no client certificate");
+        for (int i = 0; i < 5; ++i) {
+            Client probe({}, 90);
+            probe.readLine();
+        }
+        check(waitUntil([&] { return logCount("127.0.0.90: blocked") == blocked + 1; })
+                  && logCount("127.0.0.90: rejected: no client certificate") == rejected + 5,
+              "no certificate from another address is counted and blocks as before");
+    }
+
+    // A dialog ends with its daemon.
+#ifdef __linux__
+    restart();
+    {
+        dialog.set("slow");
+        const std::size_t n = dialog.starts().size();
+        const TestDevice d = newDevice("screen-shutdown");
+        Client client(d, 1);
+        check(typeOf(request(client, "Shutdown")) == "pair-compare", "on screen: a request at shutdown");
+        const pid_t child = dialog.pid(n + 1);
+        stopDaemon();
+        check(Confirmer::gone(child), "on screen: the dialog ends with the daemon");
+    }
+#endif
+    // A program that cannot start is a no.
+    stopDaemon();
+    startDaemon({{"PVAI_TEST_CONFIRM", home + "/no-such-program"}});
+    {
+        const TestDevice d = newDevice("screen-noprogram");
+        Client client(d, 1);
+        check(typeOf(request(client, "No program")) == "pair-compare" && typeOf(client.readLine()) == "rejected:denied",
+              "on screen: a confirmer that cannot start is a no");
+    }
+    // No confirmer: as before.
+    stopDaemon();
+    startDaemon();
+    {
+        const TestDevice d = newDevice("noconfirmer");
+        {
+            Client client(d, 1, nullptr, kBothNames);
+            check(client.protocol() == "pvai/1", "ALPN: no confirmer: pvai/1");
+            check(typeOf(request(client, "None")) == "(none)", "no confirmer, no window: refused in the handshake");
+        }
+        run("pair --link");
+        Client client(d, 1);
+        check(typeOf(request(client, "None")) == "rejected:no-window", "no confirmer: no-window");
+    }
+    {
+        LineClient terminal;
+        terminal.send({{"type", "pair-open"}, {"wait", true}, {"ttl", 30}});
+        check(!terminal.next("pair-window").empty(), "no confirmer: a waiting window");
+        const TestDevice d = newDevice("noconfirmer-waiting");
+        Client client(d, 1);
+        check(typeOf(request(client, "None")) == "rejected:not-local", "no confirmer: with a waiting `pvai pair` loopback is not-local");
+    }
+}
+
+#ifdef __linux__
+// 127.0.0.2 stands for a single LAN address: 127.0.0.1 is listened on beside it.
+void besideCases()
+{
+    const int port = g_app + 1;
+    const std::string spec = "127.0.0.2:" + std::to_string(port), warning = "direct access: cannot also listen on 127.0.0.1:" + std::to_string(port);
+    stopDaemon();
+    startDaemon();
+    std::string out = run("listen " + spec + " --no-announce");
+    check(out.find("direct access on " + spec + " and 127.0.0.1\n") != std::string::npos && listening().value("loopback", false)
+              && listening().value("spec", "") == spec,
+          "a single address: 127.0.0.1 too: " + out);
+    check(run("listen").find(spec + " and 127.0.0.1") != std::string::npos, "pvai listen shows both");
+    check(connects(1, port) && connects(2, port), "both answer");
+    {
+        const Link link = parseLink(run("pair --link"));
+        const TestDevice d = newDevice("beside");
+        Client client(d, 1);
+        check(typeOf(client.pair(link.code, "Beside")) == "paired", "a device pairs over 127.0.0.1");
+    }
+    run("listen off");
+    check(!connects(1, port) && !connects(2, port), "off closes both");
+    const int held = holdPort(port);
+    const int before = logCount(warning);
+    out = run("listen " + spec);
+    check(held >= 0 && out.find("direct access on " + spec + "\n") != std::string::npos && connects(2, port) && logCount(warning) == before + 1
+              && !listening().contains("loopback"),
+          "127.0.0.1 taken: one line, the address listens: " + out);
+    sys::close(held);
+    run("listen off");
+}
+#endif
+#endif // !_WIN32
+
+} // namespace
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -339,6 +921,7 @@ int main(int argc, char **argv)
     const TestHome testHome;
     const std::string home = testHome.path;
     g_port = freePortPair();
+    g_app = g_port + 1;
     // What the daemon says goes to a file: some cases read it.
     g_daemonLog = home + "/daemon-stderr.log";
     if (!std::freopen(g_daemonLog.c_str(), "a", stderr)) {
@@ -350,23 +933,64 @@ int main(int argc, char **argv)
     if (!g_aliases)
         std::printf("note: no 127.0.0.N aliases; the daemon is restarted between cases\n");
 
-    // The listen file: SPEC [no-announce], or off [no-announce].
+    // The listen file: [SPEC] [no-announce], SPEC an address or off.
     {
         auto parsed = [](const std::string &text) { return parseListenSetting(text); };
-        check(parsed("").spec.empty() && parsed("").announce, "listen file: empty is off, announce");
-        check(parsed("0.0.0.0:7471\n").spec == "0.0.0.0:7471" && parsed("0.0.0.0:7471\n").announce, "listen file: a spec alone announces");
+        auto unset = [&](const std::string &text) { return parsed(text).spec.empty() && !parsed(text).off; };
+        auto off = [&](const std::string &text) { return parsed(text).spec.empty() && parsed(text).off; };
+        check(unset("") && parsed("").announce, "listen file: empty is not set, announce");
+        check(parsed("0.0.0.0:7471\n").spec == "0.0.0.0:7471" && parsed("0.0.0.0:7471\n").announce && !parsed("0.0.0.0:7471\n").off,
+              "listen file: a spec alone announces");
         check(parsed("0.0.0.0:7471 no-announce\n").spec == "0.0.0.0:7471" && !parsed("0.0.0.0:7471 no-announce\n").announce,
               "listen file: spec and no-announce");
         check(parsed("[::1]:7471\tno-announce  \nsecond line\n").spec == "[::1]:7471" && !parsed("[::1]:7471\tno-announce  \n").announce,
               "listen file: tabs, spaces and later lines");
-        check(parsed("off no-announce\n").spec.empty() && !parsed("off no-announce\n").announce, "listen file: off no-announce");
-        check(parsed("off\n").spec.empty() && parsed("off\n").announce, "listen file: off");
+        check(off("off no-announce\n") && !parsed("off no-announce\n").announce, "listen file: off no-announce");
+        check(off("off\n") && parsed("off\n").announce, "listen file: off");
+        check(unset("no-announce\n") && !parsed("no-announce\n").announce, "listen file: no-announce alone: not set");
         check(parsed("1.2.3.4:7471 whatever\n").spec == "1.2.3.4:7471" && parsed("1.2.3.4:7471 whatever\n").announce,
               "listen file: an unknown word is ignored");
-        check(formatListenSetting({"", true}).empty() && formatListenSetting({"", false}) == "off no-announce\n"
+        check(formatListenSetting({"", true}).empty() && formatListenSetting({"", false}) == "no-announce\n"
+                  && formatListenSetting({"", true, true}) == "off\n" && formatListenSetting({"", false, true}) == "off no-announce\n"
                   && formatListenSetting({"1.2.3.4:7471", false}) == "1.2.3.4:7471 no-announce\n"
                   && formatListenSetting({"1.2.3.4:7471", true}) == "1.2.3.4:7471\n",
               "listen file: what is written");
+        bool same = true;
+        for (const char *line : {"off\n", "off no-announce\n", "no-announce\n", "1.2.3.4:7471\n", "1.2.3.4:7471 no-announce\n"})
+            same = same && formatListenSetting(parsed(line)) == line;
+        check(same, "listen file: what is read is written back");
+        check(defaultListenSpec(7470) == "127.0.0.1:7471" && defaultListenSpec(7480) == "127.0.0.1:7481" && defaultListenSpec(65535).empty(),
+              "the default listen: port 7471, or the moved app port + 1");
+        check(confirmMessage(confirmText("xx"), "a {code} phone", "012345")
+                  == "\"a {code} phone\" on this computer wants to pair with pvai.\n\nCode: 012 345\n\n"
+                     "Allow only if PhiVoice AI shows the same code.",
+              "the dialog's message: English by default, the name as it is");
+        std::string languages;
+        bool complete = true;
+        for (const ConfirmText &text : confirmTexts()) {
+            languages += std::string(text.language) + " ";
+            const std::string message = text.message;
+            auto once = [&](const std::string &what) {
+                return message.find(what) != std::string::npos && message.find(what) == message.rfind(what);
+            };
+            const std::string filled = confirmMessage(text, "Phone", "012345");
+            complete = complete && *text.header && *text.message && *text.deny && *text.allow && once("{name}") && once("{code}")
+                       && filled.find_first_of("{}") == std::string::npos;
+        }
+        check(languages == "en de es fr it " && complete, "the dialog's words: five languages, each complete: " + languages);
+        auto chosen = [](const char *all, const char *messages, const char *lang) {
+            for (const auto &[name, value] : {std::pair{"LC_ALL", all}, {"LC_MESSAGES", messages}, {"LANG", lang}})
+                value ? ::setenv(name, value, 1) : ::unsetenv(name);
+            return dialogLanguage();
+        };
+        ::setenv("PVAI_TEST_CONFIRM", "unused", 1); // the environment decides on every platform then
+        const std::string saved = std::getenv("LANG") ? std::getenv("LANG") : "";
+        check(chosen(nullptr, nullptr, "de_DE.UTF-8") == "de" && chosen(nullptr, "fr_FR", "de_DE") == "fr" && chosen("it.UTF-8", "fr_FR", "de_DE") == "it"
+                  && chosen("", "", "es") == "es" && chosen(nullptr, nullptr, "pt_BR") == "en" && chosen(nullptr, nullptr, "C.UTF-8") == "en"
+                  && chosen(nullptr, nullptr, nullptr) == "en",
+              "the dialog's language from LC_ALL, LC_MESSAGES, LANG; English for others");
+        chosen(nullptr, nullptr, saved.empty() ? nullptr : saved.c_str());
+        ::unsetenv("PVAI_TEST_CONFIRM");
     }
 
     // Lockout and the device list, in process.
@@ -439,37 +1063,50 @@ int main(int argc, char **argv)
 
     // The announce switch: one stored setting, two ways to change it.
     {
-        const std::string spec = "127.0.0.1:" + std::to_string(g_port), file = configDir() + "/listen";
+        // Loopback is not announced. 192.0.2.1 (TEST-NET) can be bound on Linux (IP_FREEBIND) and
+        // is on no interface, so nothing goes out on the network.
+#ifdef __linux__
+        const bool announced = true;
+        const std::string spec = "192.0.2.1:" + std::to_string(g_port);
+#else
+        const bool announced = false;
+        const std::string spec = "127.0.0.1:" + std::to_string(g_port);
+#endif
+        const std::string file = configDir() + "/listen";
+        auto count = [&](const std::string &text, int expected) { return !announced || logCount(text) == expected; };
         auto answer = [] {
             LineClient c;
             c.send({{"type", "listen"}});
             return c.next("listening");
         };
         check(listen.find("announce on") != std::string::npos && answer().value("announce", false), "listen announces by default: " + listen);
-        check(logCount("announcing on the local network") == 1, "and the daemon starts the announcer");
-        std::string out = run("announce off");
+        check(logCount("announcing on the local network") == 0, "loopback is not announced");
+        std::string out = run("listen " + spec);
+        check(count("announcing on the local network", 1), "another address is: the daemon starts the announcer: " + out);
+        out = run("announce off");
         check(out.find("announce off") != std::string::npos && readWholeFile(file) == spec + " no-announce\n", "announce off: " + out);
-        check(logCount("mdns: announcing off") == 1 && answer().value("announce", true) == false, "the announcer stops (goodbye), the daemon says announce false");
+        check(count("mdns: announcing off", 1) && answer().value("announce", true) == false, "the announcer stops (goodbye), the daemon says announce false");
         check(run("announce").find("announce off") != std::string::npos && run("listen").find("announce off") != std::string::npos
                   && run("listen").find("direct access on") != std::string::npos,
               "announce and listen show it");
         out = run("listen " + spec);
-        check(out.find("announce off") != std::string::npos && readWholeFile(file) == spec + " no-announce\n" && logCount("announcing on the local network") == 1,
+        check(out.find("announce off") != std::string::npos && readWholeFile(file) == spec + " no-announce\n" && count("announcing on the local network", 1),
               "listen ADDR keeps the announce setting and does not announce: " + out);
         out = run("listen " + spec + " --announce");
-        check(out.find("announce on") != std::string::npos && readWholeFile(file) == spec + "\n" && logCount("announcing on the local network") == 2,
+        check(out.find("announce on") != std::string::npos && readWholeFile(file) == spec + "\n" && count("announcing on the local network", 2),
               "listen ADDR --announce turns it on again: " + out);
         out = run("listen " + spec + " --no-announce");
         check(readWholeFile(file) == spec + " no-announce\n" && answer().value("announce", true) == false, "listen ADDR --no-announce: " + out);
         out = run("listen off");
         check(readWholeFile(file) == "off no-announce\n" && out.find("direct access is off") != std::string::npos && out.find("announce off") != std::string::npos,
               "listen off keeps no-announce in the file: " + out);
-        check(run("announce on").find("announce on") != std::string::npos && !std::filesystem::exists(file), "announce on while off removes the file");
+        check(run("announce on").find("announce on") != std::string::npos && readWholeFile(file) == "off\n", "announce on while off keeps off");
         check(run("announce off").find("announce off") != std::string::npos && readWholeFile(file) == "off no-announce\n", "announce off while off is stored");
         check(runPvai(g_pvai, "announce maybe").status == 2 && runPvai(g_pvai, "listen --bogus").status == 2, "bad arguments are refused");
         out = run("listen " + spec + " --announce");
-        check(out.find("direct access on") != std::string::npos && out.find("announce on") != std::string::npos && logCount("announcing on the local network") == 3,
+        check(out.find("direct access on") != std::string::npos && out.find("announce on") != std::string::npos && count("announcing on the local network", 3),
               "listening again with --announce: " + out);
+        run("listen 127.0.0.1:" + std::to_string(g_port));
     }
 
     // A device pairs; the link's fingerprint is the server's.
@@ -514,6 +1151,34 @@ int main(int argc, char **argv)
         check(clientCompareCode(plain.ssl).size() == 6 && clientCompareCode(restricted.ssl).size() == 6
                   && pairExporter(plain.ssl).size() == 32 && pairExporter(restricted.ssl).size() == 32,
               "the exporters (pair and compare) work over both handshakes");
+    }
+    {
+        // Both fingerprints in welcome over the direct port, nowhere else.
+        const json known = listening();
+        Client client(a, 2);
+        const json welcome = client.welcome();
+        check(welcome.value("type", "") == "welcome" && welcome.value("fp", "") == link.fp && welcome.value("fp2", "") == link.fp2
+                  && welcome.value("fp", "") == known.value("fingerprint", "x") && welcome.value("fp2", "") == known.value("fingerprint2", "x"),
+              "welcome over the direct port carries fp and fp2 as the link and `listen` do");
+        auto bare = [](const json &w) { return w.value("type", "") == "welcome" && !w.contains("fp") && !w.contains("fp2"); };
+        LineClient local;
+        local.send({{"type", "hello"}, {"client", "cli"}, {"protocol", 2}});
+        check(bare(local.next("welcome")), "welcome on the daemon's socket has neither");
+        const int fd = sys::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in to{};
+        to.sin_family = AF_INET;
+        to.sin_port = htons(static_cast<uint16_t>(g_app));
+        to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        std::string token = run("token");
+        token.erase(token.find_last_not_of("\r\n") + 1);
+        const std::string hello = json({{"type", "hello"}, {"client", "test"}, {"version", "0"}, {"token", token}}).dump() + "\n";
+        std::string line;
+        if (sys::connect(fd, reinterpret_cast<sockaddr *>(&to), sizeof to) == 0 && sys::write(fd, hello.data(), hello.size()) > 0)
+            for (char c = 0; sys::read(fd, &c, 1) == 1 && c != '\n';)
+                line += c;
+        sys::close(fd);
+        const json overPort = json::parse(line, nullptr, false);
+        check(overPort.is_object() && bare(overPort), "welcome over the app token port has neither");
     }
     {
         Client client(a, 2);
@@ -955,6 +1620,9 @@ int main(int argc, char **argv)
             Client client(device, source++);
             check(client.handshake && client.serverFp == fp && typeOf(client.pair(served.code, "Phone")) == "paired",
                   "P-256 " + what + ": the Ed25519 identity serves and pairs");
+            Client after(device, source - 1);
+            const json welcome = after.welcome();
+            check(welcome.value("fp", "") == fp && !welcome.contains("fp2"), "P-256 " + what + ": welcome has fp and no fp2");
             stopDaemon();
         }
         std::filesystem::remove_all(keyFile);
@@ -982,6 +1650,15 @@ int main(int argc, char **argv)
         local.send({{"type", "hello"}, {"client", "cli"}, {"protocol", 2}});
         check(!local.next("welcome").empty(), "throwing handshake: the daemon still answers");
     }
+
+#ifndef _WIN32
+    defaultListenCases();
+    screenCases(home);
+#ifdef __linux__
+    besideCases();
+#endif
+    pairToCases();
+#endif
 
     stopDaemon();
 #ifdef _WIN32

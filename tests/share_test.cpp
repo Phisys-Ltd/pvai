@@ -402,6 +402,7 @@ int main(int argc, char **argv)
     app.send({{"type", "hello"}, {"client", "share-test-owner"}, {"version", "0"}});
     const json ownerWelcome = app.next("welcome");
     check(ownerWelcome.value("share", false), "an owner's welcome has share: true: " + ownerWelcome.dump().substr(0, 120));
+    check(!ownerWelcome.contains("fp") && !ownerWelcome.contains("fp2"), "no fingerprints in welcome on the unix socket");
 
     startSession("wa", proj, "c-wa", trA);
     startSession("wb", proj, "c-wb", trB);
@@ -412,8 +413,10 @@ int main(int argc, char **argv)
     // ---- Without direct access there is no dead link.
     {
         int status = 0;
+        // Since 0.15.1 the default listens on this computer: off is chosen.
+        check(pvaiRun("listen off").find("direct access is off") != std::string::npos, "listen off");
         const std::string out = pvaiRun("share wa", &status);
-        check(status != 0 && out.find("direct access is off; turn it on with pvai listen ADDR") != std::string::npos
+        check(status != 0 && out.find(kNotListening) != std::string::npos
                   && out.find("pvai://") == std::string::npos,
               "share without direct access fails clearly: " + out);
         LineClient c;
@@ -498,6 +501,7 @@ int main(int argc, char **argv)
     json sessionsA;
     const json welcomeA = guestA.hello(&sessionsA);
     const json g = welcomeA.value("guest", json());
+    check(welcomeA.value("fp", "") == link.fp && welcomeA.value("fp2", "") == link.fp2, "a guest's welcome carries fp and fp2");
     check(welcomeA.value("type", "") == "welcome" && !welcomeA.contains("share") && g.value("session", "") == "wa"
               && g.value("assistant", "") == "claude" && g.value("dialogs", true) == false && g.value("state", "") == "active"
               && g["expires"].is_number() && g["rights"].is_array(),

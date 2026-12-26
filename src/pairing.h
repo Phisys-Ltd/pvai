@@ -108,20 +108,37 @@ private:
 
 std::string devicesPath();
 
+// The port of direct access when none is given.
+constexpr int kDirectPort = 7471;
+
+// What `not-listening` says.
+constexpr const char *kNotListening = "direct access is off; turn it on with: pvai listen 127.0.0.1 (this computer only) "
+                                      "or pvai listen 0.0.0.0 (also other devices)";
+
+// What `pair-open` with `to` says while only this computer reaches direct access.
+constexpr const char *kLoopbackOnly = "direct access is on for this computer only; for another device first: pvai listen 0.0.0.0";
+
+// Where a daemon with no stored setting listens: this computer only, on
+// kDirectPort, or on the app port + 1 when that was moved (--port, PVAI_PORT).
+// Empty when there is no such port.
+std::string defaultListenSpec(int appPort);
+
 // ~/.config/pvai/listen: the direct access setting and whether the host
 // announces itself on the local network (docs/PROTOCOL.md, "Direct access").
-// One line, `SPEC [no-announce]`: SPEC is ADDR:PORT (IPv6 as [ADDR]:PORT) or
-// `off`; `no-announce` is the only flag, absent means announce. The file is
-// absent when direct access is off and announcing is on.
+// One line, `[SPEC] [no-announce]`: SPEC is ADDR:PORT (IPv6 as [ADDR]:PORT) or
+// `off`; no SPEC: nothing was chosen, the default applies. `no-announce` is the
+// only flag, absent means announce. The file is absent when nothing was chosen
+// and announcing is on.
 struct ListenSetting {
-    std::string spec; // empty: direct access is off
+    std::string spec; // empty: `off`, or not set
     bool announce = true;
+    bool off = false; // turned off; only with an empty spec
 };
 // The first line of `text`; an unknown word is ignored.
 ListenSetting parseListenSetting(std::string_view text);
 // What the file holds ("" when there is nothing to store: the file is removed).
 std::string formatListenSetting(const ListenSetting &setting);
-// A missing or unreadable file is the default (off, announce).
+// A missing or unreadable file is the default (not set, announce).
 ListenSetting readListenSetting(const std::string &path);
 bool writeListenSetting(const std::string &path, const ListenSetting &setting);
 

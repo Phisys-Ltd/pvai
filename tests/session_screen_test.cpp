@@ -253,6 +253,64 @@ int main(int argc, char **argv)
               "compact: idle again once the screen shows no work, a stale turn line in the transcript notwithstanding");
     }
 
+    // A command that stays pending is logged at 2 min and then every minute
+    // (here through PVAI_QUIET_DIV: 3 s, 1.5 s), with the status line of the
+    // wrapper's snapshot; nothing else changes. One that ends early is not.
+    {
+        LineClient sw;
+        sw.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wslow"}, {"cwd", project}, {"label", "slow"}, {"restart", true}, {"verify", true}});
+        hook("wslow", {{"hook_event_name", "SessionStart"}, {"session_id", "slow-1"}, {"source", "startup"}});
+        check(!waitSession(a, "wslow", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "pending log: a session");
+        auto screen = [&](bool working) { sw.send({{"type", "screen"}, {"dialog", nullptr}, {"prompt", true}, {"working", working}}); };
+        auto compact = [&](int ref) {
+            a.send({{"type", "prompt"}, {"ref", ref}, {"session", "wslow"}, {"text", "/compact"}});
+            check(sw.next("type", {}, 8000).value("text", "") == "/compact", "pending log: typed");
+            sw.send({{"type", "typed"}, {"ok", true}});
+            check(!waitSession(a, "wslow", [](const json &s) { return s.value("state", "") == "busy"; }).empty(), "pending log: busy");
+        };
+        auto compacted = [&] {
+            hook("wslow", {{"hook_event_name", "SessionStart"}, {"session_id", "slow-1"}, {"source", "compact"}});
+            check(!waitSession(a, "wslow", [](const json &s) { return s.value("state", "") == "idle"; }, 3000).empty(), "pending log: done");
+        };
+        auto lines = [&] {
+            const std::string log = readFile(fixture.daemonLog), mark = "wslow: /compact pending for ";
+            std::vector<std::string> found;
+            for (auto at = log.find(mark); at != std::string::npos; at = log.find(mark, at + 1))
+                found.push_back(log.substr(at, log.find('\n', at) - at));
+            return found;
+        };
+        screen(false);
+        compact(320);
+        compacted();
+        std::this_thread::sleep_for(std::chrono::milliseconds(3600));
+        check(lines().empty(), "pending log: a command that ended before the mark logs nothing");
+        check(sw.next("snapshot", {}, 100).empty(), "pending log: and asks for no screen");
+        compact(321);
+        screen(true);
+        check(sw.next("snapshot", {}, 1500).empty() && lines().empty(), "pending log: nothing before the mark");
+        check(!sw.next("snapshot", {}, 5000).empty(), "pending log: at the mark the screen is asked for");
+        const std::string rule = "\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80";
+        sw.send({{"type", "snapshot"}, {"screen", "\xE2\x8F\xBA the conversation\n\n\xE2\x9C\xBB Compacting conversation\xE2\x80\xA6 (2m 31s)\n" + rule
+                                                       + "\n\xE2\x9D\xAF \n" + rule + "\n  ? for shortcuts"}});
+        check(waitUntil([&] { return lines().size() >= 1; }, 3000), "pending log: a line at the mark");
+        std::string line = lines().empty() ? std::string() : lines()[0];
+        check(line.find("the screen shows Claude Code working for ") != std::string::npos
+                  && line.find("[screen: \xE2\x9C\xBB Compacting conversation\xE2\x80\xA6 (2m 31s)]") != std::string::npos
+                  && line.find("the conversation") == std::string::npos,
+              "pending log: says what the screen shows: " + line);
+        // A period later, the wrapper silent: a line without the screen.
+        check(!sw.next("snapshot", {}, 4000).empty(), "pending log: again a period later");
+        check(waitUntil([&] { return lines().size() >= 2; }, 3000), "pending log: a second line without an answer");
+        line = lines().size() < 2 ? std::string() : lines()[1];
+        check(!line.empty() && line.find("[screen:") == std::string::npos, "pending log: without the screen text: " + line);
+        check(waitSession(a, "wslow", [](const json &s) { return s.value("state", "") != "busy"; }, 300).empty(), "pending log: the session stays busy");
+        screen(false);
+        compacted();
+        const std::size_t count = lines().size();
+        std::this_thread::sleep_for(std::chrono::milliseconds(3600));
+        check(lines().size() == count, "pending log: none after SessionStart (compact)");
+    }
+
     // A turn no hook announced (a background agent or task started it): the
     // screen says Claude Code works, so the session is busy, a prompt waits
     // for the end and no strikes or bound count while the work shows.
@@ -293,6 +351,52 @@ int main(int argc, char **argv)
         hook("whookless", {{"hook_event_name", "UserPromptSubmit"}, {"session_id", "hookless-1"}, {"prompt", "kurz davor"}});
         hook("whookless", {{"hook_event_name", "Stop"}, {"session_id", "hookless-1"}, {"last_assistant_message", "ok"}});
         check(!waitSession(a, "whookless", [](const json &s) { return s.value("state", "") == "idle" && s.value("queued", -1) == 0; }).empty(), "hook-less turn: done");
+    }
+
+    // /compact typed by the owner in the terminal: no hook announces it, so
+    // the busy state is the screen's. SessionStart (compact) does not end that
+    // (no Stop follows it); the screen without work does.
+    {
+        LineClient ow;
+        ow.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wowner"}, {"cwd", project}, {"label", "owner"}, {"restart", true}, {"verify", true}});
+        hook("wowner", {{"hook_event_name", "SessionStart"}, {"session_id", "owner-1"}, {"source", "startup"}});
+        check(!waitSession(a, "wowner", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "owner's /compact: a session");
+        auto screen = [&](bool working) { ow.send({{"type", "screen"}, {"dialog", nullptr}, {"prompt", true}, {"working", working}}); };
+        auto compacted = [&] { hook("wowner", {{"hook_event_name", "SessionStart"}, {"session_id", "owner-1"}, {"source", "compact"}}); };
+        auto released = [&](int ref, const std::string &proposal, const std::string &text) {
+            a.send({{"type", "prompt"}, {"ref", ref}, {"session", "wowner"}, {"text", text}, {"from", "otherhost/s1"}, {"proposal", proposal}});
+        };
+        auto answered = [&](const std::string &type, int ref) {
+            return !a.next(type, [&](const json &m) { return m.value("ref", 0) == ref; }, 3000).empty();
+        };
+        screen(true);
+        check(!waitSession(a, "wowner", [](const json &s) { return s.value("state", "") == "busy"; }, 5000).empty(), "owner's /compact: busy by the screen");
+        released(400, "p00a1", "nach dem compact");
+        check(answered("accepted", 400), "owner's /compact: a message is queued");
+        compacted();
+        check(ow.next("type", {}, 6000).empty(), "owner's /compact: busy while the screen still shows work after the hook");
+        screen(false);
+        const std::string typed = ow.next("type", {}, 8000).value("text", "");
+        check(typed.find("nach dem compact") != std::string::npos, "owner's /compact: idle once the work is gone, the message is typed: " + typed);
+        ow.send({{"type", "typed"}, {"ok", true}});
+        hook("wowner", {{"hook_event_name", "UserPromptSubmit"}, {"session_id", "owner-1"}, {"prompt", typed}});
+        hook("wowner", {{"hook_event_name", "Stop"}, {"session_id", "owner-1"}, {"last_assistant_message", "ok"}});
+        check(!waitSession(a, "wowner", [](const json &s) { return s.value("state", "") == "idle"; }).empty(), "owner's /compact: done");
+        released(401, "p00a1", "nach dem compact");
+        check(answered("rejected", 401), "a delivered agent message is taken once");
+
+        // A released message that is lost was never delivered: it can be released again.
+        screen(true);
+        check(!waitSession(a, "wowner", [](const json &s) { return s.value("state", "") == "busy"; }, 5000).empty(), "lost message: busy");
+        released(402, "p00b2", "geht verloren");
+        check(answered("accepted", 402), "lost message: queued");
+        released(403, "p00b2", "geht verloren");
+        check(answered("rejected", 403), "lost message: while it waits a second release is already-sent");
+        a.send({{"type", "interrupt"}, {"ref", 404}, {"session", "wowner"}});
+        check(!a.next("dropped", [](const json &m) { return m["prompts"][0].value("ref", 0) == 402; }, 10000).empty(), "lost message: the Esc drops it");
+        screen(false);
+        released(405, "p00b2", "geht verloren");
+        check(answered("accepted", 405), "lost message: released again it is accepted");
     }
 
     // A failed typed check that pvai retries by itself on a free screen shows

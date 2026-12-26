@@ -1342,7 +1342,7 @@ bool promptStands(const Screen &screen, const std::string &text)
 // it. The conversation's own rows are indented or start with their mark (an
 // answer "\xE2\x8F\xBA" or "\xE2\x97\x8F", a tool result "\xE2\x8E\xBF", a prompt
 // "\xE2\x9D\xAF"), so an ellipsis in them is no work going on.
-static bool statusLine(const std::string &row)
+bool statusLine(const std::string &row)
 {
     if (row.find("\xE2\x80\xA6 (") == std::string::npos)
         return false;

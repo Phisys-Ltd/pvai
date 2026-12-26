@@ -6,7 +6,9 @@ this file; a change lands here first, then in both implementations.
 ## Transport
 
 - TCP, **loopback**: `pvai daemon` listens on `127.0.0.1:7470`. Direct
-  access over the network is a separate, opt-in TLS port (see below).
+  access over the network is a separate TLS port (see below), which the owner
+  opens to the network; by default it listens on this computer only (since
+  0.15.1).
 - The Mac app reaches its own Mac directly and every other host through an
   ssh port forward it starts itself:
   `ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes -L <free port>:127.0.0.1:7470 <dest>`.
@@ -61,13 +63,27 @@ this file; a change lands here first, then in both implementations.
 
 ## Direct access (draft)
 
-A host can also be reached without ssh, straight over the network. This is
-off until the owner turns it on, and ssh stays as the fallback outside the
-App Store. Whoever talks to the daemon can make an agent run shell commands,
+A host can also be reached without ssh, straight over the network. From the
+network this is off until the owner turns it on, and ssh stays as the
+fallback outside the App Store. Whoever talks to the daemon can make an agent run shell commands,
 so this path must hold up like ssh.
 
-- `pvai listen ADDR[:PORT]` turns it on (default port `7471`, no default
-  address: the owner names the interface, or `0.0.0.0` on purpose; IPv6 as
+- Default listen (since 0.15.1): with no setting stored, the daemon (not the
+  demo host) listens on `127.0.0.1:7471`, so on this computer only; a daemon
+  whose app port was moved (`--port`, `PVAI_PORT`) listens on that port + 1.
+  Nothing is written for it, and a loopback address is never announced. A
+  taken port is no error: one line in the log, direct access is off.
+  `pvai listen` shows `direct access on 127.0.0.1:7471 (default: this
+  computer only)`; the `listening` answer has `default: true`, and when the
+  port is taken an empty `spec`, `ok: true` and `defaultBusy: "ADDR:PORT"`.
+- Beside one address (since 0.15.1): when the stored address is a single one
+  (not `0.0.0.0`, `::`, `127.0.0.1` or `::1`), the daemon also listens on
+  `127.0.0.1` at the same port, so the app on the same computer finds it
+  there. `spec`, the pair link and the announcement stay the stored address;
+  `listening.loopback` is true and `pvai listen` adds `and 127.0.0.1`. When
+  that port is taken, one log line; the stored address listens all the same.
+- `pvai listen ADDR[:PORT]` turns it on for other devices (default port
+  `7471`: the owner names the interface, or `0.0.0.0` on purpose; IPv6 as
   `[ADDR]:PORT`); `pvai listen off` turns it off, `pvai listen` shows it.
   Kept in `~/.config/pvai/listen`; the daemon picks it up without a
   restart, and `pvai listen` starts the daemon. Only a running daemon
@@ -89,14 +105,16 @@ so this path must hold up like ssh.
   flag keeps the announce setting as it is; `pvai listen` shows it as a line
   `announce on` or `announce off` after the address and fingerprint (since
   0.14.0 a line `fingerprint2` follows the fingerprint).
-- The file `~/.config/pvai/listen` is one line, `SPEC [no-announce]`: `SPEC` is
+- The file `~/.config/pvai/listen` is one line, `[SPEC] [no-announce]`: `SPEC` is
   `ADDR:PORT` (IPv6 as `[ADDR]:PORT`) or the word `off`; `no-announce` is the
   only flag and its absence means announce. Examples: `0.0.0.0:7471`,
-  `192.168.1.10:7471 no-announce`, `off no-announce`. The file is absent when
-  direct access is off and announcing is on: `pvai listen off` removes it,
-  or, when announcing is off, leaves `off no-announce` so that the choice
-  survives; `pvai announce off` while direct access is off stores that line
-  too, `pvai announce on` then removes the file. An unknown word is ignored.
+  `192.168.1.10:7471 no-announce`, `off`, `off no-announce`, `no-announce`.
+  Since 0.15.1 `pvai listen off` stores `off`, and the file is absent only when
+  nothing was chosen and announcing is on; `no-announce` alone is "nothing
+  chosen, do not announce" (`pvai announce off` then; `pvai announce on`
+  removes the file). Before 0.15.1 `pvai listen off` removed the file, so a
+  host turned off that way gets the default listen after the upgrade. An
+  unknown word is ignored.
 - The local CLI asks the daemon with `{"type": "listen"}` after every change
   (also `pvai announce`); the daemon reads the file again and answers
   `{"type": "listening", "spec", "ok", "error", "fingerprint", "fingerprint2", "announce"}`:
@@ -121,12 +139,24 @@ so this path must hold up like ssh.
   exporters work the same over both. A client that does not know `fp2`
   ignores it. If the P-256 pair cannot be made or read, the daemon serves
   Ed25519 only and leaves `fp2` out.
-- TLS 1.3 only, ALPN `pvai/1`, client certificate required. The daemon
+- ALPN `pvai-screen/1` (since 0.15.1): the same protocol as `pvai/1`. The
+  daemon selects it only when the client offers it, the connection comes from
+  `127.0.0.1` or `::1`, and it can ask on its screen whether a device may pair
+  (see "Pairing by comparison code"; the limit of 3 requests does not count
+  here). Otherwise it selects `pvai/1`, so a client offers both. A daemon
+  before 0.15.1 selects `pvai/1`.
+- Probe (since 0.15.1): a handshake from `127.0.0.1` or `::1` that fails only
+  because the client showed no certificate is no failure: no log line, no
+  system log, nothing counted. An app may so look whether pvai answers: ALPN
+  is chosen before the certificate is asked for. It must complete its side of
+  the handshake; then it closes. From any other address this counts as before.
+- TLS 1.3 only, ALPN `pvai/1` (or `pvai-screen/1`), client certificate required. The daemon
   accepts a client whose fingerprint is in `~/.config/pvai/devices.json`
   (`[{"fingerprint", "name", "added", "lastSeen"}]`; since 0.7.0 an entry
   may also hold a `guest` object, see "Sharing a session") and, while a
   pairing window or an invitation to a session is open, any client for one
-  `pair` message. Everyone else fails in the handshake and never reaches the
+  `pair` message; since 0.15.1 also any client on `127.0.0.1` or `::1` while
+  the daemon can ask on its screen, for one `pair-request`. Everyone else fails in the handshake and never reaches the
   JSON.
 - After the handshake the framing is the same as on loopback. `hello` needs
   no `token` here: the client certificate is the login.
@@ -150,6 +180,13 @@ so this path must hold up like ssh.
    tunnel only forwards TCP). The command waits and prints the device's name once it
    is paired, or that the window closed; ending it closes the window. A new
    `pvai pair` replaces an open window.
+   Since 0.15.1, a plain `pvai pair` (no `--link`, `--host` or `--to`) on a
+   terminal, on a daemon whose listen setting is still the default (the
+   `listen` answer has `default: true`), first asks who the pairing is for:
+   an app on this computer or through an ssh tunnel (stores `listen
+   127.0.0.1`) or another device in the network (stores `listen 0.0.0.0`).
+   Without a terminal nothing is asked or changed, and the link names
+   127.0.0.1.
    On the local socket this is `{"type": "pair-open", "wait": true, "name"?,
    "host"?, "port"?, "ttl"?}`, answered with `{"type": "pair-window", "link",
    "seconds"}` (without `wait` the daemon then closes the connection; with no
@@ -193,6 +230,18 @@ hosts with the flag, the owner taps one, and both sides show the same six
 digits. The owner confirms on both. Link pairing is unchanged and works at
 the same time.
 
+`pvai pair --to NAME` (since 0.15.1, not with `--link`) opens the same window
+and also announces `to=NAME` (see "Local discovery"), so that the app on the
+computer named `NAME` can offer the pairing by itself; the connection and the
+comparison code are as below. `pair-open` has the optional field `to` for it
+(an older daemon ignores it). The `pair-window` answer echoes `to` (cleaned)
+with `announce` (the stored announce setting). While only this computer
+reaches direct access nothing is announced: `pair-open` with `to` is then an
+`error` with code `loopback-only`. A device that pairs in such a window, by
+link or by comparison, is stored as `<its name> (NAME)`, cut to 64 bytes, and
+`pair-done.device` is that label. A `pair-window` for a daemon that only this
+computer reaches has `thisComputerOnly: true`.
+
 1. The app connects to the announced `host:port`. It has no pinned
    fingerprint yet; it may compare the TXT `fp` (or `fp2`, when it
    cannot do Ed25519) with the presented certificate, but the comparison code is what authenticates. After the
@@ -223,9 +272,27 @@ the same time.
    `pair` (`host`, `fingerprint`), closes the connection and the window;
    `pvai pair` prints the name and exits.
 
+**Asked on the screen (since 0.15.1).** A `pair-request` from `127.0.0.1` or
+`::1` (and only those) is put to the owner in a
+dialog on the computer, where the daemon can show one (macOS). No window is
+needed or used. The messages are the same, and `pair-compare` has one more
+field, `"user": "<login name of the user the daemon runs as>"` (since 0.15.1,
+only when the request is asked on the screen): another user's app on the same
+computer reaches this daemon on `127.0.0.1`, and the dialog is on that user's
+desktop. The dialog's answer stands for the terminal's: Allow and
+`pair-confirm` pair the device; Don't Allow is `denied`; no answer within the
+60 s is `timeout`. At most 3 dialogs in 10 minutes; a further request is
+`too-many`. An SSH tunnel ending on this computer counts as this computer.
+This holds also while a `pvai pair` waits: its window is for other devices, is
+neither told of the request nor used up by it, and the device is stored under
+its plain name, also in a `--to` window. Where no dialog can be shown, a
+loopback request with a waiting `pvai pair` is `not-local` as before.
+
 Rejections (`{"type": "rejected", "reason": ...}`, then the connection is closed):
 
-- `no-window`: no window, or one without a waiting terminal.
+- `no-window`: no window, or one without a waiting terminal (and, since
+  0.15.1, no dialog can be shown).
+- `too-many`: (since 0.15.1) 3 dialogs on the screen in the last 10 minutes.
 - `busy`: another request is pending (one at a time).
 - `not-local`: the peer address is not private or link-local (IPv4 10/8,
   172.16/12, 192.168/16, 169.254/16; IPv6 fc00::/7 and fe80::/10; an
@@ -271,7 +338,8 @@ terminal on the host, after comparing the codes.
 
 ## Local discovery (since 0.9.0)
 
-While direct access listens, the daemon announces itself on the local
+While direct access listens (since 0.15.1: on another than a loopback
+address), the daemon announces itself on the local
 network over mDNS/DNS-SD (RFC 6762, 6763), so the app can find the host
 again after its address changed. It is on while direct access listens
 (`pvai listen`), unless the owner turned it off (since 0.9.3: `pvai listen
@@ -297,6 +365,12 @@ the announcements; `listening.announce` tells which it is.
   terminal `pvai pair` (not `--link`) waits in it, and removed when the window
   closes, is replaced or is used; the announcement is repeated at each change
   (see "Pairing by comparison code").
+  Since 0.15.1, `to=NAME` is added with `pair=1` while the waiting window was
+  opened with `pvai pair --to NAME`, and goes with it; a window without
+  `--to` has no `to=`. `NAME` (control characters removed, at most 64 bytes)
+  is what the user typed: the name of the computer whose app is asked, not
+  anything that app announced. The app compares it with its own host name
+  (ignoring case, without `.local` or a domain) and sends it nowhere.
 - Interfaces: when direct access is bound to `0.0.0.0` (IPv4 addresses) or
   `::` (all), every interface that is up, multicast-capable, not loopback
   and not point-to-point (VPN and tunnels are left out); when it is bound to
@@ -370,7 +444,10 @@ daemon knows every live one on its host.
     after 120 s of a free screen. A `busy` the screen alone made (no hook said
     so) ends once the screen shows no work for 4 s, unless the transcript's
     running turn line was written after that busy began: older lines (a
-    compaction or command writes no turn end) do not hold it.
+    compaction or command writes no turn end) do not hold it. That holds for
+    a `/compact` the owner typed in the terminal (since 0.15.1): the
+    `SessionStart` hook with source `compact` does not end that screen-made
+    `busy` and no longer keeps it from ending.
     A shell command typed with `!` writes nothing until it ends (Claude
     Code writes its `<bash-input>` and `<bash-stdout>` lines together at
     the end, and nothing at all when it is interrupted), so it stays `busy`
@@ -393,7 +470,7 @@ daemon knows every live one on its host.
     message says `working: true` (a status line above the box, or "esc to
     interrupt" in the footer under it) with a free prompt box for 2 s while the
     session is `idle`, it is `busy`. Prompts queue behind it; `Stop` or any
-    hook takes over, and without one it is `idle` again once the screen has
+    hook (since 0.15.1 except `SessionStart` with source `compact`) takes over, and without one it is `idle` again once the screen has
     shown no work for 4 s. A prompt typed just before the work showed, whose
     typed check fails for any transient reason while `working` is true, goes
     back to the front of the queue and the session is `busy` the same way: no
@@ -980,7 +1057,7 @@ Daemon to app:
 
 | type | fields | meaning |
 |---|---|---|
-| `welcome` | `host`, `user`, `version`, `protocol`, `assistants`, `installed`, `conversations` | answer to a good `hello`; `protocol` (since 0.15.0) the version the daemon speaks (see "Protocol version"); `installedVersion` (since 0.15.0, not to guests) only when the pvai on disk is another version than the running daemon (see "Versions and updates"); `host` is the short hostname; `user` (since 0.5.35) the login name the daemon runs as, which every session runs as too; `assistants` what `start` can start on this host, see "Assistants"; `installed` the version of each, see "Versions and updates"; `conversations: true`: the daemon answers `conversations` and `start.resume`; `peers: true`: it takes `peers`; `forget: true`: it takes `forget`; `logout: true` (since 0.5.39): it takes `logout`; `rename: true` (since 0.5.74): it takes `rename`, an older daemon ignores the request without an answer; `tokenLogin: true`: it takes `login` with `method: "token"` and `set-token`; `effort: true` (since 0.5.82): it takes `effort`, an older daemon ignores the request without an answer; `usageReset: true` (since 0.11.0): it takes `usageReset` (see "Reset credits"); `unqueue: true` (since 0.12.1): sessions list `queue` and the daemon takes `unqueue`; `restore: true` (since 0.12.0, owner devices only): it sends `restorable` and takes `restore` and `restoreDismiss` (see "Restoring sessions after a reboot"); `upload: {maxFile, maxSession}` (since 0.5.83): it takes `upload` (see "Files"), `maxFile` and `maxSession` are the limits in bytes (52428800 and 104857600); `upload.maxProposal` and `upload.maxOutbox` (since 0.6.0, 104857600 and 209715200): the limits for the files of one proposal and of all open proposals together; `proposalFiles: true` (since 0.6.0): `propose` takes `files`, proposals carry `files` and the daemon takes `download` (see "Agent messages" and "Files"); `fetch: {maxFile}` (since 0.6.2): it takes `fetch` (see "Files"), `maxFile` the largest file in bytes (52428800); `demo: true` (since 0.13.0): this is a demo host, see "Demo host"; `share: true` (since 0.7.0, owner devices, loopback, the app socket and the CLI only): it takes the `share` requests (see "Sharing a session"); `guest` (since 0.7.0, a guest's welcome only): `{session, assistant, rights, dialogs, expires, state}`, what the share allows |
+| `welcome` | `host`, `user`, `version`, `protocol`, `assistants`, `installed`, `conversations` | answer to a good `hello`; `protocol` (since 0.15.0) the version the daemon speaks (see "Protocol version"); `installedVersion` (since 0.15.0, not to guests) only when the pvai on disk is another version than the running daemon (see "Versions and updates"); `host` is the short hostname; `user` (since 0.5.35) the login name the daemon runs as, which every session runs as too; `fp`, `fp2` (since 0.15.1, on a direct (TLS) connection only, to owners and guests) the daemon's Ed25519 and P-256 certificate fingerprints, written as in the pairing link and the TXT record, `fp2` left out without a P-256 identity: since they arrive over the authenticated connection (a TXT record is only a claim), an app that pinned one of them may move its pairing to the other; `assistants` what `start` can start on this host, see "Assistants"; `installed` the version of each, see "Versions and updates"; `conversations: true`: the daemon answers `conversations` and `start.resume`; `peers: true`: it takes `peers`; `forget: true`: it takes `forget`; `logout: true` (since 0.5.39): it takes `logout`; `rename: true` (since 0.5.74): it takes `rename`, an older daemon ignores the request without an answer; `tokenLogin: true`: it takes `login` with `method: "token"` and `set-token`; `effort: true` (since 0.5.82): it takes `effort`, an older daemon ignores the request without an answer; `usageReset: true` (since 0.11.0): it takes `usageReset` (see "Reset credits"); `unqueue: true` (since 0.12.1): sessions list `queue` and the daemon takes `unqueue`; `restore: true` (since 0.12.0, owner devices only): it sends `restorable` and takes `restore` and `restoreDismiss` (see "Restoring sessions after a reboot"); `upload: {maxFile, maxSession}` (since 0.5.83): it takes `upload` (see "Files"), `maxFile` and `maxSession` are the limits in bytes (52428800 and 104857600); `upload.maxProposal` and `upload.maxOutbox` (since 0.6.0, 104857600 and 209715200): the limits for the files of one proposal and of all open proposals together; `proposalFiles: true` (since 0.6.0): `propose` takes `files`, proposals carry `files` and the daemon takes `download` (see "Agent messages" and "Files"); `fetch: {maxFile}` (since 0.6.2): it takes `fetch` (see "Files"), `maxFile` the largest file in bytes (52428800); `demo: true` (since 0.13.0): this is a demo host, see "Demo host"; `share: true` (since 0.7.0, owner devices, loopback, the app socket and the CLI only): it takes the `share` requests (see "Sharing a session"); `guest` (since 0.7.0, a guest's welcome only): `{session, assistant, rights, dialogs, expires, state}`, what the share allows |
 | `sessions` | `sessions: [Session]` | the full list, sent after `welcome` and after every change of any session (state, queue, label, start, end); a list equal to the last one sent this way is not repeated |
 | `accepted` | `ref`, `session`, `delivery` | `delivery` is `typed` (went in now) or `queued`; under a `pvai run` of 0.5.15 or later always `queued`, and `delivered` follows once Claude Code has the prompt |
 | `uploaded` | `ref`, `session`, `path`, `name`, `size` | (since 0.5.83) a file is in the session's inbox: `path` absolute, `name` the stored file name; sent on the upload connection and to every app on its main connection (see "Files") |
@@ -1138,6 +1215,9 @@ The flow:
    `rejected` with `already-sent` and typed nowhere. Two apps can release
    the same message before either one's `dismiss` reaches the sender; the
    second one learns from this that it went in, and dismisses it too.
+   Since 0.15.1 a message the session loses before it went in (`dropped`, for
+   example the app's Esc on a hung session) is forgotten again, so that it can
+   be released once more.
 
 **Files with a proposal (since 0.6.0, `welcome.proposalFiles`).** An agent
 can offer files: `pvai propose` sends `files`, an array of absolute paths.
@@ -2171,7 +2251,8 @@ seconds, a duration string (`90s`, `30m`, `12h`, `7d`, `2w`) or the string
 `dialogs` (default false) lets the guest see and answer the session's
 dialogs. Direct access must be on (`pvai listen`); otherwise nothing is made
 and the answer is `rejected` with `reason` `not-listening` and `text`
-`direct access is off; turn it on with pvai listen ADDR`. The answer:
+`direct access is off; turn it on with: pvai listen 127.0.0.1 (this computer only) or pvai listen 0.0.0.0 (also other devices)`
+(the text since 0.15.1). The answer:
 
 ```json
 {"type": "shared", "ref": "s1", "id": "i3f9a01", "session": "w1a2b3c4d", "assistant": "claude", "label": "phi-core",

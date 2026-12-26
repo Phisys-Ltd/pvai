@@ -17,6 +17,7 @@
 #include "files.h"
 #include "skill.h"
 #include "inbox.h"
+#include "confirm.h"
 #include "pairing.h"
 #include "restore.h"
 #include "setup.h"
@@ -44,6 +45,8 @@
 #endif
 
 #include <algorithm>
+#include <array>
+#include <deque>
 #include <chrono>
 #include <climits>
 #include <cstdio>
@@ -410,7 +413,6 @@ constexpr int kMaxTransfersPerDevice = 4;
 constexpr std::size_t kHashSlice = 1024 * 1024;
 // Consecutive lines without a type after which the connection is closed.
 constexpr int kMaxBadMessages = 32;
-constexpr int kDirectPort = 7471;
 constexpr int kPairWindowSeconds = 600;
 constexpr auto kPreAuthDefault = std::chrono::milliseconds(10000);
 // How long a connection may stay unknown (no hello, no login); PVAI_PREAUTH_MS
@@ -441,6 +443,50 @@ constexpr int kMaxWrongProofs = 8;
 constexpr int kMaxRequestsPerAddress = 5;
 constexpr int kMaxRequests = 20; // however many addresses one stranger has
 constexpr std::size_t kCompareLineMax = 256;
+// Dialogs on this computer's screen: any local program can ask for one.
+constexpr int kMaxScreenRequests = 3;
+constexpr auto kScreenRequestSpan = std::chrono::minutes(10);
+
+// The peer address of a program on this computer, exactly: not all of 127/8,
+// and not what isLocalAddress() counts.
+bool isThisComputer(const std::string &address)
+{
+    return address == "127.0.0.1" || address == "::1" || address == "::ffff:127.0.0.1";
+}
+
+// The 4 bytes of an IPv4 (or IPv4-mapped IPv6) address, or none.
+std::optional<std::array<unsigned char, 4>> ipv4Of(const std::string &text)
+{
+    std::array<unsigned char, 4> out{};
+    in_addr v4;
+    in6_addr v6;
+    if (::inet_pton(AF_INET, text.c_str(), &v4) == 1)
+        std::memcpy(out.data(), &v4, 4);
+    else if (::inet_pton(AF_INET6, text.c_str(), &v6) == 1 && IN6_IS_ADDR_V4MAPPED(&v6))
+        std::memcpy(out.data(), v6.s6_addr + 12, 4);
+    else
+        return std::nullopt;
+    return out;
+}
+
+// An address to listen on that only this computer reaches: not announced.
+bool isLoopbackBind(const std::string &address)
+{
+    if (const auto v4 = ipv4Of(address))
+        return (*v4)[0] == 127;
+    in6_addr v6;
+    return ::inet_pton(AF_INET6, address.c_str(), &v6) == 1 && IN6_IS_ADDR_LOOPBACK(&v6);
+}
+
+// Whether 127.0.0.1 is listened on beside `address`: not for a wildcard (it
+// covers it), 127.0.0.1 itself or ::1.
+bool needsLoopbackBeside(const std::string &address)
+{
+    if (const auto v4 = ipv4Of(address))
+        return *v4 != std::array<unsigned char, 4>{0, 0, 0, 0} && *v4 != std::array<unsigned char, 4>{127, 0, 0, 1};
+    in6_addr v6;
+    return ::inet_pton(AF_INET6, address.c_str(), &v6) == 1 && !IN6_IS_ADDR_UNSPECIFIED(&v6) && !IN6_IS_ADDR_LOOPBACK(&v6);
+}
 
 // Private or link-local: where a comparison request may come from. Loopback
 // is not local (SSH reverse tunnels arrive from there); PVAI_TEST_LOOPBACK_LOCAL=1
@@ -574,6 +620,7 @@ struct PairWindow {
     int wrong = 0;                 // wrong proofs so far
     int requests = 0;              // comparison requests shown to the owner
     std::map<std::string, int> requestsFrom{}; // the same, by source address
+    std::string to{};            // `pair --to`: the computer whose app is asked
 };
 
 // A device that asked to pair by comparison code (PROTOCOL.md, "Pairing by
@@ -584,6 +631,8 @@ struct PairAttempt {
     std::chrono::steady_clock::time_point deadline;
     bool appOk = false;
     bool termOk = false;
+    bool screen = false; // asked on this computer's screen: no window, no `pvai pair`
+    pid_t confirmer = 0; // the dialog's process while it runs
 };
 
 // An open invitation to one session (PROTOCOL.md, "Sharing a session"): a
@@ -655,6 +704,7 @@ constexpr std::size_t kMaxPeers = 256;
 
 struct DirectListener {
     int fd = -1;
+    int loopback = -1; // 127.0.0.1 too, beside a single other address
     std::string address;
     int port = 0;
 };
@@ -812,6 +862,7 @@ public:
             fds.push_back({listening(tcpFd_), POLLIN, 0});
             fds.push_back({listening(direct_.fd), POLLIN, 0});
             fds.push_back({listening(appFd_), POLLIN, 0});
+            fds.push_back({listening(direct_.loopback), POLLIN, 0});
             const std::size_t firstBackend = fds.size();
             for (const auto &backend : backends_)
                 fds.push_back({backend->fd(), backend->events(), 0});
@@ -849,7 +900,9 @@ public:
             if (fds[1].revents & POLLIN)
                 step("accept", [&] { accept(tcpFd_, true, true); });
             if (direct_.fd >= 0 && fds[2].fd == direct_.fd && (fds[2].revents & POLLIN))
-                step("direct accept", [&] { acceptDirect(); });
+                step("direct accept", [&] { acceptDirect(direct_.fd); });
+            if (direct_.loopback >= 0 && fds[4].fd == direct_.loopback && (fds[4].revents & POLLIN))
+                step("direct accept", [&] { acceptDirect(direct_.loopback); });
             if (appFd_ >= 0 && fds[3].fd == appFd_ && (fds[3].revents & POLLIN))
                 step("accept", [&] { accept(appFd_, true, false); });
             for (std::size_t i = firstMdns; i < fds.size(); ++i)
@@ -909,6 +962,8 @@ public:
             }
             step("restore tick", [&] { restoreTick(); });
             if (stopping_) {
+                if (attempt_ && attempt_->confirmer > 0)
+                    killConfirmer(attempt_->confirmer);
                 // What was said goes out before the sockets close.
                 const auto until = Clock::now() + std::chrono::seconds(2);
                 for (bool pending = true; pending && Clock::now() < until;) {
@@ -1001,15 +1056,23 @@ public:
                     std::function<void(int status, const std::string &output)> done,
                     const std::vector<std::pair<std::string, std::string>> &env) override
     {
-        int out[2];
-        if (argv.empty() || sys::pipe(out) != 0) {
+        if (startJob(argv, timeout, done, env) < 0)
             done(127, "cannot start");
-            return;
-        }
+    }
+
+    // runProcess()'s child: its pid, or -1 (`done` is not called then).
+    pid_t startJob(const std::vector<std::string> &argv, std::chrono::milliseconds timeout,
+                   const std::function<void(int status, const std::string &output)> &done,
+                   const std::vector<std::pair<std::string, std::string>> &env, bool endWithDaemon = false)
+    {
+        int out[2];
+        if (argv.empty() || sys::pipe(out) != 0)
+            return -1;
         ChildOptions options;
         options.argv = argv;
         options.search = true;
         options.ownGroup = true;
+        options.endWithParent = endWithDaemon;
         options.env = env;
         options.in = Stdio::null();
         options.out = Stdio::descriptor(out[1]);
@@ -1018,12 +1081,29 @@ public:
         sys::close(out[1]);
         if (pid < 0) {
             sys::close(out[0]);
-            done(127, "cannot start");
-            return;
+            return -1;
         }
         setNonBlocking(out[0]);
         setCloseOnExec(out[0]);
-        jobs_.push_back({pid, out[0], {}, Clock::now() + timeout, std::move(done)});
+        jobs_.push_back({pid, out[0], {}, Clock::now() + timeout, done});
+        return pid;
+    }
+
+    // The dialog's process (confirm.h). The one place that starts it; it is
+    // reaped like every job.
+    pid_t startConfirmer(const std::string &program, const std::vector<std::string> &args, std::chrono::milliseconds timeout,
+                         const std::function<void(int status, const std::string &output)> &done)
+    {
+        std::vector<std::string> argv = {program};
+        argv.insert(argv.end(), args.begin(), args.end());
+        return startJob(argv, timeout, done, {}, true);
+    }
+
+    // Its process group, and the process itself in case that is not set yet.
+    static void killConfirmer(pid_t pid)
+    {
+        sys::kill(-pid, SIGKILL);
+        sys::kill(pid, SIGKILL);
     }
 
     // `work` in a forked copy of the daemon: for what takes long and only touches
@@ -2111,6 +2191,13 @@ private:
     json welcomeFor(const Peer &peer)
     {
         json welcome = welcomeBase();
+        // Over the authenticated direct connection both of this daemon's
+        // fingerprints, so an app pinned on one can move to the other.
+        if (peer.ssl && tls_) {
+            welcome["fp"] = tls_->fingerprint();
+            if (!tls_->fingerprint2().empty())
+                welcome["fp2"] = tls_->fingerprint2();
+        }
         if (!peer.guest) {
             welcome["share"] = true;
             if (!installedVersion_.empty())
@@ -2176,9 +2263,19 @@ private:
                     onRevoke(peer, message);
                 else {
                     loadListen();
-                    peer->conn->send({{"type", "listening"}, {"spec", listenSpec_}, {"ok", direct_.fd >= 0 || listenSpec_.empty()},
-                                      {"error", listenSpec_.empty() || direct_.fd >= 0 ? "" : listenError_},
-                                      {"fingerprint", tls_ ? tls_->fingerprint() : ""}, {"fingerprint2", tls_ ? tls_->fingerprint2() : ""}, {"announce", announce_}});
+                    // A default port that is taken is no error: direct access is just off.
+                    const bool busy = defaultBusy_ && direct_.fd < 0;
+                    const std::string spec = busy ? std::string() : listenSpec_;
+                    json answer = {{"type", "listening"}, {"spec", spec}, {"ok", direct_.fd >= 0 || spec.empty()},
+                                   {"error", spec.empty() || direct_.fd >= 0 ? "" : listenError_},
+                                   {"fingerprint", tls_ ? tls_->fingerprint() : ""}, {"fingerprint2", tls_ ? tls_->fingerprint2() : ""}, {"announce", announce_}};
+                    if (listenDefault_)
+                        answer["default"] = true;
+                    if (busy)
+                        answer["defaultBusy"] = listenSpec_;
+                    if (direct_.loopback >= 0)
+                        answer["loopback"] = true;
+                    peer->conn->send(answer);
                     peer->conn->closeAfterFlush();
                 }
                 return;
@@ -3095,9 +3192,8 @@ private:
         prompt.agent = !header.empty();
         prompt.origin = originOf(*peer);
         prompt.files = std::move(files);
-        const std::string typedText = prompt.text;
-        const std::vector<std::string> typedFiles = prompt.files;
-        const bool typed = session->prompt(std::move(prompt));
+        prompt.released = released;
+        // Before the session has it: a prompt it loses at once is forgotten again.
         if (!released.empty()) {
             releasedSet_.insert(released);
             releasedOrder_.push_back(released);
@@ -3106,10 +3202,19 @@ private:
                 releasedOrder_.pop_front();
             }
         }
+        const std::string typedText = prompt.text;
+        const std::vector<std::string> typedFiles = prompt.files;
+        const bool typed = session->prompt(std::move(prompt));
         if (peer->guest)
             noteGuestPrompt(peer, *session, typedText, typedFiles);
         peer->conn->send({{"type", "accepted"}, {"ref", ref}, {"session", id},
                           {"delivery", typed && !session->confirmsDelivery() ? "typed" : "queued"}});
+    }
+
+    void forgetReleased(const std::string &key) override
+    {
+        if (releasedSet_.erase(key))
+            std::erase(releasedOrder_, key);
     }
 
     // Which agent message a released prompt is: its sender and proposal id
@@ -4077,12 +4182,17 @@ private:
     }
 
     // ~/.config/pvai/listen: "ADDR:PORT" (IPv6 as [ADDR]:PORT) or off, and
-    // no-announce (see ListenSetting); absent: off, announce. Read again on
-    // every `listen` request, so a change needs no restart.
+    // no-announce (see ListenSetting); nothing chosen: this computer only (the
+    // demo host: off). Read again on every `listen` request, so a change needs
+    // no restart.
     void loadListen()
     {
         const ListenSetting setting = readListenSetting(configDir() + "/listen");
-        const std::string &spec = setting.spec;
+        const bool byDefault = setting.spec.empty() && !setting.off && !demo_;
+        const std::string spec = byDefault ? defaultListenSpec(port_) : setting.spec;
+        listenDefault_ = byDefault && !spec.empty();
+        if (!listenDefault_)
+            defaultBusy_ = false;
         announce_ = setting.announce && !demo_; // the demo host is never announced on the network
         if (spec == listenSpec_ && (spec.empty() || direct_.fd >= 0)) {
             announceNow(); // only the announce flag may have changed
@@ -4092,6 +4202,10 @@ private:
         if (direct_.fd >= 0) {
             sys::close(direct_.fd);
             direct_.fd = -1;
+            if (direct_.loopback >= 0) {
+                sys::close(direct_.loopback);
+                direct_.loopback = -1;
+            }
             mdns_.stop();
             logLine("direct access off" + (listenSpec_.empty() ? "" : " (was " + listenSpec_ + ")"));
         }
@@ -4116,7 +4230,12 @@ private:
         }
         direct_.fd = listenAny(address, port);
         if (direct_.fd < 0) {
-            if (errno == EADDRINUSE) {
+            if (errno == EADDRINUSE && listenDefault_) {
+                listenError_ = "port " + std::to_string(port) + " on " + address + " is in use";
+                if (!defaultBusy_)
+                    logLine("direct access (default, this computer only): " + listenError_ + "; not listening");
+                defaultBusy_ = true;
+            } else if (errno == EADDRINUSE) {
                 const std::string shown = address.find(':') == std::string::npos ? address : "[" + address + "]";
                 listenError_ = "port " + std::to_string(port) + " on " + address + " is in use (another user's daemon?); choose another port with pvai listen "
                                + shown + ":PORT";
@@ -4130,7 +4249,16 @@ private:
         setNonBlocking(direct_.fd);
         direct_.address = address;
         direct_.port = port;
+        defaultBusy_ = false;
         logLine("direct access on " + spec + ", fingerprint " + tls_->fingerprint() + ", P-256 fingerprint " + (tls_->fingerprint2().empty() ? std::string("none") : tls_->fingerprint2()));
+        // The app on this computer finds the host at 127.0.0.1 whatever single address was chosen.
+        if (needsLoopbackBeside(address)) {
+            direct_.loopback = listenAny("127.0.0.1", port);
+            if (direct_.loopback < 0)
+                logLine("direct access: cannot also listen on 127.0.0.1:" + std::to_string(port) + ": " + std::strerror(errno));
+            else
+                setNonBlocking(direct_.loopback);
+        }
         announceNow();
     }
 
@@ -4138,25 +4266,36 @@ private:
     // announcing is on; off (with the goodbye) otherwise. Already running stays as it is.
     void announceNow()
     {
-        if (direct_.fd < 0 || !announce_) {
+        if (direct_.fd < 0 || !announce_ || isLoopbackBind(direct_.address)) {
             if (mdns_.active())
                 logLine("mdns: announcing off");
             mdns_.stop();
-        } else if (!mdns_.active() || announcedPair_ != pairAnnounced()) {
+        } else if (!mdns_.active() || announcedPair_ != pairAnnounced() || announcedTo_ != pairAnnouncedTo()) {
             if (!mdns_.active())
                 logLine("announcing on the local network");
             announcedPair_ = pairAnnounced();
-            mdns_.start(mdns::makeService(hostName(), direct_.port, tls_->fingerprint(), tls_->fingerprint2(), kVersion, announcedPair_), direct_.address);
+            announcedTo_ = pairAnnouncedTo();
+            mdns_.start(mdns::makeService(hostName(), direct_.port, tls_->fingerprint(), tls_->fingerprint2(), kVersion, announcedPair_, announcedTo_),
+                        direct_.address);
         }
     }
 
     // `pair=1` in the TXT record: a window is open and a `pvai pair` waits in it.
     bool pairAnnounced() const { return window_ && window_->waiter && Clock::now() < window_->until; }
+    // `to=`, while that is so.
+    std::string pairAnnouncedTo() const { return pairAnnounced() ? window_->to : std::string(); }
+
+    // The label a paired device is stored under: in a window of `pair --to` the
+    // computer's name goes with what the app calls itself.
+    std::string deviceLabel(const std::string &name) const
+    {
+        return window_ && !window_->to.empty() ? cleanName(name + " (" + window_->to + ")") : name;
+    }
 
     // The window ends: a request in it is refused, the announcement follows.
     void closeWindow()
     {
-        if (attempt_) {
+        if (attempt_ && !attempt_->screen) {
             const PairAttempt gone = *attempt_;
             attempt_.reset();
             if (Peer *app = peerBySerial(gone.app)) {
@@ -4251,6 +4390,13 @@ private:
     // Whether the address of the handshake being stepped is blocked: admit()
     // runs inside that step and gets only the certificate.
     bool admitBlocked_ = false;
+    bool admitScreen_ = false; // the same: it may ask on the screen
+
+    // Whether a device at `address` may ask to pair without a window.
+    bool mayAskOnScreen(const std::string &address) const
+    {
+        return !demo_ && isThisComputer(address) && confirmerAvailable();
+    }
 
     // In the handshake: a paired device, or, from an address that is not
     // blocked, anyone while a window is open.
@@ -4260,7 +4406,7 @@ private:
             admitted_ = {print, *device, Clock::now()};
             return true;
         }
-        return !admitBlocked_ && ((window_ && Clock::now() < window_->until) || invitesOpen());
+        return !admitBlocked_ && ((window_ && Clock::now() < window_->until) || invitesOpen() || admitScreen_);
     }
 
     static std::string peerAddress(const sockaddr_storage &address)
@@ -4273,13 +4419,13 @@ private:
         return text;
     }
 
-    void acceptDirect()
+    void acceptDirect(int listener)
     {
         sockaddr_storage from{};
         socklen_t length = sizeof from;
-        const int fd = sys::accept(direct_.fd, reinterpret_cast<sockaddr *>(&from), &length);
+        const int fd = sys::accept(listener, reinterpret_cast<sockaddr *>(&from), &length);
         if (fd < 0) {
-            pauseOnFdLimit(direct_.fd);
+            pauseOnFdLimit(listener);
             return;
         }
         const std::string address = peerAddress(from);
@@ -4290,7 +4436,10 @@ private:
             return;
         }
         keepAlive(fd);
-        handshakes_.push_back({std::make_unique<TlsAccept>(tls_->context(), fd), address, Clock::now() + preAuth()});
+        auto accept = std::make_unique<TlsAccept>(tls_->context(), fd);
+        if (mayAskOnScreen(address))
+            accept->offerScreen();
+        handshakes_.push_back({std::move(accept), address, Clock::now() + preAuth()});
     }
 
     // A refused direct access: the daemon's log, and one line for fail2ban
@@ -4330,6 +4479,7 @@ private:
     void stepHandshake(Handshake &h)
     {
         admitBlocked_ = lockout_.blocked(h.address, Clock::now());
+        admitScreen_ = mayAskOnScreen(h.address);
         switch (h.accept->step()) {
         case TlsAccept::Step::Again:
             return;
@@ -4341,6 +4491,12 @@ private:
                                : error.find("did not return a certificate") != std::string::npos || error.find("certificate required") != std::string::npos
                                    ? "no client certificate"
                                    : "handshake failed";
+            // A program on this computer that only looks whether pvai answers
+            // (no certificate, nothing sent) is no failure.
+            if (std::strcmp(reason, "no client certificate") == 0 && isThisComputer(h.address)) {
+                h.done = true;
+                return;
+            }
             directFailure(h.address, reason, error);
             h.done = true;
             return;
@@ -4375,7 +4531,7 @@ private:
                 Devices(devicesPath()).seen(print, unixNow());
             logLine(h.address + ": login of \"" + device->name + "\""
                     + (device->guest ? " (guest of " + device->guest->session + ")" : std::string()));
-        } else if ((window_ && Clock::now() < window_->until) || invitesOpen()) {
+        } else if ((window_ && Clock::now() < window_->until) || invitesOpen() || mayAskOnScreen(h.address)) {
             peer->pairing = print;
             peer->deadline = h.deadline;
             peer->conn->setMaxLine(kPairLineMax);
@@ -4436,16 +4592,17 @@ private:
             return;
         }
         const unsigned long long waiter = window_->waiter;
+        const std::string label = deviceLabel(request->name);
         closeWindow();
-        if (!Devices(devicesPath()).add({peer->pairing, request->name, unixNow(), 0, std::nullopt})) {
-            logLine(peer->address + ": pairing \"" + request->name + "\" failed: cannot write " + devicesPath());
+        if (!Devices(devicesPath()).add({peer->pairing, label, unixNow(), 0, std::nullopt})) {
+            logLine(peer->address + ": pairing \"" + label + "\" failed: cannot write " + devicesPath());
             peer->conn->send({{"type", "error"}, {"code", "save-failed"}, {"text", "the device list could not be written"}});
             notifyWaiter(waiter, {{"type", "error"}, {"code", "save-failed"}, {"text", "the device list could not be written"}});
             return;
         }
         peer->conn->send({{"type", "paired"}, {"host", hostName()}, {"fingerprint", peer->pairing}});
-        logLine(peer->address + ": paired \"" + request->name + "\" " + peer->pairing);
-        notifyWaiter(waiter, {{"type", "pair-done"}, {"device", request->name}, {"fingerprint", peer->pairing}});
+        logLine(peer->address + ": paired \"" + label + "\" " + peer->pairing);
+        notifyWaiter(waiter, {{"type", "pair-done"}, {"device", label}, {"fingerprint", peer->pairing}});
     }
 
     // The code has 128 bits: the limit only ends a flood.
@@ -4466,6 +4623,12 @@ private:
             rejectUnnumbered(peer, reason);
             peer->conn->closeAfterFlush();
         };
+        // From this computer the dialog on the screen is the way, also while a
+        // `pvai pair` waits: its window is for other devices.
+        if (mayAskOnScreen(peer->address)) {
+            askOnScreen(peer, message);
+            return;
+        }
         Peer *terminal = window_ && window_->waiter && Clock::now() < window_->until ? peerBySerial(window_->waiter) : nullptr;
         if (!terminal) {
             refuse("no-window");
@@ -4503,6 +4666,66 @@ private:
         logLine(peer->address + ": asks to pair as \"" + name + "\" by comparison code");
     }
 
+    // A comparison request from this computer: a dialog on the screen stands in
+    // for the terminal (confirm.h). No window.
+    void askOnScreen(Peer *peer, const json &message)
+    {
+        auto refuse = [&](const char *reason) {
+            rejectUnnumbered(peer, reason);
+            peer->conn->closeAfterFlush();
+        };
+        if (attempt_) {
+            refuse("busy");
+            return;
+        }
+        const std::string code = peer->ssl ? pairCompareCode(peer->ssl) : std::string();
+        if (code.empty()) {
+            refuse("no-window");
+            return;
+        }
+        const auto now = Clock::now();
+        while (!screenRequests_.empty() && now - screenRequests_.front() >= kScreenRequestSpan)
+            screenRequests_.pop_front();
+        if (screenRequests_.size() >= static_cast<std::size_t>(kMaxScreenRequests)) {
+            refuse("too-many");
+            logLine(peer->address + ": too many comparison requests asked on the screen");
+            return;
+        }
+        screenRequests_.push_back(now);
+        const std::string name = cleanName(stringAt(message, "name"));
+        const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(compareTime() + std::chrono::milliseconds(999));
+        attempt_ = PairAttempt{peer->serial, name, code, peer->address, now + compareTime(), false, false, true};
+        peer->deadline = attempt_->deadline + std::chrono::seconds(5);
+        peer->conn->setMaxLine(kCompareLineMax);
+        // `user`: another user's app on this computer reaches this daemon too.
+        peer->conn->send({{"type", "pair-compare"}, {"code", code}, {"seconds", seconds.count()}, {"user", userName()}});
+        logLine(peer->address + ": asks to pair as \"" + name + "\" by comparison code (asked on the screen)");
+        const ConfirmerCommand command = confirmerCommand(exe_, name, code, seconds.count());
+        const unsigned long long app = peer->serial;
+        const pid_t pid = startConfirmer(command.program, command.args, compareTime() + std::chrono::seconds(5),
+                                         [this, app](int status, const std::string &) { onScreenAnswer(app, status); });
+        if (pid < 0)
+            refuseAttempt("denied");
+        else
+            attempt_->confirmer = pid;
+    }
+
+    // The dialog's process ended: 0 allows.
+    void onScreenAnswer(unsigned long long app, int status)
+    {
+        if (!attempt_ || !attempt_->screen || attempt_->app != app)
+            return; // the attempt ended first
+        attempt_->confirmer = 0;
+        if (Clock::now() >= attempt_->deadline) {
+            refuseAttempt("timeout");
+        } else if (status != 0) {
+            refuseAttempt("denied");
+        } else {
+            attempt_->termOk = true;
+            completeAttempt();
+        }
+    }
+
     // The device's one answer: confirm, or anything else (cancel).
     void onCompareAnswer(Peer *peer, const std::string &type)
     {
@@ -4518,7 +4741,7 @@ private:
     // The waiting `pvai pair`'s answer.
     void onTerminalAnswer(Peer *peer, bool accept, const std::string &code)
     {
-        if (!attempt_ || !window_ || window_->waiter != peer->serial || attempt_->termOk)
+        if (!attempt_ || attempt_->screen || !window_ || window_->waiter != peer->serial || attempt_->termOk)
             return;
         // Typed for a request that has ended meanwhile: not for the next one.
         if (!code.empty() && !sameSecret(code, attempt_->code))
@@ -4539,25 +4762,31 @@ private:
         const PairAttempt done = *attempt_;
         attempt_.reset();
         Peer *app = peerBySerial(done.app);
-        const unsigned long long waiter = window_ ? window_->waiter : 0;
+        // Asked on the screen: an open window and its `pvai pair` are not concerned.
+        const unsigned long long waiter = !done.screen && window_ ? window_->waiter : 0;
+        auto endWindow = [&] {
+            if (!done.screen)
+                closeWindow();
+        };
         if (!app) {
-            closeWindow();
+            endWindow();
             return;
         }
-        if (!Devices(devicesPath()).add({app->pairing, done.name, unixNow(), 0, std::nullopt})) {
-            logLine(done.address + ": pairing \"" + done.name + "\" failed: cannot write " + devicesPath());
+        const std::string label = done.screen ? done.name : deviceLabel(done.name);
+        if (!Devices(devicesPath()).add({app->pairing, label, unixNow(), 0, std::nullopt})) {
+            logLine(done.address + ": pairing \"" + label + "\" failed: cannot write " + devicesPath());
             const json failure = {{"type", "error"}, {"code", "save-failed"}, {"text", "the device list could not be written"}};
             app->conn->send(failure);
             app->conn->closeAfterFlush();
-            closeWindow();
+            endWindow();
             notifyWaiter(waiter, failure);
             return;
         }
         app->conn->send({{"type", "paired"}, {"host", hostName()}, {"fingerprint", app->pairing}});
         app->conn->closeAfterFlush();
-        logLine(done.address + ": paired \"" + done.name + "\" " + app->pairing + " by comparison code");
-        closeWindow();
-        notifyWaiter(waiter, {{"type", "pair-done"}, {"device", done.name}, {"fingerprint", app->pairing}});
+        logLine(done.address + ": paired \"" + label + "\" " + app->pairing + " by comparison code");
+        endWindow();
+        notifyWaiter(waiter, {{"type", "pair-done"}, {"device", label}, {"fingerprint", app->pairing}});
     }
 
     // The request ends without a pairing: reason is denied (the terminal said
@@ -4569,13 +4798,15 @@ private:
             return;
         const PairAttempt gone = *attempt_;
         attempt_.reset();
+        if (gone.confirmer > 0)
+            killConfirmer(gone.confirmer);
         if (reason != "cancelled")
             if (Peer *app = peerBySerial(gone.app)) {
                 rejectUnnumbered(app, reason);
                 app->conn->closeAfterFlush();
             }
         logLine(gone.address + ": comparison request ended: " + reason);
-        if (!window_)
+        if (gone.screen || !window_)
             return;
         if (Peer *terminal = window_->waiter ? peerBySerial(window_->waiter) : nullptr)
             terminal->conn->send({{"type", "pair-denied"}, {"reason", reason}});
@@ -4609,13 +4840,27 @@ private:
     void onPairOpen(Peer *peer, const json &message)
     {
         if (direct_.fd < 0 || !tls_) {
-            peer->conn->send({{"type", "error"}, {"code", "not-listening"}, {"text", "pvai listen first"}});
+            peer->conn->send({{"type", "error"}, {"code", "not-listening"}, {"text", kNotListening}});
             peer->conn->closeAfterFlush();
             return;
         }
         int linkPort = direct_.port;
         if (!linkPortOf(message, linkPort)) {
             peer->conn->send({{"type", "error"}, {"code", "bad-request"}, {"text", "port must be an integer from 1 to 65535"}});
+            peer->conn->closeAfterFlush();
+            return;
+        }
+        const std::string given = message.value("to", "");
+        const std::string to = oneLine(given, kDeviceNameMax);
+        if (!given.empty() && to.empty()) {
+            peer->conn->send({{"type", "error"}, {"code", "bad-request"}, {"text", "to is no name"}});
+            peer->conn->closeAfterFlush();
+            return;
+        }
+        // Loopback is not announced: no app could see the name.
+        const bool thisComputerOnly = isLoopbackBind(direct_.address) && direct_.loopback < 0;
+        if (!to.empty() && thisComputerOnly) {
+            peer->conn->send({{"type", "error"}, {"code", "loopback-only"}, {"text", kLoopbackOnly}});
             peer->conn->closeAfterFlush();
             return;
         }
@@ -4630,11 +4875,19 @@ private:
         const std::string name = message.value("name", "").empty() ? hostName() : message.value("name", "");
         window_ = PairWindow{pairCode(), Clock::now() + std::chrono::seconds(ttl),
                              message.value("wait", false) ? peer->serial : 0};
+        window_->to = window_->waiter ? to : std::string();
         if (window_->waiter)
             peer->deadline.reset(); // the waiter stays as long as the window does, not just the pre-login time
-        peer->conn->send({{"type", "pair-window"},
-                          {"link", pairLink(host, linkPort, tls_->fingerprint(), tls_->fingerprint2(), window_->code, name)},
-                          {"seconds", ttl}});
+        json opened = {{"type", "pair-window"},
+                       {"link", pairLink(host, linkPort, tls_->fingerprint(), tls_->fingerprint2(), window_->code, name)},
+                       {"seconds", ttl}};
+        if (thisComputerOnly)
+            opened["thisComputerOnly"] = true;
+        if (!window_->to.empty()) {
+            opened["to"] = window_->to;
+            opened["announce"] = announce_;
+        }
+        peer->conn->send(opened);
         if (!window_->waiter)
             peer->conn->closeAfterFlush();
         announceNow();
@@ -5394,7 +5647,7 @@ private:
                 if (!message["new"].is_string() || message["new"].get<std::string>() != "demo" || !demo_)
                     return reject("unknown-assistant", "share --new takes the assistant demo, which a daemon started with --demo has");
                 if (direct_.fd < 0 || !tls_)
-                    return reject("not-listening", "direct access is off; turn it on with pvai listen ADDR");
+                    return reject("not-listening", kNotListening);
                 ShareOpts opts;
                 std::string text;
                 if (const std::string reason = parseShareOpts(message, opts, text); !reason.empty())
@@ -5431,7 +5684,7 @@ private:
             if (!target)
                 return reject("unknown-session");
             if (direct_.fd < 0 || !tls_)
-                return reject("not-listening", "direct access is off; turn it on with pvai listen ADDR");
+                return reject("not-listening", kNotListening);
             ShareOpts opts;
             std::string text;
             if (const std::string reason = parseShareOpts(message, opts, text); !reason.empty())
@@ -5707,6 +5960,9 @@ private:
 
     // Direct access
     std::string listenSpec_;
+    bool listenDefault_ = false; // listenSpec_ is the default, nothing was chosen
+    bool defaultBusy_ = false;   // and its port is taken
+    std::deque<std::chrono::steady_clock::time_point> screenRequests_; // dialogs started lately
     bool announce_ = true; // the stored setting: announce on the local network while direct access listens
     DirectListener direct_;
     std::unique_ptr<TlsServer> tls_;
@@ -5714,6 +5970,7 @@ private:
     std::optional<PairWindow> window_;
     std::optional<PairAttempt> attempt_;
     bool announcedPair_ = false; // the TXT record in the air carries pair=1
+    std::string announcedTo_;    // and this to=
     Lockout lockout_;
 
     // Sharing a session: open invitations, the guests (the devices that have
@@ -5825,7 +6082,7 @@ int runDaemon(int port, bool demo, const std::string &listen)
         // `--listen` (since 0.13.0) is `pvai listen ADDR[:PORT] --no-announce` made by the daemon itself, so a
         // container needs no second command: the key is made when missing, the setting is kept for the next start.
         ListenSetting setting;
-        setting.spec = listen.find(':') == std::string::npos ? listen + ":7471" : listen;
+        setting.spec = listen.find(':') == std::string::npos ? listen + ":" + std::to_string(kDirectPort) : listen;
         setting.announce = false;
         if (serverIdentity().fingerprint.empty() || !writeListenSetting(configDir() + "/listen", setting)) {
             std::fprintf(stderr, "pvai daemon: cannot make the server key or write the listen setting in %s\n", configDir().c_str());

@@ -132,6 +132,9 @@ bool sideOverlayShown(const Screen &screen, const std::string &text = std::strin
 // the screen shows no prompt box.
 int promptLinesShown(const Screen &screen, const std::string &text);
 
+// Whether `row` is such a status line: the glyph in the first column, "\xE2\x80\xA6 (" after it.
+bool statusLine(const std::string &row);
+
 // Claude Code works (a turn or a compaction runs): a status line above the
 // prompt box such as "✻ Compacting conversation… (0s)" or "· Thinking… (4s
 // · ↓ 257 tokens)", an ellipsis followed by " (".

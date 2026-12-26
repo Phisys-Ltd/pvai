@@ -113,7 +113,8 @@ std::string targetName(const std::string &host)
     return label("pvai-" + host) + ".local.";
 }
 
-Service makeService(const std::string &host, int port, const std::string &fingerprint, const std::string &fingerprint2, const std::string &version, bool pair)
+Service makeService(const std::string &host, int port, const std::string &fingerprint, const std::string &fingerprint2, const std::string &version, bool pair,
+                    const std::string &to)
 {
     Service s;
     s.instance = instanceName(host, port);
@@ -124,6 +125,8 @@ Service makeService(const std::string &host, int port, const std::string &finger
         s.txt.insert(s.txt.begin() + 2, {"fp2", fingerprint2});
     if (pair)
         s.txt.emplace_back("pair", "1");
+    if (pair && !to.empty())
+        s.txt.emplace_back("to", to);
     return s;
 }
 

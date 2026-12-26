@@ -143,6 +143,16 @@ int main()
             return false;
         };
         check(!has(service) && has(mdns::makeService("taifun", 7471, "ABCDEFGH23456723", "", "0.9.6", true)), "TXT pair=1 only when asked");
+        auto to = [](const mdns::Service &s) {
+            for (const auto &kv : s.txt)
+                if (kv.first == "to")
+                    return kv.second;
+            return std::string("(none)");
+        };
+        check(to(mdns::makeService("taifun", 7471, "ABCDEFGH23456723", "", "0.15.1", true, "M4")) == "M4"
+                  && to(mdns::makeService("taifun", 7471, "ABCDEFGH23456723", "", "0.15.1", true)) == "(none)"
+                  && to(mdns::makeService("taifun", 7471, "ABCDEFGH23456723", "", "0.15.1", false, "M4")) == "(none)",
+              "TXT to= only with pair=1 and a name");
     }
 
     // The announcement, parsed back.

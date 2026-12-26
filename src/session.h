@@ -34,6 +34,7 @@ struct Prompt {
     int returnFailures = 0; // Returns Claude Code did not take for it: the second one drops it
     std::uint64_t id = 0; // pvai's number for a prompt ("q<id>" in `queue`, for `unqueue`); Session::prompt gives every prompt one, a kept prompt brings its own
     std::string origin; // who sent it: the device's fingerprint, "owner" for this host's own clients; empty for a prompt of the daemon itself
+    std::string released; // an agent message's key (sender and proposal), taken once unless it is lost
 };
 
 struct StartRequest {
@@ -66,6 +67,8 @@ public:
                             std::function<void(int status, const std::string &output)> done,
                             const std::vector<std::pair<std::string, std::string>> &env = {}) = 0;
     virtual void log(const std::string &text) = 0;
+    // A released agent message (Prompt::released) was lost before it went in.
+    virtual void forgetReleased(const std::string &) {}
     // An id for a new Claude Code session ("w" and eight hex digits) that is
     // not in use.
     virtual std::string newSessionId() = 0;

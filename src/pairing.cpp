@@ -357,6 +357,14 @@ void Lockout::prune(Clock::time_point now)
     });
 }
 
+std::string defaultListenSpec(int appPort)
+{
+    const int port = appPort == kDefaultPort ? kDirectPort : appPort + 1;
+    if (appPort <= 0 || port > 65535)
+        return {};
+    return "127.0.0.1:" + std::to_string(port);
+}
+
 ListenSetting parseListenSetting(std::string_view text)
 {
     ListenSetting setting;
@@ -367,20 +375,25 @@ ListenSetting parseListenSetting(std::string_view text)
         const std::string word = line.substr(at, end - at);
         if (word == "no-announce")
             setting.announce = false;
-        else if (word != "off" && setting.spec.empty())
+        else if (word == "off")
+            setting.off = true;
+        else if (setting.spec.empty())
             setting.spec = word;
         at = line.find_first_not_of(" \t", end);
         if (at == std::string::npos)
             break;
     }
+    if (!setting.spec.empty())
+        setting.off = false;
     return setting;
 }
 
 std::string formatListenSetting(const ListenSetting &setting)
 {
-    if (setting.spec.empty() && setting.announce)
-        return {};
-    return (setting.spec.empty() ? "off" : setting.spec) + (setting.announce ? "" : " no-announce") + "\n";
+    const std::string spec = !setting.spec.empty() ? setting.spec : setting.off ? "off" : "";
+    if (spec.empty())
+        return setting.announce ? "" : "no-announce\n";
+    return spec + (setting.announce ? "" : " no-announce") + "\n";
 }
 
 ListenSetting readListenSetting(const std::string &path)

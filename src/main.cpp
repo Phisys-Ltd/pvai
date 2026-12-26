@@ -1,6 +1,7 @@
 #include "codex.h"
 #include "files.h"
 #include "common.h"
+#include "confirm.h"
 #include "inbox.h"
 #include "inbox_trust.h"
 #include "pairing.h"
@@ -18,6 +19,7 @@
 #include "sys.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <climits>
 #include <cstdlib>
@@ -62,8 +64,10 @@ const char *kUsage =
     "                                                  direct access without ssh (TLS, port 7471), or show it;\n"
     "                                                  the host is announced on the local network (mDNS) unless --no-announce\n"
     "       pvai announce [on | off]                   announce the host on the local network, or not; shows it without an argument\n"
-    "       pvai pair [--name N] [--host H] [--port N] [--link]\n"
-    "                                                  let one device pair within 10 minutes (link and QR code)\n"
+    "       pvai pair [--name N] [--host H] [--port N] [--link | --to NAME]\n"
+    "                                                  let one device pair within 10 minutes (link and QR code); --to also asks\n"
+    "                                                  the PhiVoice AI app on the computer named NAME (its host name) to pair;\n"
+    "                                                  on a terminal it first asks who it is for while nothing is chosen (listen)\n"
     "       pvai devices                               list paired devices\n"
     "       pvai revoke NAME|FINGERPRINT               remove a paired device and close its connections\n"
     "       pvai share SESSION [--name N] [--host H] [--port N] [--ttl DURATION|none] [--dialogs] [--link]\n"
@@ -865,7 +869,7 @@ static const char *announceText(bool announce)
 // `pvai announce [on | off]` (announceOnly): both keep one setting in
 // ~/.config/pvai/listen (ListenSetting) and ask the daemon to read it.
 // Without a flag the announce setting stays as it is.
-int runListen(const std::vector<std::string> &args, bool announceOnly)
+int runListen(const std::vector<std::string> &args, bool announceOnly, bool quiet = false)
 {
     const std::string path = configDir() + "/listen";
     ListenSetting setting = readListenSetting(path);
@@ -877,7 +881,8 @@ int runListen(const std::vector<std::string> &args, bool announceOnly)
             setting.announce = arg == "--announce";
         } else if (!announceOnly && !specGiven && !arg.empty() && arg[0] != '-') {
             specGiven = true;
-            if (arg == "off") {
+            setting.off = arg == "off";
+            if (setting.off) {
                 setting.spec.clear();
             } else {
                 setting.spec = arg;
@@ -907,17 +912,21 @@ int runListen(const std::vector<std::string> &args, bool announceOnly)
         std::printf("%s\n", announceText(setting.announce));
         return 0;
     }
-    if (!write && setting.spec.empty()) {
-        std::printf("direct access is off\n%s\n", announceText(setting.announce));
-        return 0;
-    }
-    if (!write) {
-        const Identity identity = serverIdentity();
-        std::printf("direct access on %s\nfingerprint %s\n%s%s\n", setting.spec.c_str(), identity.fingerprint.c_str(),
-                    identity.fingerprint2.empty() ? "" : ("fingerprint2 " + identity.fingerprint2 + "\n").c_str(),
-                    announceText(setting.announce));
-        return 0;
-    }
+    // What `listen` shows: the address, how it came to be, the fingerprints.
+    auto show = [](const std::string &spec, bool byDefault, bool loopback, const std::string &fingerprint,
+                   const std::string &fingerprint2, bool announce) {
+        std::printf("direct access on %s%s%s\nfingerprint %s\n%s%s\n", spec.c_str(), loopback ? " and 127.0.0.1" : "",
+                    byDefault ? " (default: this computer only)" : "", fingerprint.c_str(),
+                    fingerprint2.empty() ? "" : ("fingerprint2 " + fingerprint2 + "\n").c_str(), announceText(announce));
+    };
+    auto showOff = [](const std::string &busy, bool announce) {
+        if (busy.empty())
+            std::printf("%s\n%s\n", kNotListening, announceText(announce));
+        else
+            std::printf("direct access is off: %s, the default, is in use (another user's daemon?)\n"
+                        "choose another port with pvai listen ADDR:PORT\n%s\n",
+                        busy.c_str(), announceText(announce));
+    };
     bool ok = false;
     const int status = adminRequest({{"type", "listen"}}, startDaemon, [&](const json &answer) {
         ok = answer.value("ok", false);
@@ -925,12 +934,13 @@ int runListen(const std::vector<std::string> &args, bool announceOnly)
         const bool announce = answer.value("announce", true);
         if (announceOnly)
             std::printf("%s\n", announceText(announce));
+        else if (quiet && ok)
+            return true;
         else if (spec.empty())
-            std::printf("direct access is off\n%s\n", announceText(announce));
+            showOff(answer.value("defaultBusy", ""), announce);
         else if (ok)
-            std::printf("direct access on %s\nfingerprint %s\n%s%s\n", spec.c_str(), answer.value("fingerprint", "").c_str(),
-                        answer.value("fingerprint2", "").empty() ? "" : ("fingerprint2 " + answer.value("fingerprint2", "") + "\n").c_str(),
-                        announceText(announce));
+            show(spec, answer.value("default", false), answer.value("loopback", false), answer.value("fingerprint", ""),
+                 answer.value("fingerprint2", ""), announce);
         else if (const std::string why = answer.value("error", ""); !why.empty())
             std::fprintf(stderr, "pvai: the daemon cannot listen on %s: %s (see %s/daemon.log)\n", spec.c_str(), why.c_str(),
                          runtimeDir().c_str());
@@ -939,10 +949,27 @@ int runListen(const std::vector<std::string> &args, bool announceOnly)
                          runtimeDir().c_str());
         return true;
     });
+    if (status < 0 && !write) { // no daemon: what it will do when it starts
+        std::string spec = setting.spec;
+        const bool byDefault = spec.empty() && !setting.off;
+        if (byDefault) {
+            const char *env = std::getenv("PVAI_PORT");
+            spec = defaultListenSpec(env ? std::atoi(env) : kDefaultPort);
+        }
+        if (spec.empty()) {
+            showOff({}, setting.announce);
+        } else {
+            const Identity identity = serverIdentity();
+            show(spec, byDefault, false, identity.fingerprint, identity.fingerprint2, setting.announce);
+        }
+        return 0;
+    }
     if (status < 0) {
         std::printf("saved; the daemon picks it up when it starts\n");
         return 0;
     }
+    if (!write)
+        return status == 0 ? 0 : 1;
     return status == 0 && (ok || announceOnly) ? 0 : 1;
 }
 
@@ -992,13 +1019,23 @@ int missingValue(const char *verb, const std::string &option)
     return 2;
 }
 
+// For the commands that do not start a daemon themselves.
+const char *const kNoDaemonHint = "no daemon is running; `pvai install-service` starts it now and after every boot, "
+                                  "`pvai run` starts it with a session";
+
 int runPair(const std::vector<std::string> &args)
 {
     json request = {{"type", "pair-open"}, {"wait", true}};
-    bool linkOnly = false;
+    bool linkOnly = false, toGiven = false;
+    std::string to;
     for (std::size_t i = 0; i < args.size(); ++i) {
         if (args[i] == "--link")
             linkOnly = true;
+        else if (args[i] == "--to" && i + 1 < args.size()) {
+            toGiven = true;
+            to = oneLine(args[++i], kDeviceNameMax);
+        } else if (args[i] == "--to")
+            return missingValue("pair", args[i]);
         else if (args[i] == "--name" && i + 1 < args.size())
             request["name"] = args[++i];
         else if (args[i] == "--host" && i + 1 < args.size())
@@ -1016,9 +1053,16 @@ int runPair(const std::vector<std::string> &args)
             return 1;
         }
     }
+    if (toGiven && (linkOnly || to.empty())) {
+        std::fprintf(stderr, "usage: pvai pair --to NAME (the computer's name; not with --link)\n");
+        return 2;
+    }
+    if (toGiven)
+        request["to"] = to;
     request["wait"] = !linkOnly;
     int result = 1;
-    const int status = adminDialogue(request, false, [&](Conn &conn, const json &answer) {
+    bool off = false, loopbackOnly = false;
+    const auto dialogue = [&](Conn &conn, const json &answer) {
         const std::string type = answer.value("type", "");
         if (type == "pair-request") {
             // A device picked this host in its app: both sides show the same code.
@@ -1059,6 +1103,17 @@ int runPair(const std::vector<std::string> &args)
             std::printf("Open this on the device, or scan the code, within %d minutes:\n\n%s\n\n",
                         (answer.value("seconds", 600) + 59) / 60, link.c_str());
             printQr(link);
+            if (answer.value("thisComputerOnly", false) && !request.contains("host"))
+                std::printf("\nthis computer only; for another device first: pvai listen 0.0.0.0\n");
+            if (!to.empty()) {
+                if (!answer.contains("to"))
+                    std::printf("\nthe running daemon is older and does not announce the name: pvai daemon restart\n");
+                else if (!answer.value("announce", true))
+                    std::printf("\nannouncing is off, so no app sees the request: pvai announce on\n");
+                else
+                    std::printf("\nasking the PhiVoice AI app on \"%s\" to pair: it shows a request when it is open and in the same network\n",
+                                to.c_str());
+            }
             std::printf("\nwaiting for the device (or for it to pick this host in the app)...\n");
             std::fflush(stdout);
             return false;
@@ -1068,13 +1123,102 @@ int runPair(const std::vector<std::string> &args)
             result = 0;
         } else if (type == "pair-closed") {
             std::printf("the window closed (%s)\n", answer.value("reason", "").c_str());
+        } else if (answer.value("code", "") == "not-listening") {
+            off = true;
+        } else if (answer.value("code", "") == "loopback-only") {
+            loopbackOnly = true;
         } else {
             std::fprintf(stderr, "pvai: %s\n", answer.value("text", answer.dump()).c_str());
         }
         return true;
-    });
+    };
+    const bool terminal = ::isatty(STDIN_FILENO) && ::isatty(STDOUT_FILENO);
+    // Where direct access is to be turned on: the address, or empty (cancel).
+    auto askScope = [](const char *question) -> std::string {
+        std::printf("%s", question);
+        std::fflush(stdout);
+        char line[64];
+        if (!std::fgets(line, sizeof line, stdin))
+            return {};
+        std::string choice = line;
+        while (!choice.empty() && std::isspace(static_cast<unsigned char>(choice.back())))
+            choice.pop_back();
+        return choice.empty() || choice == "1" ? "127.0.0.1" : choice == "2" ? "0.0.0.0" : "";
+    };
+    // Nothing chosen yet (the default, this computer only): a link for this
+    // computer is rarely what a plain `pvai pair` is after, so ask, once.
+    if (terminal && !linkOnly && !toGiven && !request.contains("host")) {
+        std::string spec; // of the default listen; an older daemon says nothing about one
+        adminRequest({{"type", "listen"}}, false, [&](const json &answer) {
+            if (answer.value("default", false) && answer.value("ok", false))
+                spec = answer.value("spec", "");
+            return true;
+        });
+        if (!spec.empty()) {
+            const std::string address = askScope("Direct access is on for this computer only. Pair: "
+                                                 "[1] an app on this computer or through an ssh tunnel (127.0.0.1)  "
+                                                 "[2] another device in the network (0.0.0.0)  [Enter = 1, n = cancel] ");
+            if (address.empty()) {
+                std::printf("nothing changed\n");
+                return 1;
+            }
+            // The port stays the default's (7471 unless the app port was moved).
+            const std::string port = spec.substr(spec.rfind(':'));
+            const std::string chosen = port == ":" + std::to_string(kDirectPort) ? address : address + port;
+            if (const int stored = runListen({chosen}, false, true); stored != 0)
+                return stored;
+            std::printf("stored: pvai listen %s\n", chosen.c_str());
+        }
+    }
+    int status = adminDialogue(request, false, dialogue);
+    // --to is for another device: this computer only is no choice there.
+    if (!to.empty() && (off || loopbackOnly)) {
+        const char *what = off ? kNotListening : kLoopbackOnly;
+        if (!terminal) {
+            std::fprintf(stderr, "pvai: %s\n", what);
+            return 1;
+        }
+        std::printf("Direct access is %s. Turn it on for other devices in the network (0.0.0.0)? [y/N] ",
+                    off ? "off" : "on for this computer only");
+        std::fflush(stdout);
+        char line[64];
+        if (!std::fgets(line, sizeof line, stdin) || (line[0] != 'y' && line[0] != 'Y')) {
+            std::printf("nothing changed\n");
+            return 1;
+        }
+        if (const int stored = runListen({"0.0.0.0"}, false, true); stored != 0)
+            return stored;
+        std::printf("stored: pvai listen 0.0.0.0\n");
+        off = loopbackOnly = false;
+        status = adminDialogue(request, false, dialogue);
+        if (off || loopbackOnly) {
+            std::fprintf(stderr, "pvai: %s\n", off ? kNotListening : kLoopbackOnly);
+            return 1;
+        }
+    }
+    if (off) {
+        if (!terminal) {
+            std::fprintf(stderr, "pvai: %s\n", kNotListening);
+            return 1;
+        }
+        const std::string address = askScope("Direct access is off. Turn it on for: [1] this computer only (127.0.0.1)  "
+                                             "[2] also other devices in the network (0.0.0.0)  [Enter = 1, n = cancel] ");
+        if (address.empty()) {
+            std::printf("nothing changed\n");
+            return 1;
+        }
+        if (const int stored = runListen({address}, false, true); stored != 0)
+            return stored;
+        std::printf("stored: pvai listen %s\n", address.c_str());
+        off = false;
+        status = adminDialogue(request, false, dialogue);
+        if (off) {
+            std::fprintf(stderr, "pvai: %s\n", kNotListening);
+            return 1;
+        }
+    }
     if (status < 0) {
-        std::fprintf(stderr, "pvai: no daemon; pvai listen first\n");
+        std::fprintf(stderr, "pvai: %s\n", kNoDaemonHint);
         return 1;
     }
     return status == 0 ? result : 1;
@@ -1263,7 +1407,7 @@ int runShare(const std::vector<std::string> &args)
                 std::printf("no shares\n");
             return 0;
         }
-        return fail("no-daemon", "no daemon; pvai listen first");
+        return fail("no-daemon", kNoDaemonHint);
     }
     return status == 0 ? result : 1;
 }
@@ -1930,6 +2074,8 @@ int main(int argc, char **argv)
 #endif
             return runDaemon(port, demo, listen);
         }
+        if (verb == "confirm-pair") // internal: the daemon's dialog (confirm.h)
+            return runConfirmPair({args.begin() + 1, args.end()});
         if (verb == "demo-agent" && args.size() == 1)
             return runDemoAgent();
         if (verb == "trust-inbox" && args.size() == 1)

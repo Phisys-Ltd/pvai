@@ -260,6 +260,14 @@ private:
     std::optional<Clock::time_point> typedDeadline_;
     std::optional<Prompt> slashPrompt_; // the pending slash or shell command as typed, for one retype
     bool snapshotPending_ = false;
+    // The log line of a command that stays pending (claude.cpp, kSlashLogAfter).
+    bool slashLogged() const;
+    Clock::time_point slashLogAt() const;
+    void beginSlashLog(Clock::time_point now);
+    void endSlashLog(const std::string &status);
+    std::optional<Clock::time_point> slashLogTime_; // the last one
+    std::optional<Clock::time_point> slashLogWait_; // one waits for the wrapper's snapshot until then
+    std::string slashLogLine_;
     bool blocked_ = false;
     bool blockedByReturn_ = false; // blocked because Claude Code did not take a Return (the prompt was tried once)
     bool returnFailed_ = false;

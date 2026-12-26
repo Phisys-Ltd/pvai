@@ -23,6 +23,9 @@ namespace pvai {
 namespace {
 
 const unsigned char kAlpn[] = {6, 'p', 'v', 'a', 'i', '/', '1'};
+// In the order of preference: pvai-screen/1, then pvai/1.
+const unsigned char kAlpnScreen[] = {13, 'p', 'v', 'a', 'i', '-', 's', 'c', 'r', 'e', 'e', 'n', '/', '1',
+                                     6,  'p', 'v', 'a', 'i', '/', '1'};
 const char *kPairLabel = "EXPORTER-pvai-pair";
 
 std::string lastError()
@@ -51,11 +54,14 @@ X509 *certFromPem(const std::string &pem)
     return cert;
 }
 
-int selectAlpn(SSL *, const unsigned char **out, unsigned char *outLength, const unsigned char *in,
+int selectAlpn(SSL *ssl, const unsigned char **out, unsigned char *outLength, const unsigned char *in,
                unsigned int inLength, void *)
 {
     unsigned char *chosen = nullptr;
-    if (SSL_select_next_proto(&chosen, outLength, kAlpn, sizeof kAlpn, in, inLength) != OPENSSL_NPN_NEGOTIATED)
+    const bool screen = SSL_get_app_data(ssl) != nullptr; // TlsAccept::offerScreen
+    // The first name of our list that the client offers too.
+    if (SSL_select_next_proto(&chosen, outLength, screen ? kAlpnScreen : kAlpn, screen ? sizeof kAlpnScreen : sizeof kAlpn, in, inLength)
+        != OPENSSL_NPN_NEGOTIATED)
         return SSL_TLSEXT_ERR_ALERT_FATAL;
     *out = chosen;
     return SSL_TLSEXT_ERR_OK;
@@ -216,6 +222,13 @@ TlsAccept::~TlsAccept()
         SSL_free(ssl_);
     if (fd_ >= 0)
         sys::close(fd_);
+}
+
+void TlsAccept::offerScreen()
+{
+    static char marker;
+    if (ssl_)
+        SSL_set_app_data(ssl_, &marker);
 }
 
 TlsAccept::Step TlsAccept::step()

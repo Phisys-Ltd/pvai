@@ -69,6 +69,11 @@ constexpr auto kTypedTimeout = std::chrono::seconds(12);
 constexpr auto kQuietRetryGrace = std::chrono::seconds(5); // a retried failure stays hidden this long after its pause
 constexpr int kTypedTries = 3; // typed checks that may fail before the prompt waits for the owner
 constexpr auto kModelTimeout = std::chrono::seconds(30); // a /model with no output by then has failed
+// A slash or shell command still pending is logged, so that a long silence can
+// be told from a standstill (through screenQuiet(): shorter in tests).
+constexpr auto kSlashLogAfter = std::chrono::seconds(120);
+constexpr auto kSlashLogEvery = std::chrono::seconds(60);
+constexpr auto kSlashLogWait = std::chrono::seconds(20); // for the wrapper's snapshot, else without the screen
 constexpr auto kRetryAfter = std::chrono::milliseconds(600);
 constexpr auto kTypedRetryBase = std::chrono::seconds(2); // after a failed typed check: 2 s, 4 s, ... while the screen stays the same
 constexpr auto kTailEvery = std::chrono::milliseconds(300);
@@ -405,6 +410,7 @@ void ClaudeSession::markSlash(const Prompt &prompt)
     slashMark_ = localDone();
     slashSince_ = Clock::now();
     slashText_ = prompt.text;
+    slashLogWait_.reset();
     slashPrompt_ = prompt;
     slashCompact_ = prompt.text == "/compact" || prompt.text.rfind("/compact ", 0) == 0;
     compactMark_ = tail_.compactions();
@@ -1037,7 +1043,10 @@ void ClaudeSession::onHook(const json &event, long long claudePid)
     const bool stopLike = name == "Stop" || name == "StopFailure"; // StopFailure: an API error ended the turn, instead of a Stop
     if (name == "UserPromptSubmit" || stopLike || name == "SessionStart") // only these end a dialog
         dialog_.clear();
-    screenBusy_ = false; // a hook speaks for the turn now
+    // A hook speaks for the turn now. Not SessionStart after a compaction: no
+    // Stop follows it, so a busy taken from the screen ends with the screen.
+    if (!(name == "SessionStart" && str(event, "source") == "compact"))
+        screenBusy_ = false;
     restoredBusy_.reset();
     if (workingSince_)
         workingSince_ = Clock::now(); // the status line may outlive the hook by a moment
@@ -1701,9 +1710,77 @@ void ClaudeSession::onTyped(bool ok, const std::string &screen, const std::strin
     }
 }
 
-// The screen after a prompt that went in without becoming a turn.
+// The status line above the prompt box of a screen snapshot, for a log line;
+// nothing else of the screen, the lines around it are the conversation.
+static std::string statusRow(const std::string &screen)
+{
+    const std::vector<std::string> lines = splitLines(screen);
+    int rules = 0, seen = 0;
+    for (std::size_t i = lines.size(); i-- > 0;) {
+        const std::string row = trim(lines[i], " ");
+        if (row == kSnapshotRule)
+            ++rules;
+        else if (rules >= 2 && !row.empty()) { // above the box
+            if (statusLine(lines[i]))
+                return oneLine(cut(row, 120), 160);
+            if (++seen == 6)
+                break;
+        }
+    }
+    return {};
+}
+
+// A command whose end is its output, not a timeout of its own, is logged.
+bool ClaudeSession::slashLogged() const
+{
+    return slashPending_ && !slashModel_ && !slashEffort_ && state_ == "busy" && slashSince_;
+}
+
+Clock::time_point ClaudeSession::slashLogAt() const
+{
+    // A time from before this command went in is an earlier command's.
+    return slashLogTime_ && *slashLogTime_ > *slashSince_ ? *slashLogTime_ + screenQuiet(kSlashLogEvery)
+                                                         : *slashSince_ + screenQuiet(kSlashLogAfter);
+}
+
+// What is known now; the line is written with the wrapper's snapshot, or
+// without it when none comes. Changes nothing about the session.
+void ClaudeSession::beginSlashLog(Clock::time_point now)
+{
+    auto since = [now](Clock::time_point from) {
+        return std::to_string(std::chrono::duration_cast<std::chrono::seconds>(now - from).count()) + " s";
+    };
+    const auto pending = std::chrono::duration_cast<std::chrono::seconds>(now - *slashSince_).count();
+    slashLogLine_ = id_ + ": " + cut(slashText_, 40) + " pending for "
+                    + (pending >= 60 ? std::to_string(pending / 60) + " min" : std::to_string(pending) + " s") + ", ";
+    if (screenWorking_ && workingSince_)
+        slashLogLine_ += "the screen shows Claude Code working for " + since(*workingSince_);
+    else if (idleScreenSince_)
+        slashLogLine_ += "the screen shows a free prompt and no work for " + since(*idleScreenSince_);
+    else
+        slashLogLine_ += "the screen shows neither work nor a free prompt";
+    slashLogTime_ = now;
+    slashLogWait_ = now + screenQuiet(kSlashLogWait);
+    wrapper_.send({{"type", "snapshot"}});
+}
+
+void ClaudeSession::endSlashLog(const std::string &status)
+{
+    slashLogWait_.reset();
+    if (slashLogged())
+        host_.log(slashLogLine_ + (status.empty() ? std::string() : " [screen: " + status + "]"));
+}
+
+// The screen after a prompt that went in without becoming a turn, or for the
+// log line of a pending command.
 void ClaudeSession::onSnapshot(const std::string &screen)
 {
+    if (slashLogWait_) {
+        const bool wanted = slashLogged();
+        endSlashLog(statusRow(screen));
+        if (wanted)
+            return;
+    }
     if (!snapshotPending_)
         return;
     snapshotPending_ = false;
@@ -1760,6 +1837,8 @@ void ClaudeSession::delivered()
 void ClaudeSession::lost(const Prompt &prompt, const std::string &why)
 {
     host_.log(id_ + ": prompt lost (" + why + ")");
+    if (!prompt.released.empty())
+        host_.forgetReleased(prompt.released); // never delivered: the owner may release it again
     host_.broadcast({{"type", "dropped"},
                      {"prompts", json::array({json{{"session", id_}, {"ref", prompt.ref}, {"text", prompt.text}}})}});
 }
@@ -2237,6 +2316,10 @@ void ClaudeSession::tick(Clock::time_point now)
             changed();
         }
     }
+    if (slashLogWait_ && now >= *slashLogWait_) // the wrapper never answered
+        endSlashLog({});
+    if (slashLogged() && !slashLogWait_ && now >= slashLogAt())
+        beginSlashLog(now);
     if (screenAt_ && now >= *screenAt_) {
         screenAt_.reset();
         if (!screenText_.empty() && dialog_.empty() && state_ == "busy")
@@ -2295,6 +2378,10 @@ std::optional<Clock::time_point> ClaudeSession::deadline() const
         next = std::min(next, *retryAt_);
     if (quietRetry_)
         next = std::min(next, quietUntil_);
+    if (slashLogWait_)
+        next = std::min(next, *slashLogWait_);
+    else if (slashLogged())
+        next = std::min(next, slashLogAt());
     // Each of these under the very condition tick() acts on: a time that passed
     // and is not acted on would make the daemon's loop spin.
     if (restoredBusy_ && state_ == "busy" && dialog_.empty() && restoredIdle())

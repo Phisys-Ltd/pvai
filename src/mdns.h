@@ -43,8 +43,10 @@ struct Service {
 // `txtvers=1`, `fp` (the TLS fingerprint as pairing shows it), `fp2` (the P-256 one, left out
 // when there is none), `host`, `v`.
 // `pair` adds the flag `pair=1`: a `pvai pair` waits for a device that picks this host.
+// With it, `to` (`pvai pair --to`, at most 252 bytes) adds `to=NAME`: the computer
+// whose app is asked to pair.
 Service makeService(const std::string &host, int port, const std::string &fingerprint, const std::string &fingerprint2, const std::string &version,
-                    bool pair = false);
+                    bool pair = false, const std::string &to = {});
 
 // What getifaddrs() reports, one entry per address.
 struct IfAddr {

@@ -107,6 +107,7 @@ add_library(pvai_core STATIC
     src/skill.cpp
     src/codex.cpp
     src/common.cpp
+    src/confirm.cpp
     src/claude.cpp
     src/codex_backend.cpp
     src/kimi_backend.cpp
@@ -140,6 +141,9 @@ target_compile_options(pvai_core PRIVATE -Wall -Wextra)
 target_link_libraries(pvai_core PUBLIC nlohmann_json::nlohmann_json OpenSSL::SSL OpenSSL::Crypto)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(pvai_core PUBLIC util)
+endif()
+if(APPLE) # the pairing dialog (confirm.cpp)
+    target_link_libraries(pvai_core PUBLIC "-framework CoreFoundation")
 endif()
 if(WIN32)
     # Windows 10 1809 or later: ConPTY and AF_UNIX sockets. Paths, the
