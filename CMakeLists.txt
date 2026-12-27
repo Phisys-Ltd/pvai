@@ -249,6 +249,7 @@ if(BUILD_TESTING)
     pvai_test(pvai-restore-test tests/restore_test.cpp restore $<TARGET_FILE:pvai>)
     if(NOT WIN32)
         pvai_test(pvai-leak-test tests/leak_test.cpp leak $<TARGET_FILE:pvai>)
+        pvai_test(pvai-setup-test tests/setup_test.cpp install-progress) # the install script is sh
     endif()
     if(WIN32)
         # procctl_win.cpp and `stop` with `force` against a daemon of its own

@@ -1201,7 +1201,7 @@ Daemon to app:
 | `conversations` | `assistant`, `cwd`, `conversations: [Conversation]` | answer to `conversations` |
 | `forgotten` | `ref`, `assistant`, `cwd`, `id` | answer to `forget`: the conversation is deleted |
 | `updated` | `ref`, `installed`, `changed`, `errors` | answer to `update` |
-| `install` | `ref`, `assistant`, `state`, `step`, `text`, `error` | an install's progress, to every app: `state` `running`, then `done` or `failed` (`error` why); `step` `download` (claude), `node`, `npm` (codex, kimi), `check`; `text` the last line of output |
+| `install` | `ref`, `assistant`, `state`, `step`, `text`, `error` | an install's progress, to every app: `state` `running`, then `done` or `failed` (`error` why); `step` `download` (claude), `node` (only when Node has to be downloaded; before 0.16.0 always), `npm` (codex, kimi), `check`; `text` the last line of output; since 0.16.0 `running` events with a `step` also have `steps`, `stepIndex`, `expectSeconds` and, while the size is known, `percent` (see "Install progress") |
 | `login` | `ref`, `assistant`, `state`, `url`, `code`, `text`, `error` | a login's progress, to every app: `state` `waiting` (show `url` and `code`; the owner signs in in a browser), `code-needed` (Claude Code: the page shows a code, send it with `login-code`), `done` or `failed` (`error`: why, also `cancelled` and `timed out`) |
 | `token-set` | `ref`, `assistant` | answer to `set-token`: the token is stored (it is never sent back); `rejected` otherwise |
 | `logout` | `ref`, `assistant`, `state`, `text`, `error` | a logout's progress, to every app: `state` `running`, then `done` or `failed` (`error` why, also `timed out`); `text` the last line of output |
@@ -2710,7 +2710,8 @@ one task per assistant at a time.
   starts each with that Node. The system's Node is never touched. Events
   `install` follow (`running` with `step` and the last line of output,
   then `done` or `failed`), at most 15 minutes. Then `assistants` with the
-  new `installed`.
+  new `installed`. Since 0.16.0 they also say how far the install is, see
+  "Install progress".
 - `{"type": "login", "ref", "assistant"}` (`rejected`: `unknown-assistant`,
   `not-installed`, `busy`) runs the assistant's own login in a
   pseudo-terminal, without a browser on the host, and reads link and code
@@ -2752,6 +2753,29 @@ one task per assistant at a time.
 - `welcome.assistants` lists every assistant pvai knows, installed or not
   (`installed: false`), so the app can offer to install it. The `claude`
   entry also has `loginMethod` and `tokenStored` (see "Claude token login").
+
+### Install progress
+
+Since 0.16.0 an `install` event of state `running` that has a `step` also
+carries, so that the app can draw a moving bar:
+
+- `steps`: how many steps this install has in all, the same number for the
+  whole install. Only steps that happen are counted: `download`, `check` for
+  Claude Code; `node`, `npm`, `check` for Codex and Kimi Code, or `npm`,
+  `check` when a Node that is new enough is there already.
+- `stepIndex`: the running step, 1 to `steps`.
+- `expectSeconds`: how long this step typically takes on an ordinary machine
+  and line. An estimate for a smooth bar, not a limit: a step may take far
+  less or far longer.
+- `percent`: a whole number, 0 to 100, only while a step runs whose size
+  pvai knows. Today that is the download of the Node tarball in `node`; it
+  stays at 100 while the file is checked and unpacked. An event follows when
+  the whole percent has changed (values may be skipped), it never goes back,
+  and other events of that step repeat the current value. When the server
+  does not tell the size, there is no `percent`.
+
+A field that does not apply is left out, never `null` or a placeholder 0.
+Events of state `done` and `failed` have none of the four.
 
 ### Claude token login
 

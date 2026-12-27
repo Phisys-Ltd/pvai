@@ -1,11 +1,12 @@
 // Installing an assistant and logging it in, from the app (PROTOCOL.md,
 // "Install and login"): one child process per assistant at a time, its
-// output read as it comes. An install is a shell script (steps marked with
-// "pvai-step: NAME" lines); a login runs the assistant's own login command
-// in a pseudo-terminal, which shows a link and a code (Claude Code asks for
-// a code back instead; Codex logs in and out through its app server, see
-// CodexBackend). A logout runs the assistant's own logout command
-// like an install runs its script.
+// output read as it comes. An install is a shell script (its plan of steps in
+// a "pvai-steps: NAME ..." line, the running step in "pvai-step: NAME" lines,
+// the progress of a download in "pvai-percent: N" lines); a login runs the
+// assistant's own login command in a pseudo-terminal, which shows a link and
+// a code (Claude Code asks for a code back instead; Codex logs in and out
+// through its app server, see CodexBackend). A logout runs the assistant's
+// own logout command like an install runs its script.
 #pragma once
 
 #include "common.h"
@@ -63,6 +64,8 @@ private:
         std::string buffer;  // output not yet a whole line (an install's, a logout's)
         std::string output;  // the output so far, without escape sequences (a login's)
         std::string step;    // install: the current step
+        std::vector<std::string> plan; // install: all its steps, empty when the script did not say
+        int percent = -1;    // install: of the current step, -1 when not known
         std::string state;   // login: waiting, code-needed
         std::string url, code, last;
         Clock::time_point until;

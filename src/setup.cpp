@@ -15,7 +15,9 @@
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <regex>
+#include <sstream>
 
 namespace pvai {
 
@@ -27,7 +29,25 @@ constexpr auto kLogoutTime = std::chrono::minutes(1);
 // A stopped login or install gets this long after SIGTERM before SIGKILL.
 constexpr auto kKillAfter = std::chrono::seconds(2);
 constexpr std::size_t kMaxOutput = 64 * 1024;
-constexpr const char *kStep = "pvai-step: ";
+// The marker lines of the install script (never an event's output line).
+constexpr const char *kSteps = "pvai-steps: ";   // the plan: the names of all steps of this install
+constexpr const char *kStep = "pvai-step: ";     // the step that runs now
+constexpr const char *kPercent = "pvai-percent: "; // of a step whose size is known
+
+// How long a step typically takes on an ordinary machine and line: estimates
+// for a smooth bar in the app (`expectSeconds`), not limits. 0: not known.
+int expectSeconds(const std::string &assistant, const std::string &step)
+{
+    if (step == "download")
+        return assistant == "claude" ? 30 : 0; // Claude Code's official installer
+    if (step == "node")
+        return 20; // the Node 22 tarball from nodejs.org, checked and unpacked
+    if (step == "npm")
+        return assistant == "codex" || assistant == "kimi" ? 40 : 0; // `npm install` of the package
+    if (step == "check")
+        return 3; // `--version`
+    return 0;
+}
 // `claude setup-token` is run in a terminal this wide, so that it does not
 // wrap its link or its token; wraps are put together anyway.
 constexpr int kTokenCols = 1000;
@@ -39,6 +59,9 @@ constexpr std::size_t kTokenMin = 40;
 // system's when new enough, else Node 22 from nodejs.org (checked against
 // its SHASUMS256.txt) beside it; a wrapper in ~/.local/bin starts it with
 // that Node. Nothing outside the home directory is touched.
+// It finds out first whether Node has to be downloaded and then prints its
+// plan. The tarball's size is asked for with a HEAD request; when it is
+// known, the growing file is looked at while curl runs.
 const char *const kInstall = R"SH(set -eu
 step() { echo "pvai-step: $1"; }
 a="$1"
@@ -47,6 +70,7 @@ trap '[ -z "$tmp" ] || rm -rf "$tmp"' EXIT
 mkdir -p "$HOME/.local/bin"
 case "$a" in
 claude)
+  echo "pvai-steps: download check"
   step download
   # To a file first, then run: a failed curl in a pipe would hand bash half a script (sh has no pipefail).
   tmp=$(mktemp -d)
@@ -55,7 +79,6 @@ claude)
   ;;
 codex|kimi)
   if [ "$a" = kimi ]; then need=22.19.0; pkg=@moonshot-ai/kimi-code; else need=20.0.0; pkg=@openai/codex; fi
-  step node
   newEnough() {
     v=$("$1" -v 2>/dev/null | sed 's/^v//') || return 1
     [ -n "$v" ] || return 1
@@ -67,6 +90,8 @@ codex|kimi)
     if [ -n "$c" ] && [ -x "$c" ] && newEnough "$c"; then node="$c"; break; fi
   done
   if [ -z "$node" ]; then
+    echo "pvai-steps: node npm check"
+    step node
     case "$(uname -s)" in Linux) os=linux;; Darwin) os=darwin;; *) echo "no Node for $(uname -s)"; exit 1;; esac
     case "$(uname -m)" in x86_64|amd64) m=x64;; aarch64|arm64) m=arm64;; *) echo "no Node for $(uname -m)"; exit 1;; esac
     base=https://nodejs.org/dist/latest-v22.x
@@ -76,13 +101,33 @@ codex|kimi)
     file=$(awk -v want="-$os-$m.tar.gz" '{ if (substr($2, length($2) - length(want) + 1) == want) { print $2; exit } }' "$tmp/SHASUMS256.txt")
     [ -n "$file" ] || { echo "no Node 22 for $os-$m"; exit 1; }
     echo "downloading $file"
-    curl -fsSL "$base/$file" -o "$tmp/$file"
+    size=$(curl -fsSLI --max-time 20 "$base/$file" 2>/dev/null | tr -d '\r' | awk '/^HTTP\// { n = "" } tolower($1) == "content-length:" { n = $2 } END { print n }') || size=""
+    case "$size" in 0*|*[!0-9]*|?????????????*) size="";; esac
+    if [ -z "$size" ]; then
+      curl -fsSL "$base/$file" -o "$tmp/$file"
+    else
+      curl -fsSL "$base/$file" -o "$tmp/$file" &
+      pid=$!
+      last=""
+      while kill -0 "$pid" 2>/dev/null; do
+        if [ -f "$tmp/$file" ]; then
+          p=$(( $(wc -c < "$tmp/$file") * 100 / size ))
+          [ "$p" -le 100 ] || p=100
+          [ "$p" = "$last" ] || { echo "pvai-percent: $p"; last=$p; }
+        fi
+        sleep 0.5 2>/dev/null || sleep 1
+      done
+      wait "$pid"
+      [ "$last" = 100 ] || echo "pvai-percent: 100"
+    fi
     if command -v sha256sum >/dev/null 2>&1; then sum=$(sha256sum "$tmp/$file" | awk '{print $1}'); else sum=$(shasum -a 256 "$tmp/$file" | awk '{print $1}'); fi
     grep -q "^$sum  $file\$" "$tmp/SHASUMS256.txt" || { echo "checksum mismatch for $file"; exit 1; }
     tar -xzf "$tmp/$file" -C "$dir"
     ln -sfn "$dir/${file%.tar.gz}" "$dir/node"
     rm -rf "$tmp"
     node="$dir/node/bin/node"
+  else
+    echo "pvai-steps: npm check"
   fi
   nodebin=$(dirname "$node")
   npm="$nodebin/npm"
@@ -478,8 +523,26 @@ void Setup::line(const std::string &assistant, Task &task, const std::string &te
     const std::string clean = trim(text);
     if (clean.empty())
         return;
+    if (clean.rfind(kSteps, 0) == 0) {
+        std::istringstream names(clean.substr(std::strlen(kSteps)));
+        task.plan.assign(std::istream_iterator<std::string>(names), {});
+        return;
+    }
     if (clean.rfind(kStep, 0) == 0) {
         task.step = clean.substr(std::strlen(kStep));
+        task.percent = -1;
+        event(assistant, task, "running");
+        return;
+    }
+    if (clean.rfind(kPercent, 0) == 0) {
+        const std::string number = clean.substr(std::strlen(kPercent));
+        if (number.empty() || number.size() > 3 || number.find_first_not_of("0123456789") != std::string::npos)
+            return;
+        const int percent = std::stoi(number);
+        // Once per whole percent, never back.
+        if (task.step.empty() || percent > 100 || percent <= task.percent)
+            return;
+        task.percent = percent;
         event(assistant, task, "running");
         return;
     }
@@ -561,6 +624,17 @@ void Setup::event(const std::string &assistant, const Task &task, const std::str
         // text only
     } else if (task.install) {
         message["step"] = task.step.empty() ? json() : json(task.step);
+        if (state == "running" && !task.step.empty()) {
+            // Only what the script told: no plan, or a step not in it, gives no numbers.
+            if (const auto at = std::find(task.plan.begin(), task.plan.end(), task.step); at != task.plan.end()) {
+                message["steps"] = task.plan.size();
+                message["stepIndex"] = at - task.plan.begin() + 1;
+                if (const int seconds = expectSeconds(assistant, task.step))
+                    message["expectSeconds"] = seconds;
+            }
+            if (task.percent >= 0)
+                message["percent"] = task.percent;
+        }
     } else {
         message["url"] = task.url.empty() ? json() : json(task.url);
         message["code"] = task.code.empty() ? json() : json(task.code);
