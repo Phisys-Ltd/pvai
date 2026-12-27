@@ -537,6 +537,12 @@ constexpr auto kAppSilence = std::chrono::seconds(60);
 constexpr std::size_t kMaxOut = 4 * 1024 * 1024; // unsent bytes of one peer
 constexpr std::size_t kMaxHandshakes = 32;
 constexpr std::size_t kMaxHandshakesPerAddress = 4;
+// A refused handshake's socket stays this long, its input read and dropped:
+// closed over unread bytes it would be reset, and the reset can take the alert
+// with it (seen on Windows).
+constexpr auto kRefusedDrain = std::chrono::milliseconds(300);
+constexpr std::size_t kMaxRefusedDrain = 64 * 1024; // bytes dropped of one
+constexpr std::size_t kMaxRefused = 64;             // further ones are closed at once
 // After a refused upload at most this much of the rest is read and dropped, so
 // that the answer is not lost in a reset; then the connection closes.
 constexpr unsigned long long kMaxDrain = 16ull * 1024 * 1024;
@@ -618,6 +624,13 @@ struct Handshake {
     std::string address;
     std::chrono::steady_clock::time_point deadline;
     bool done = false;
+};
+
+// A socket whose handshake failed, shut down for writing (kRefusedDrain).
+struct Refused {
+    int fd;
+    std::chrono::steady_clock::time_point deadline;
+    std::size_t dropped = 0;
 };
 
 struct PairWindow {
@@ -893,6 +906,9 @@ public:
             const std::size_t firstMdns = fds.size();
             for (const int fd : mdns_.fds())
                 fds.push_back({fd, POLLIN, 0});
+            const std::size_t firstRefused = fds.size();
+            for (const Refused &r : refused_)
+                fds.push_back({r.fd, POLLIN, 0});
             if (::poll(fds.data(), fds.size(), nextTimeout()) < 0 && errno != EINTR)
                 return 1;
             step("guest list", [&] { refreshGuests(); });
@@ -912,7 +928,7 @@ public:
                 step("direct accept", [&] { acceptDirect(direct_.loopback); });
             if (appFd_ >= 0 && fds[3].fd == appFd_ && (fds[3].revents & POLLIN))
                 step("accept", [&] { accept(appFd_, true, false); });
-            for (std::size_t i = firstMdns; i < fds.size(); ++i)
+            for (std::size_t i = firstMdns; i < firstRefused; ++i)
                 if (fds[i].revents) {
                     step("mdns", [&] { mdns_.service(); });
                     break;
@@ -935,6 +951,12 @@ public:
             for (std::size_t i = firstHandshake; i < firstPeer; ++i)
                 if (fds[i].revents)
                     shaking.push_back(&handshakes_[i - firstHandshake]);
+            // Before the handshakes: they add to the refused ones.
+            std::vector<int> refusedReady;
+            for (std::size_t i = firstRefused; i < fds.size(); ++i)
+                if (fds[i].revents)
+                    refusedReady.push_back(fds[i].fd);
+            step("refused connections", [&] { drainRefused(refusedReady); });
             for (Handshake *h : shaking)
                 shakeHands(*h);
             for (Peer *peer : ready)
@@ -4499,6 +4521,40 @@ private:
             h.done = true;
     }
 
+    // The alert is on its way; the socket is closed when the client has closed
+    // its side, or a moment later.
+    void closeRefused(Handshake &h)
+    {
+        if (refused_.size() >= kMaxRefused)
+            return; // the handshake closes it, at once
+        const int fd = h.accept->release();
+        if (fd < 0)
+            return;
+        sys::shutdown(fd, SHUT_WR);
+        refused_.push_back({fd, Clock::now() + kRefusedDrain});
+    }
+
+    // Drops what refused clients still send (`ready`: the sockets poll named),
+    // and closes those that ended, sent too much or ran out of time.
+    void drainRefused(const std::vector<int> &ready)
+    {
+        const auto now = Clock::now();
+        std::erase_if(refused_, [&](Refused &r) {
+            bool over = now >= r.deadline;
+            if (!over && std::find(ready.begin(), ready.end(), r.fd) != ready.end()) {
+                char buffer[4096];
+                const ssize_t n = sys::read(r.fd, buffer, sizeof buffer); // one read a pass: it polls again
+                if (n > 0)
+                    over = (r.dropped += static_cast<std::size_t>(n)) >= kMaxRefusedDrain;
+                else
+                    over = n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR);
+            }
+            if (over)
+                sys::close(r.fd);
+            return over;
+        });
+    }
+
     void stepHandshake(Handshake &h)
     {
         admitBlocked_ = lockout_.blocked(h.address, Clock::now());
@@ -4511,6 +4567,7 @@ private:
             // Our verify callback refused the certificate: not a paired
             // device (and no window open); none at all; else TLS itself.
             const std::string error = h.accept->error();
+            closeRefused(h);
             const char *reason = error.find("certificate verify failed") != std::string::npos ? "unknown device"
                                : error.find("did not return a certificate") != std::string::npos || error.find("certificate required") != std::string::npos
                                    ? "no client certificate"
@@ -5949,6 +6006,8 @@ private:
         };
         for (const auto &h : handshakes_)
             take(h.deadline);
+        for (const Refused &r : refused_)
+            take(r.deadline);
         for (const auto &peer : peers_)
             if (peer->deadline)
                 take(*peer->deadline);
@@ -6012,6 +6071,7 @@ private:
     DirectListener direct_;
     std::unique_ptr<TlsServer> tls_;
     std::vector<Handshake> handshakes_;
+    std::vector<Refused> refused_;
     std::optional<PairWindow> window_;
     std::optional<PairAttempt> attempt_;
     bool announcedPair_ = false; // the TXT record in the air carries pair=1

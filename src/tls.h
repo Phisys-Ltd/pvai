@@ -75,6 +75,10 @@ public:
     void offerNoScreen();
     Step step();
     const std::string &error() const { return error_; }
+    // After Failed: frees the TLS session and hands the socket over, so that the
+    // alert it has sent can still be read before the socket is closed; -1
+    // without one.
+    int release();
     // After Done: the client's fingerprint, and the stream (taken once).
     const std::string &peerFingerprint() const { return peer_; }
     std::unique_ptr<TlsStream> take();

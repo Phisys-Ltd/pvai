@@ -141,6 +141,13 @@ struct Client {
     SSL *ssl = nullptr;
     std::string serverFp;
     bool handshake = false;
+    int alert = -1; // the last alert received, its number
+
+    static void onAlert(const SSL *ssl, int where, int value)
+    {
+        if ((where & SSL_CB_READ_ALERT) == SSL_CB_READ_ALERT)
+            static_cast<Client *>(SSL_get_app_data(ssl))->alert = value & 0xff;
+    }
 
     // `sigalgs`: a signature_algorithms list to restrict the client to (a client that cannot do Ed25519).
     // A device without a certificate shows none (a probe). `alpn`: what is offered, in wire form.
@@ -181,6 +188,8 @@ struct Client {
         sys::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
         ssl = SSL_new(ctx);
         SSL_set_fd(ssl, sys::sslFd(fd));
+        SSL_set_app_data(ssl, this);
+        SSL_set_info_callback(ssl, onAlert);
         if (sigalgs)
             SSL_set1_sigalgs_list(ssl, sigalgs);
         handshake = SSL_connect(ssl) == 1;
@@ -342,6 +351,16 @@ struct RawClient {
         return ::poll(&p, 1, ms) > 0 && sys::read(fd, &byte, 1) <= 0;
     }
 };
+
+// The descriptors a process has open (Linux); 0 where that cannot be read.
+std::size_t openDescriptors(pid_t pid)
+{
+    std::error_code ec;
+    std::size_t count = 0;
+    for (std::filesystem::directory_iterator it("/proc/" + std::to_string(pid) + "/fd", ec), end; !ec && it != end; it.increment(ec))
+        ++count;
+    return ec ? 0 : count;
+}
 
 // Room for the 256 peers of the cap test (macOS starts with 256 descriptors).
 void raiseDescriptors()
@@ -1283,6 +1302,32 @@ int main(int argc, char **argv)
         Client client(b, 4);
         check(!client.login(), "a device that is not paired is refused");
     }
+    // A refused device reads the alert even with bytes of its own still unread
+    // by the daemon (a socket closed over them is reset), and refused
+    // connections leave nothing open behind them.
+    freshAddress();
+    {
+        const std::size_t before = openDescriptors(g_daemon.pid());
+        const TestDevice stranger = newDevice("stranger");
+        std::vector<std::unique_ptr<Client>> held;
+        int told = 0;
+        // More than the daemon keeps draining at once (64).
+        for (int i = 0; i < 90; ++i) {
+            held.push_back(std::make_unique<Client>(stranger, 4));
+            Client &client = *held.back();
+            client.sendLine(std::string(8000, 'x'));
+            client.readLine();
+            told += client.alert == SSL_AD_UNKNOWN_CA ? 1 : 0;
+        }
+        check(told == 90, "a refused device reads the alert unknown_ca, all data sent: " + std::to_string(told) + " of 90");
+        if (before) // Linux only
+            check(waitUntil([&] { return openDescriptors(g_daemon.pid()) <= before; }),
+                  "refused handshakes leave no descriptor open: " + std::to_string(openDescriptors(g_daemon.pid())) + " after "
+                      + std::to_string(before));
+        Client client(a, 2);
+        check(client.login(), "and the daemon still takes connections");
+    }
+
     // A wrong proof does not close the window, the eighth does.
     freshAddress();
     link = parseLink(run("pair --link"));

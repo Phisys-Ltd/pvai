@@ -17,6 +17,7 @@
 #include <cstring>
 #include <fstream>
 #include <sstream>
+#include <utility>
 
 namespace pvai {
 
@@ -271,6 +272,14 @@ TlsAccept::Step TlsAccept::step()
         error_ = lastError();
         return Step::Failed;
     }
+}
+
+int TlsAccept::release()
+{
+    if (ssl_)
+        SSL_free(ssl_); // the socket stays: the BIO does not own it
+    ssl_ = nullptr;
+    return std::exchange(fd_, -1);
 }
 
 std::unique_ptr<TlsStream> TlsAccept::take()

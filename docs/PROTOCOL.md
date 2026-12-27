@@ -164,7 +164,10 @@ so this path must hold up like ssh.
   pairing window or an invitation to a session is open, any client for one
   `pair` message; since 0.15.1 also any client on `127.0.0.1` or `::1` while
   the daemon can ask on its screen, for one `pair-request`. Everyone else fails in the handshake and never reaches the
-  JSON.
+  JSON. Since 0.16.0 the daemon then shuts its side of the socket down and
+  reads and drops what still comes, until the client closes, for at most
+  300 ms and 64 KiB: closed over unread bytes the connection would be reset,
+  and the client might never see the alert.
 - After the handshake the framing is the same as on loopback. `hello` needs
   no `token` here: the client certificate is the login.
 - The app pins the daemon's fingerprint from pairing and refuses any other,
