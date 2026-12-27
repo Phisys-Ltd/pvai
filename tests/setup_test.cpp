@@ -332,6 +332,9 @@ void nodeTests(const std::string &home, const std::string &fakes, const std::wst
         checkPlan(events, {{"node", 20}, {"npm", 40}, {"check", 3}}, "node");
         const std::vector<int> seen = percents(events);
         check(seen.size() >= 3 && seen.back() == 100, "the download reports its progress up to 100" + dump(events));
+        const std::string npm = std::string("npm install ") + (name == "kimi" ? "@moonshot-ai/kimi-code" : "@openai/codex");
+        check(std::any_of(events.begin(), events.end(), [&](const json &e) { return stepOf(e) == "npm" && e["text"].is_string() && e["text"] == npm; }),
+              "the npm step has a line of its own" + dump(events));
         check(endsWith(events, "done") && installed(name, own) && downloaded(), name + " is installed with the downloaded Node" + dump(events));
         check(!fs::exists(widePath(data + "/t/" + name)) && !fs::exists(widePath(data + "/install/" + name + ".ps1")),
               "the script and its folder are gone");
@@ -344,6 +347,22 @@ void nodeTests(const std::string &home, const std::string &fakes, const std::wst
         checkPlan(events, {{"npm", 40}, {"check", 3}}, "");
         check(endsWith(events, "done") && installed("codex", own) && !fs::exists(widePath(fakes + "/curl.calls")),
               "the downloaded Node serves the next one" + dump(events));
+    }
+
+    // A daemon started without PATHEXT: the steps run all the same, and a failure stays one.
+    {
+        const std::string pathext = std::getenv("PATHEXT") ? std::getenv("PATHEXT") : ".COM;.EXE;.BAT;.CMD";
+        ::unsetenv("PATHEXT");
+        reset();
+        const std::vector<json> events = install("codex");
+        checkPlan(events, {{"node", 20}, {"npm", 40}, {"check", 3}}, "node");
+        check(endsWith(events, "done") && installed("codex", own) && downloaded(), "installed without PATHEXT" + dump(events));
+        reset();
+        file(fakes + "/get.fail", "");
+        const std::vector<json> failed = install("codex");
+        fs::remove(widePath(fakes + "/get.fail"));
+        check(endsWith(failed, "failed") && failed.back().value("error", "").rfind("curl: (56)", 0) == 0, "a broken download fails without PATHEXT" + dump(failed));
+        ::setenv("PATHEXT", pathext.c_str(), 1);
     }
 
     // A system Node that is new enough; kimi asks for more than codex.
@@ -577,6 +596,10 @@ int windowsTests()
         fs::remove(widePath(fakes + "/curl.calls"), ec);
     };
     const std::string good = "[Console]::Out.WriteLine('installing')\r\n"
+                             // The installer's notes: the one on the PATH is not passed on, others are.
+                             "[Console]::Out.WriteLine(\"$([char]0x26A0) Setup notes:\")\r\n"
+                             "[Console]::Out.WriteLine(\"$([char]0x25CF) Native installation exists but C:\\x\\.local\\bin is not in your PATH. Add it by opening: System Properties\")\r\n"
+                             "[Console]::Out.WriteLine(\"$([char]0x25CF) another note\")\r\n"
                              "if ([Net.ServicePointManager]::SecurityProtocol -band [Net.SecurityProtocolType]::Tls12) { [Console]::Out.WriteLine('tls12') }\r\n"
                              "$bin = Join-Path $env:USERPROFILE '.local\\bin'\r\n"
                              "$null = [IO.Directory]::CreateDirectory($bin)\r\n"
@@ -598,6 +621,10 @@ int windowsTests()
               "claude is installed and answers --version" + dump(events));
         check(fs::exists(widePath(claude)) && fs::exists(widePath(fakes + "/curl.calls")), "from the fake download, into the profile");
         check(says(events, "tls12"), "the installer runs with TLS 1.2 switched on");
+        check(says(events, "\xE2\x97\x8F another note") && std::none_of(events.begin(), events.end(), [](const json &e) {
+                  const std::string text = e["text"].is_string() ? e["text"].get<std::string>() : "";
+                  return text.find("PATH") != std::string::npos || text.find("Setup notes") != std::string::npos;
+              }), "its note on the PATH is left out, another one is not" + dump(events));
         check(!fs::exists(widePath(tmp)) && !fs::exists(widePath(scriptFile)), "the script and its folder are gone");
         check(sys::slashes(findBinary("claude")) == claude, "pvai finds claude.exe, though it is not on the PATH: " + findBinary("claude"));
     }

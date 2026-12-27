@@ -176,6 +176,8 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 # A daemon started from PowerShell 7 hands down its module path, which breaks 5.1.
 $env:PSModulePath = "$PSHOME\Modules"
+# Without .EXE in PATHEXT 5.1 opens a program like a document: no output, no exit code, and `exit` with none is a success.
+if (";$env:PATHEXT;" -notmatch ';\.EXE;') { $env:PATHEXT = '.COM;.EXE;.BAT;.CMD' }
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 function Say($text) { [Console]::Out.WriteLine($text) }
 trap { Say $_.Exception.Message; exit 1 }
@@ -260,7 +262,9 @@ try { & "$PSScriptRoot\install.ps1" } catch { [Console]::Out.WriteLine($_.Except
 exit $LASTEXITCODE
 '@
         [IO.File]::WriteAllText((Join-Path $tmp 'run.ps1'), $run, [Text.Encoding]::ASCII)
-        & "$PSHOME\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $tmp 'run.ps1')
+        # Its note on the PATH is left out: pvai finds claude.exe in there without it.
+        & "$PSHOME\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $tmp 'run.ps1') |
+            ForEach-Object { if ($_ -notmatch 'is not in your PATH|^\W*Setup notes:\s*$') { Say $_ } }
         $code = $LASTEXITCODE
         if ($code -ne 0) { exit $code }
         $program = Join-Path $env:USERPROFILE '.local\bin\claude.exe'
@@ -388,6 +392,7 @@ exit $LASTEXITCODE
         $node = [IO.Path]::GetFullPath($node)
         $nodeDir = Split-Path -Parent $node
         Say 'pvai-step: npm'
+        Say "npm install $package"
         Set-Location -LiteralPath $PSScriptRoot
         $env:PATH = "$nodeDir;$env:PATH"
         $prefix = [IO.Path]::GetFullPath((Join-Path $data "n\$Assistant"))
