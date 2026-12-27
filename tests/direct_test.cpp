@@ -435,9 +435,9 @@ void tls12Cases()
             // Not this computer: a certificate is insisted on as ever.
             const Link open = parseLink(run("pair --link --name testhost"));
             const int rejected = logCount("127.0.0.244: rejected: no client certificate");
-            Client far(none, 244, nullptr, names, kTls12);
-            check(!open.code.empty() && !far.handshake && far.alert == SSL_AD_HANDSHAKE_FAILURE,
-                  "TLS 1.2 without certificate from another address: handshake_failure, " + std::to_string(far.alert));
+            Client outside(none, 244, nullptr, names, kTls12);
+            check(!open.code.empty() && !outside.handshake && outside.alert == SSL_AD_HANDSHAKE_FAILURE,
+                  "TLS 1.2 without certificate from another address: handshake_failure, " + std::to_string(outside.alert));
             std::this_thread::sleep_for(std::chrono::milliseconds(300));
             check(logCount("127.0.0.244: rejected: no client certificate") == rejected + 1, "and counted");
             stopDaemon(); // forgets the window
