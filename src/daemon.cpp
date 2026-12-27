@@ -4354,6 +4354,18 @@ private:
             kReportLogBytes + 1024);
     }
 
+    static bool stderrIsTerminal()
+    {
+#ifdef _WIN32
+        // Not isatty(2): in pvaiw.exe, started without standard handles,
+        // descriptor 2 is not stderr, and isatty() says yes to it.
+        DWORD mode = 0;
+        return GetConsoleMode(GetStdHandle(STD_ERROR_HANDLE), &mode) != 0;
+#else
+        return ::isatty(2) != 0;
+#endif
+    }
+
     ReportService reportService()
     {
         checkInstalled(); // the version of a changed file comes with a later report
@@ -4366,7 +4378,7 @@ private:
             service.startedBy = "LaunchAgent " + std::string(label);
         else if (startedByTask())
             service.startedBy = "Windows logon task";
-        else if (::isatty(2))
+        else if (stderrIsTerminal())
             service.startedBy = "by hand, in a terminal";
         else
             service.startedBy = "not by a service that can be told (by a pvai command, an app, or by hand)";

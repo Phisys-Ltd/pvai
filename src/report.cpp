@@ -163,10 +163,23 @@ std::string redactHomes(std::string text, const std::vector<std::string> &homes)
         text = std::move(out);
         // Claude Code names a project's folder after its path, with '-' for
         // every other character: /home/ann/proj is -home-ann-proj.
+#ifdef _WIN32
+        // One '-' for each UTF-16 code unit, as ClaudeBackend::projectDir()
+        // does it: C:/Users/Jürgen is C--Users-J-rgen, not C--Users-J--rgen.
+        std::string dashed;
+        for (const char c : home) {
+            const auto byte = static_cast<unsigned char>(c);
+            if (byte < 0x80)
+                dashed += alnum(c) ? c : '-';
+            else if (byte >= 0xc0) // the lead byte of a character
+                dashed += byte >= 0xf0 ? "--" : "-"; // two units beyond U+FFFF
+        }
+#else
         std::string dashed = home;
         for (char &c : dashed)
             if (!alnum(c))
                 c = '-';
+#endif
         if (dashed.size() < 4 || dashed == home)
             continue;
         out.clear();
@@ -331,6 +344,10 @@ std::string installKind(const std::string &exe)
         return "installed by hand or built from source";
     if (path.find("program files") != std::string::npos)
         return "the Windows installer";
+#ifdef _WIN32
+    if (path.find("/appdata/local/programs/pvai/") != std::string::npos) // the MSI: per user, without admin
+        return "the Windows installer";
+#endif
     return "not known, a build or a copy";
 }
 
