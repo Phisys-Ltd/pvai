@@ -130,6 +130,11 @@ build_arch() {
         echo "$arch: the binary is not static" >&2; exit 1
     fi
 
+    # Nor any folder of the build (the chroot's /src and /build, and this host's).
+    if LC_ALL=C grep -a -q -E '(^|[^A-Za-z0-9._/-])/(src|build)/' "$bin" || LC_ALL=C grep -a -q -F "$WORK/" "$bin"; then
+        echo "$arch: the binary holds paths of the build" >&2; exit 1
+    fi
+
     local name="pvai-$VERSION-linux-$arch" stage="$WORK/stage"
     rm -rf "$stage"; mkdir -p "$stage/$name"
     install -m 755 "$bin" "$stage/$name/pvai"

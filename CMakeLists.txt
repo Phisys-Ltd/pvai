@@ -26,6 +26,12 @@ else()
     set(PVAI_HARDENING_DEFAULT OFF)
 endif()
 option(PVAI_HARDENING "Build with hardening flags" ${PVAI_HARDENING_DEFAULT})
+
+# OpenSSL's error macros put __FILE__ into the program: without the folder it
+# was built in, which may hold the builder's name.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    add_compile_options("-fmacro-prefix-map=${CMAKE_SOURCE_DIR}/=")
+endif()
 if(PVAI_HARDENING)
     include(CheckCXXCompilerFlag)
     include(CheckCXXSourceCompiles)

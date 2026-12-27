@@ -6,13 +6,12 @@
 # distributions do not use ufw.
 
 Name:           pvai
-%global upstream_version 0.15.1
 Version:        0.16.0
 Release:        1%{?dist}
 Summary:        Claude Code, Codex and Kimi Code sessions by voice (PhiVoice AI host side)
 License:        Apache-2.0 AND MIT AND Unlicense
 URL:            https://github.com/Phisys-Ltd/pvai
-Source0:        https://github.com/Phisys-Ltd/pvai/archive/refs/tags/v%{upstream_version}.tar.gz#/%{name}-%{upstream_version}.tar.gz
+Source0:        https://github.com/Phisys-Ltd/pvai/archive/refs/tags/v%{version}.tar.gz#/%{name}-%{version}.tar.gz
 
 BuildRequires:  cmake >= 3.21
 BuildRequires:  gcc-c++
@@ -42,7 +41,7 @@ Per user, once: "pvai install-hooks" adds the hooks and the status line to
 ~/.claude/settings.json.
 
 %prep
-%autosetup -n %{name}-%{upstream_version}
+%autosetup -n %{name}-%{version}
 # The three license files share one name in the tree.
 cp third_party/qrcodegen/LICENSE LICENSE-qrcodegen
 cp third_party/mdns/LICENSE LICENSE-mdns

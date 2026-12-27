@@ -123,21 +123,27 @@ say "pvai $VERSION, source $SRC"
 
 # --- OpenSSL, one static build per arch -------------------------------------
 fetch "$OPENSSL_URL" "$OPENSSL_SHA256" "$WORK/dl/openssl-$OPENSSL_VERSION.tar.gz"
+# OpenSSL compiles its prefix in, as the place of openssl.cnf, engines and
+# modules. So that is a folder that does not exist and that only root could
+# create, and DESTDIR puts the files into the work folder.
+OPENSSL_PREFIX="/var/empty/pvai-openssl"
+openssl_dir() { echo "$WORK/openssl-$OPENSSL_VERSION-$DEPLOYMENT_TARGET-$1-neutral"; } # arch
 build_openssl() { # arch target
-    local arch="$1" target="$2" prefix
-    prefix="$WORK/openssl-$OPENSSL_VERSION-$DEPLOYMENT_TARGET-$arch"
+    local arch="$1" target="$2" dest prefix
+    dest="$(openssl_dir "$arch")"
+    prefix="$dest$OPENSSL_PREFIX"
     if [ -f "$prefix/lib/libcrypto.a" ] && [ -f "$prefix/lib/libssl.a" ]; then
         say "OpenSSL $arch cached"; return 0
     fi
     say "building OpenSSL $OPENSSL_VERSION ($arch)"
     local b="$WORK/openssl-build-$arch"
-    rm -rf "$b" "$prefix"; mkdir -p "$b"
+    rm -rf "$b" "$dest"; mkdir -p "$b"
     tar -xzf "$WORK/dl/openssl-$OPENSSL_VERSION.tar.gz" -C "$b" --strip-components=1
     ( cd "$b"
       export MACOSX_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET"
-      { ./Configure "$target" no-shared no-tests no-docs --prefix="$prefix" --libdir=lib \
+      { ./Configure "$target" no-shared no-tests no-docs --prefix="$OPENSSL_PREFIX" --openssldir="$OPENSSL_PREFIX/ssl" --libdir=lib \
             "-mmacosx-version-min=$DEPLOYMENT_TARGET" \
-        && make -j"$JOBS" && make install_sw; } >"$WORK/openssl-$arch.log" 2>&1 ) \
+        && make -j"$JOBS" && make install_sw DESTDIR="$dest"; } >"$WORK/openssl-$arch.log" 2>&1 ) \
         || { tail -n 30 "$WORK/openssl-$arch.log" >&2; die "OpenSSL $arch build failed (log: $WORK/openssl-$arch.log)"; }
     rm -rf "$b"
 }
@@ -169,7 +175,7 @@ build_pvai() { # arch
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_OSX_ARCHITECTURES="$arch" \
         -DCMAKE_OSX_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET" \
-        -DOPENSSL_ROOT_DIR="$WORK/openssl-$OPENSSL_VERSION-$DEPLOYMENT_TARGET-$arch" \
+        -DOPENSSL_ROOT_DIR="$(openssl_dir "$arch")$OPENSSL_PREFIX" \
         -DOPENSSL_USE_STATIC_LIBS=TRUE \
         -Dnlohmann_json_DIR="$JSON_DIR" \
         -DBUILD_TESTING=OFF \
@@ -219,6 +225,14 @@ for arch in arm64 x86_64; do
     minos="$(vtool -arch "$arch" -show-build "$BIN" | awk '$1=="minos"{print $2}' | head -n1)"
     echo "minos ($arch): $minos"
     [ "$minos" = "$DEPLOYMENT_TARGET" ] || die "minos $minos for $arch, want $DEPLOYMENT_TARGET"
+done
+
+# No folder of this Mac in the program: they hold the builder's name.
+for folder in "$HOME" "$WORK" "$SRC"; do
+    if LC_ALL=C grep -a -q -F "$folder/" "$BIN"; then
+        LC_ALL=C grep -a -o -E "/[A-Za-z0-9._/-]{8,160}" "$BIN" | grep -F "$folder/" | sort -u | head -n 10 >&2
+        die "the binary holds paths of the build under $folder"
+    fi
 done
 
 # --- package ----------------------------------------------------------------

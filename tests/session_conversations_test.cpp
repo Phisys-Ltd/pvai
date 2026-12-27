@@ -48,6 +48,15 @@ int main(int argc, char **argv)
     a.send({{"type", "forget"}, {"ref", 53}, {"assistant", "codex"}, {"cwd", project}, {"id", "t-arch"}});
     check(a.next("rejected", [](const json &m) { return m.value("ref", 0) == 53; }).value("reason", "") == "not-supported", "Codex: not yet");
     // No login on this host (the cached `claude auth status`), no token: the start is refused, and nothing is run for it.
+    // Once the daemon has that answer: before it, a start goes ahead.
+    for (int i = 0; i < 100; ++i) {
+        LineClient probe;
+        probe.send(app());
+        const json assistants = probe.next("welcome").value("assistants", json::array());
+        if (!assistants.empty() && assistants[0].value("name", "") == "claude" && assistants[0].value("loggedIn", json()) == false)
+            break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
     fs::remove(bin + "/claude.calls");
     a.send({{"type", "start"}, {"ref", 1200}, {"assistant", "claude"}, {"cwd", project}});
     check(a.next("rejected", [](const json &m) { return m.value("ref", 0) == 1200; }).value("reason", "") == "not-logged-in",
