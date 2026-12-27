@@ -251,7 +251,7 @@ if(BUILD_TESTING)
     pvai_test(pvai-restore-test tests/restore_test.cpp restore $<TARGET_FILE:pvai>)
     if(NOT WIN32)
         pvai_test(pvai-leak-test tests/leak_test.cpp leak $<TARGET_FILE:pvai>)
-        pvai_test(pvai-setup-test tests/setup_test.cpp install-progress) # the install script is sh
+        pvai_test(pvai-setup-test tests/setup_test.cpp install-progress)
     endif()
     if(WIN32)
         # procctl_win.cpp and `stop` with `force` against a daemon of its own
@@ -261,6 +261,10 @@ if(BUILD_TESTING)
         # The terminal a restore opens and batch files: hostile names arrive verbatim.
         list(APPEND PVAI_WINDOWS_TESTS pvai-restore-win-test)
         pvai_test(pvai-restore-win-test tests/restore_win_test.cpp restore-win)
+        # The PowerShell install script; UTF-8 as in pvai.exe (the manifest).
+        list(APPEND PVAI_WINDOWS_TESTS pvai-setup-test)
+        pvai_test(pvai-setup-test tests/setup_test.cpp install-progress)
+        target_sources(pvai-setup-test PRIVATE src/windows/pvai.rc)
     endif()
 endif()
 

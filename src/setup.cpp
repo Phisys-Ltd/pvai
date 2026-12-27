@@ -10,7 +10,12 @@
 #include <pty.h>
 #endif
 
+#ifdef _WIN32
+#include <shlobj.h>
+#endif
+
 #include <algorithm>
+#include <filesystem>
 #include <thread>
 #include <cctype>
 #include <cstdlib>
@@ -54,6 +59,7 @@ constexpr int kTokenCols = 1000;
 constexpr std::size_t kWrapMin = 40; // a line this long may go on in the next one
 constexpr std::size_t kTokenMin = 40;
 
+#ifndef _WIN32
 // For claude: the official installer. For codex and kimi: npm into a
 // prefix of their own under ~/.local/share/pvai, with a Node of the
 // system's when new enough, else Node 22 from nodejs.org (checked against
@@ -145,6 +151,97 @@ esac
 step check
 "$HOME/.local/bin/$a" --version
 )SH";
+#else
+// Windows: the same marker lines from a PowerShell script (Windows PowerShell
+// 5.1, which every Windows has). Written to <data>/install/<assistant>.ps1 and
+// run from there, so $PSScriptRoot is the install folder. For claude: the
+// official installer, to a file first, then run by a PowerShell of its own;
+// it installs %USERPROFILE%\.local\bin\claude.exe. Codex and Kimi Code cannot
+// be installed on Windows yet. ASCII only: 5.1 reads the file as such.
+const char *const kInstallPs = R"PS(param([string]$Assistant)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+# A daemon started from PowerShell 7 hands down its module path, which breaks 5.1.
+$env:PSModulePath = "$PSHOME\Modules"
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+function Say($text) { [Console]::Out.WriteLine($text) }
+trap { Say $_.Exception.Message; exit 1 }
+
+switch ($Assistant) {
+    'claude' {
+        Say 'pvai-steps: download check'
+        Say 'pvai-step: download'
+        # A folder of its own, emptied first: a cancelled run leaves it behind.
+        $tmp = Join-Path $PSScriptRoot "$Assistant-tmp"
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force }
+        $null = [IO.Directory]::CreateDirectory($tmp)
+        # Relative names in there: curl.exe takes no character outside the ANSI code page.
+        Set-Location -LiteralPath $tmp
+        # To a file first, then run: never half a script.
+        & curl.exe -fsSL https://claude.ai/install.ps1 -o install.ps1
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $script = Join-Path $tmp 'install.ps1'
+        if (-not (Test-Path -LiteralPath $script) -or (Get-Item -LiteralPath $script).Length -eq 0) {
+            Say 'the installer download is empty'
+            exit 1
+        }
+        & "$PSHOME\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script
+        $code = $LASTEXITCODE
+        Set-Location -LiteralPath $PSScriptRoot
+        Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+        if ($code -ne 0) { exit $code }
+        $program = Join-Path $env:USERPROFILE '.local\bin\claude.exe'
+    }
+    { $_ -eq 'codex' -or $_ -eq 'kimi' } {
+        Say "installing $Assistant from the app is not supported on Windows yet"
+        exit 1
+    }
+    default {
+        Say "unknown assistant $Assistant"
+        exit 1
+    }
+}
+Say 'pvai-step: check'
+if (-not (Test-Path -LiteralPath $program)) {
+    Say "the installer left no $program"
+    exit 1
+}
+& $program --version
+exit $LASTEXITCODE
+)PS";
+
+// pvai's data folder in the profile: XDG_DATA_HOME as on Linux (the tests set
+// it), else %LOCALAPPDATA%, which does not roam. Empty when not to be found.
+std::string dataDir()
+{
+    if (const char *xdg = std::getenv("XDG_DATA_HOME"); xdg && *xdg)
+        return sys::slashes(xdg) + "/pvai";
+    PWSTR path = nullptr;
+    std::string out;
+    if (SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_CREATE, nullptr, &path) == S_OK)
+        out = sys::slashes(sys::narrow(path)) + "/pvai";
+    CoTaskMemFree(path);
+    return out;
+}
+
+// The command that runs `script` (written to a file first) for `assistant`;
+// empty when the file cannot be written.
+std::vector<std::string> installCommand(const std::string &assistant, const std::string &script)
+{
+    const std::string data = dataDir();
+    wchar_t system[MAX_PATH];
+    if (data.empty() || !GetSystemDirectoryW(system, MAX_PATH))
+        return {};
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(sys::widen(data + "/install")), ec);
+    const std::string file = data + "/install/" + assistant + ".ps1";
+    // With a byte order mark: without one 5.1 reads UTF-8 as the ANSI code page.
+    if (ec || writeAtomically(file, "\xEF\xBB\xBF" + script) != Written::Ok)
+        return {};
+    return {sys::slashes(sys::narrow(system)) + "/WindowsPowerShell/v1.0/powershell.exe",
+            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file, assistant};
+}
+#endif
 
 // Without escape sequences and carriage returns.
 std::string plain(const std::string &text)
@@ -258,10 +355,14 @@ std::string installScript(const std::string &assistant)
     for (char &c : name)
         c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
     if (const char *own = std::getenv(("PVAI_INSTALL_" + name).c_str()))
-        return own;
+        return own; // a sh script; on Windows the text of a PowerShell script
     if (assistant != "claude" && assistant != "codex" && assistant != "kimi")
         return {};
+#ifdef _WIN32
+    return kInstallPs;
+#else
     return kInstall;
+#endif
 }
 
 Setup::Setup(Emit emit, Finished finished)
@@ -301,7 +402,14 @@ std::string Setup::install(const std::string &assistant, const json &ref)
     task.install = true;
     task.ref = ref;
     task.until = Clock::now() + kInstallTime;
+#ifdef _WIN32
+    const std::vector<std::string> argv = installCommand(assistant, script);
+    if (argv.empty())
+        return "cannot-start";
+    spawn(assistant, std::move(task), argv, false);
+#else
     spawn(assistant, std::move(task), {"/bin/sh", "-c", script, "pvai-install", assistant}, false);
+#endif
     return tasks_.count(assistant) ? "" : "cannot-start";
 }
 
