@@ -1,0 +1,321 @@
+# Builds the release packages from a tag vX.Y.Z and puts them into its GitHub release. See
+# docs/RELEASING.md for what stays on the owner's host (signing, apt and rpm repositories, macOS).
+#
+# A tag push publishes. A manual run (workflow_dispatch) only uploads workflow artifacts unless
+# "publish" is ticked, which replaces same-named files of an existing release.
+#
+# The MSI comes from windows-package.yml, which runs on the same tag and adds it to the release but
+# does not create one. So the release is created here before any build (open-release), and the last
+# job waits for the MSI so that SHA256SUMS covers it too.
+#
+# The build commands are inline rather than in scripts/, because a manual run takes this file from
+# the branch it is started on and everything else from the tag, which may be older.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to build (vX.Y.Z)
+        required: true
+        type: string
+      publish:
+        description: Also create or update the GitHub release (replaces same-named files)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  # A tag whose version files disagree stops here, before anything is built or created.
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      version: ${{ steps.check.outputs.version }}
+      sha: ${{ steps.check.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+      - name: Tag and version files agree
+        id: check
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "tag must look like v1.2.3: $TAG" >&2; exit 1; }
+          version="${TAG#v}"
+          cmake="$(sed -n '/^project(pvai/,/)/{s/^[[:space:]]*VERSION[[:space:]]*\([0-9][0-9.]*\).*/\1/p;}' CMakeLists.txt | head -n1)"
+          deb="$(sed -n '1s/^pvai (\([^)]*\)).*/\1/p' debian/changelog)"
+          spec="$(awk '$1 == "Version:" {print $2; exit}' packaging/rpm/pvai.spec)"
+          if [ "$cmake" != "$version" ] || [ "${deb%-*}" != "$version" ] || [ "$spec" != "$version" ]; then
+            echo "tag $TAG, but CMakeLists.txt says $cmake, debian/changelog $deb, pvai.spec $spec" >&2
+            exit 1
+          fi
+          {
+            echo "tag=$TAG"
+            echo "version=$version"
+            echo "sha=$(git rev-parse HEAD)"
+          } >> "$GITHUB_OUTPUT"
+
+  # Only on a tag push: windows-package.yml fails if the release is missing when its MSI is ready.
+  # Not a draft, because scripts/github-release.sh looks the release up by tag, which skips drafts.
+  open-release:
+    if: github.event_name == 'push'
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Create the release if there is none
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
+              --title "pvai $VERSION" --notes "The packages are being built."
+
+  # The same packages as phi-packaging's sbuild run: dpkg-buildpackage -b in a clean system of the
+  # target distribution, on a native runner, unsigned. debian/rules builds with tests off.
+  deb:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        dist: [trixie, noble]
+        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+          - dist: trixie
+            image: debian:trixie
+          - dist: noble
+            image: ubuntu:24.04
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - name: Source tree
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/deb/pvai-$VERSION"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/deb/pvai-$VERSION"
+      - name: Build
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          DIST: ${{ matrix.dist }}
+          IMAGE: ${{ matrix.image }}
+        run: |
+          # /build/reproducible-path is where sbuild builds; the same path keeps the binaries comparable.
+          docker run --rm -i -e VERSION -e DIST -v "$RUNNER_TEMP/deb:/build/reproducible-path" "$IMAGE" bash -euo pipefail -s <<'BUILD'
+          export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
+          cd "/build/reproducible-path/pvai-$VERSION"
+          apt-get update
+          apt-get -y dist-upgrade
+          apt-get -y --no-install-recommends install build-essential fakeroot
+          apt-get -y --no-install-recommends build-dep ./
+          if [ "$DIST" = noble ]; then
+            # What sbuild --append-to-version=~noble1 adds. The date is the release entry's (sbuild
+            # takes the build time), so that a second run gives the same files.
+            {
+              printf 'pvai (%s~noble1) noble; urgency=low\n\n' "$(dpkg-parsechangelog -S Version)"
+              printf '  * Append ~noble1 to version number; no source changes\n\n'
+              printf ' -- %s  %s\n\n' "$(dpkg-parsechangelog -S Maintainer)" "$(dpkg-parsechangelog -S Date)"
+              cat debian/changelog
+            } > ../changelog.noble
+            cat ../changelog.noble > debian/changelog
+            export DEB_BUILD_PROFILES=noudeb
+          fi
+          DEB_BUILD_OPTIONS="parallel=$(nproc)" dpkg-buildpackage -us -uc -b
+          BUILD
+      # .deb, the debug symbols (.deb on trixie, .ddeb on noble), .changes and .buildinfo.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deb-${{ matrix.dist }}-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/deb/*.deb
+            ${{ runner.temp }}/deb/*.ddeb
+            ${{ runner.temp }}/deb/*.changes
+            ${{ runner.temp }}/deb/*.buildinfo
+          if-no-files-found: error
+
+  # One EL9 rpm per architecture, as packaging/rpm/README.md builds it. The spec has tests off.
+  rpm:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - name: Build
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/rpm"
+          git archive --prefix="pvai-$VERSION/" -o "$RUNNER_TEMP/rpm/pvai-$VERSION.tar.gz" HEAD
+          cp packaging/rpm/pvai.spec "$RUNNER_TEMP/rpm/"
+          docker run --rm -i -v "$RUNNER_TEMP/rpm:/w" rockylinux:9 bash -euo pipefail -s <<'BUILD'
+          dnf -y install rpm-build dnf-plugins-core epel-release
+          crb enable
+          dnf -y builddep /w/pvai.spec
+          rpmbuild -ba --define "_sourcedir /w" --define "_topdir /tmp/rb" /w/pvai.spec
+          cp /tmp/rb/RPMS/*/pvai-[0-9]*.rpm /w/
+          BUILD
+      # The binary rpm only, as in the hand-built releases.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rpm-${{ matrix.arch }}
+          path: ${{ runner.temp }}/rpm/*.rpm
+          if-no-files-found: error
+
+  # The musl binary. linux-static.sh makes its own Alpine chroot and therefore needs root on the
+  # runner itself, not a container.
+  static:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      # All history and tags: the script builds `git archive` of the tag by name.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          ARCH: ${{ matrix.arch }}
+        run: sudo scripts/linux-static.sh --tag "$TAG" --arch "$ARCH" --out "$RUNNER_TEMP/dist" --work "$RUNNER_TEMP/work"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: static-${{ matrix.arch }}
+          path: ${{ runner.temp }}/dist/*.tar.gz
+          if-no-files-found: error
+
+  # Only shows that the tag builds and packages on macOS. The result is unsigned and never goes into
+  # the release: the Developer ID certificate and the notary credentials stay on the owner's host.
+  # The release does not wait for this job.
+  macos-check:
+    needs: prepare
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - name: Unsigned package
+        run: scripts/macos-pkg.sh --source . --out "$RUNNER_TEMP/dist"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: check-only-unsigned-macos
+          path: ${{ runner.temp }}/dist/*.pkg
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    # !cancelled() lets this run when open-release was skipped (manual run); the build results
+    # are then checked one by one.
+    if: >-
+      !cancelled() && (github.event_name == 'push' || inputs.publish)
+      && needs.prepare.result == 'success' && needs.open-release.result != 'failure'
+      && needs.deb.result == 'success' && needs.rpm.result == 'success' && needs.static.result == 'success'
+    needs: [prepare, open-release, deb, rpm, static]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: write
+      actions: read # to see whether windows-package failed
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: '{deb,rpm,static}-*'
+          merge-multiple: true
+          path: dist
+      - name: Wait for the MSI
+        if: github.event_name == 'push'
+        run: |
+          # windows-package has job limits of 60 and 30 minutes.
+          deadline=$((SECONDS + 6000))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            names="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' || true)"
+            if grep -qx "pvai-$VERSION-x64.msi" <<<"$names" && grep -qx "pvai-$VERSION-x64.msi.sha256" <<<"$names"; then
+              exit 0
+            fi
+            state="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow windows-package.yml --branch "$TAG" --event push \
+              --limit 1 --json status,conclusion --jq '.[0] | "\(.status) \(.conclusion)"' || true)"
+            case "$state" in
+              "completed success") ;; # the assets show up on the next look
+              completed*) echo "windows-package ended: $state"; exit 0 ;;
+            esac
+            sleep 60
+          done
+          echo "no MSI after waiting; going on without it"
+      # What others put into the release must be in SHA256SUMS too: the MSI, and on a repeated run
+      # the macOS package the owner added.
+      - name: Files of the release that are not built here
+        run: |
+          names="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' || true)"
+          for name in "pvai-$VERSION-x64.msi" "pvai-$VERSION-x64.msi.sha256" "pvai-$VERSION.pkg"; do
+            if grep -qx "$name" <<<"$names"; then
+              gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir dist
+            fi
+          done
+      - name: Release and SHA256SUMS
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: scripts/github-release.sh --tag "$TAG" --artifacts dist
+      - name: Complete?
+        run: |
+          if [ ! -f "dist/pvai-$VERSION-x64.msi" ]; then
+            echo "The release has no MSI. Re-run windows-package, then this job." >&2
+            exit 1
+          fi
+      # open-release held "latest" back while the release was empty.
+      - name: Mark as latest
+        if: github.event_name == 'push'
+        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --latest
