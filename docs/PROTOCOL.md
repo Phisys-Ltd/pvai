@@ -951,8 +951,10 @@ daemon knows every live one on its host.
   not send it.
 - `stale` (since 0.5.52): `true` when `wrapperVersion` is older than the
   daemon's `welcome.version` (a missing one counts), else omitted. The
-  wrapper keeps running the old code after pvai is updated, and `restart`
-  does not replace it: end the session and `start` it again with `resume`.
+  wrapper keeps running the old code after pvai is updated. In a session the
+  daemon started (`detached`) `restart` replaces it (since 0.5.61, see
+  "Restart"). A session in a terminal keeps its `pvai run`: end it there and
+  start it again.
   A wrapper that reports a version older than 0.5.44 does
   not relay keys and screens as the daemon expects: `answer`, `clearInput`, `mode`,
   `model` and `restart` to its session are `rejected` with `stale-wrapper`.
@@ -3007,8 +3009,18 @@ conversation or the tab:
   again in a fresh pseudo-terminal of the same `pvai run`, with the same
   arguments except that `--continue` and `--resume [id]` give way to
   `--resume <claudeSession>`. In a terminal the owner sees Claude Code
-  start again; `pvai attach` viewers stay attached.
-- The session keeps its `id`, label and queue. It is `starting` until
+  start again; `pvai attach` viewers stay attached. The session keeps its
+  queue.
+- In a `detached` session whose `pvai run` is older than the daemon (`stale`)
+  the wrapper is replaced instead (since 0.5.61): it ends, the session leaves
+  the list for a moment, and a new `pvai run` of the installed version takes
+  its `id`, label and folder and resumes the conversation. `pvai attach`
+  viewers end ("the session ended"); attach again. Prompts still queued are
+  `dropped` with `kept` and queued again once the conversation is back,
+  without their files (see "Kept prompts"). The `args` of its `start` are not
+  passed on. A wrapper newer than the daemon is not replaced: it restarts
+  Claude Code inside itself, as above.
+- The session keeps its `id` and label. It is `starting` until
   Claude Code's `SessionStart` (then `idle`, and what was queued goes in);
   if Claude Code writes the resumed conversation into a new transcript,
   subscribers get `history` again. `usage.version` follows with the first
