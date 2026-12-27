@@ -57,6 +57,15 @@ int logCount(const std::string &text)
     return count;
 }
 
+// The daemon writes its line after the alert or answer went out: waits for the
+// expected count, and a little longer for one line too many.
+bool logReaches(const std::string &text, int expected)
+{
+    waitUntil([&] { return logCount(text) >= expected; });
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    return logCount(text) == expected;
+}
+
 // PVAI_PREAUTH_MS: the time before a hello is 2 s here, to test it without waiting 10.
 // The comparison cases restart it with extraEnv: loopback counts as a local
 // address (PVAI_TEST_LOOPBACK_LOCAL, test only) and a request times out after 2.5 s.
@@ -438,8 +447,7 @@ void tls12Cases()
             Client outside(none, 244, nullptr, names, kTls12);
             check(!open.code.empty() && !outside.handshake && outside.alert == SSL_AD_HANDSHAKE_FAILURE,
                   "TLS 1.2 without certificate from another address: handshake_failure, " + std::to_string(outside.alert));
-            std::this_thread::sleep_for(std::chrono::milliseconds(300));
-            check(logCount("127.0.0.244: rejected: no client certificate") == rejected + 1, "and counted");
+            check(logReaches("127.0.0.244: rejected: no client certificate", rejected + 1), "and counted");
             stopDaemon(); // forgets the window
             startDaemon();
         }
@@ -454,8 +462,7 @@ void tls12Cases()
         const int said = logCount("127.0.0.1: rejected: handshake failed");
         for (int i = 0; i < 6; ++i)
             Client(none, 1, nullptr, "\x02h2", kTls12);
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
-        check(logCount("127.0.0.1: rejected: handshake failed") == said + 6, "a wrong ALPN name from this computer is said");
+        check(logReaches("127.0.0.1: rejected: handshake failed", said + 6), "a wrong ALPN name from this computer is said");
         const Link link = parseLink(run("pair --link --name testhost"));
         Client after(newDevice("after-probes"), 1);
         check(typeOf(after.pair(link.code, "After probes")) == "paired", "and after all of it the address is not blocked");
@@ -471,7 +478,7 @@ void tls12Cases()
         for (int i = 0; i < 6; ++i)
             told += refusedWith(*tls12(old, 230), SSL_AD_UNKNOWN_CA) ? 1 : 0;
         check(told == 6, "TLS 1.2, gate closed: unknown_ca to the hello: " + std::to_string(told) + " of 6");
-        check(logCount("TLS 1.2 refused") == notes + 1 && logCount("127.0.0.230: rejected") == 0,
+        check(logReaches("TLS 1.2 refused", notes + 1) && logCount("127.0.0.230: rejected") == 0,
               "TLS 1.2, gate closed: one log line and no rejected line");
         const Link link = parseLink(run("pair --link --name testhost"));
         Client client(modern, 230);
@@ -489,7 +496,7 @@ void tls12Cases()
         Offer offer = kTls12;
         offer.options = SSL_OP_NO_EXTENDED_MASTER_SECRET;
         check(refusedWith(*tls12(old, 231, offer), SSL_AD_HANDSHAKE_FAILURE), "TLS 1.2 without extended master secret: handshake_failure");
-        check(logCount("127.0.0." + std::string(g_aliases ? "231" : "1") + ": rejected: handshake failed") >= 1, "and counted");
+        check(waitUntil([] { return logCount("127.0.0." + std::string(g_aliases ? "231" : "1") + ": rejected: handshake failed") >= 1; }), "and counted");
         for (const char *suite : {"ECDHE-ECDSA-AES128-SHA256", "ECDHE-RSA-AES128-GCM-SHA256", "ECDHE-ECDSA-CHACHA20-POLY1305"}) {
             window();
             offer = kTls12;
@@ -536,7 +543,7 @@ void tls12Cases()
             const auto client = tls12(old, 236);
             check(client->login(), "the marked device logs in over TLS 1.2");
         }
-        check(logCount("login of \"Win 10\" (TLS 1.2)") == logins + 2 && marked(old), "the login line says TLS 1.2, the mark stays");
+        check(logReaches("login of \"Win 10\" (TLS 1.2)", logins + 2) && marked(old), "the login line says TLS 1.2, the mark stays");
 
         // A session id, a ticket, secure renegotiation: ignored, a full handshake.
         const auto first = tls12(old, 236);
@@ -573,14 +580,12 @@ void tls12Cases()
     {
         const int before = logCount("known device over TLS 1.2 without the mark");
         check(refusedWith(*tls12(modern, 238), SSL_AD_UNKNOWN_CA), "a device without the mark over TLS 1.2: unknown_ca");
-        std::this_thread::sleep_for(std::chrono::milliseconds(300)); // the line comes after the alert
-        check(logCount("known device over TLS 1.2 without the mark") == before + 1, "counted as an unknown device");
+        check(logReaches("known device over TLS 1.2 without the mark", before + 1), "counted as an unknown device");
         const TestDevice stranger = newDevice("stranger12", KeyType::P256);
         const std::string source = g_aliases ? "239" : "1";
         const int rejected = logCount("127.0.0." + source + ": rejected: unknown device");
         const bool refused = refusedWith(*tls12(stranger, 239), SSL_AD_UNKNOWN_CA);
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
-        check(refused && logCount("127.0.0." + source + ": rejected: unknown device") == rejected + 1,
+        check(refused && logReaches("127.0.0." + source + ": rejected: unknown device", rejected + 1),
               "a stranger over TLS 1.2 without a window: unknown_ca, counted");
     }
     // With a window open the device without the mark may pair again, and has it then.
