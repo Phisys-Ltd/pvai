@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security problem
+    url: https://github.com/Phisys-Ltd/pvai/security/advisories/new
+    about: Report it privately, not as an issue.
+  - name: PhiVoice AI app (not pvai itself)
+    url: https://phisys.com/app/support
+    about: Questions and problems with the app.
