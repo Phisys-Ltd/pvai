@@ -202,7 +202,7 @@ bool dropped(const std::wstring &name)
     std::string upper = sys::narrow(name);
     for (auto &c : upper)
         c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-    if (upper == kEnvClaudeToken)
+    if (upper == kEnvClaudeToken || upper == kEnvGitBash)
         return false;
     return upper.rfind("CLAUDE_CODE_", 0) == 0 || upper == "CLAUDECODE" || upper == kEnvId || upper == kEnvSocket;
 }

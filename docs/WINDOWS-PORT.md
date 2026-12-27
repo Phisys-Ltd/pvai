@@ -69,7 +69,12 @@ So the loops keep their shape and Linux/macOS keep their code paths.
 3. `pvai run` on ConPTY + `pvai attach`; screen spotting checked against
    ConPTY output.          detached sessions ✅; interactive run/attach open
 4. Hooks: `install-hooks`, hook quoting for the shell Claude Code uses on
-   Windows, statusline chain.          hooks ✅; status line not checked yet
+   Windows (Git Bash, or PowerShell without it: a bare path to pvai.exe),
+   statusline chain.                   hooks ✅; status line not checked yet
+   Open without Git Bash: a folder of pvai whose short name (8.3) is off or
+   has a sign like `&` or `(` in it, and an own status line (`--chain`) with
+   a quote in it, which PowerShell passes on otherwise. The chained command
+   runs in cmd.exe on every Windows host.
 5. Direct TLS (7471), pairing, mDNS (port 5353 sharing with Windows' own
    responder).                                                              ✅
    Paired and logged in from the PhiVoice AI app on the M4 over the LAN.
@@ -174,7 +179,7 @@ while it is there and younger than the last boot. Every deliberate start
   token refused on 7470; `pvai start` launches `pvai run --detached` with
   Claude Code in a ConPTY; the trust dialog and a screen dialog are spotted
   from ConPTY output and answered over the app protocol; hooks reach the
-  daemon (Claude Code runs `'D:/.../pvai.exe' hook` fine); a prompt typed
+  daemon (Claude Code runs `D:/.../pvai.exe hook`); a prompt typed
   through the app protocol is answered and read back from the transcript;
   stop leaves no processes behind.
 - ConPTY: without `STARTF_USESTDHANDLES` (and empty handles) the child takes

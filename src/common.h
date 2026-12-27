@@ -88,6 +88,9 @@ std::string claudeBinary();
 // CLAUDE_CODE_OAUTH_TOKEN that is already in the environment always wins and
 // is never touched. No function here logs or prints a token.
 constexpr const char *kEnvClaudeToken = "CLAUDE_CODE_OAUTH_TOKEN";
+// Where Claude Code finds Git Bash on Windows when it is not in the usual place:
+// the owner's setting, which the environment of an assistant keeps as well.
+constexpr const char *kEnvGitBash = "CLAUDE_CODE_GIT_BASH_PATH";
 std::string claudeTokenPath();
 std::string claudeTokenMarkerPath();
 // Empty when the token is fine, else why not ("empty", "too-long",

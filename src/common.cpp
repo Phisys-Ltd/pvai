@@ -649,8 +649,8 @@ void dropClaudeEnvironment()
     std::vector<std::string> names;
     for (char **e = environ; *e; ++e) {
         const std::string name(*e, std::strcspn(*e, "="));
-        // The owner's login token is theirs, not the parent session's.
-        if (name == kEnvClaudeToken)
+        // The owner's login token and Git Bash are theirs, not the parent session's.
+        if (name == kEnvClaudeToken || name == kEnvGitBash)
             continue;
         if (name.rfind("CLAUDE_CODE_", 0) == 0 || name == "CLAUDECODE" || name == kEnvId || name == kEnvSocket)
             names.push_back(name);

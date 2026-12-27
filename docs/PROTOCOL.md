@@ -3186,9 +3186,11 @@ Values both implementations must agree on, so neither drifts on its own.
   label `EXPORTER-pvai-pair` and an empty context.
 - Environment of an assistant process (the daemon's wrapper, the app's login
   check): remove every `CLAUDE_CODE_*` variable except
-  `CLAUDE_CODE_OAUTH_TOKEN`, and `CLAUDECODE`, `PVAI_ID`, `PVAI_SOCK`. The
+  `CLAUDE_CODE_OAUTH_TOKEN` and `CLAUDE_CODE_GIT_BASH_PATH` (Windows), and
+  `CLAUDECODE`, `PVAI_ID`, `PVAI_SOCK`. The
   prefix marks a nested session and would make Claude Code refuse to start;
-  the OAuth token is the owner's login and stays.
+  the OAuth token is the owner's login and stays, the path is where their Git
+  Bash is.
 - Finding `pvai`, `claude`, `codex`: the directories of `PATH` first (empty
   entries skipped), then `~/.local/bin`, `/usr/local/bin`,
   `/opt/homebrew/bin`; the first regular executable file wins, symlinks

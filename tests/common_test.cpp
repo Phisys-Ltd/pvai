@@ -445,20 +445,80 @@ int main(int, char **argv)
         const auto out = runCommand(program + " install-hooks </dev/null");
         const json now = json::parse(slurp(settings), nullptr, false);
         check(now.is_object() && now["hooks"]["Stop"].size() == 2, "old hook entries replaced, the other tool's kept: " + now.dump());
+#ifdef _WIN32
+        // Bare, for PowerShell as well as Git Bash (its short name when the path has a blank).
+        const auto named = [](const std::string &command) { return command.find('\'') > command.find("pvai.exe "); };
+#else
+        const auto named = [](const std::string &command) { return command.rfind("'", 0) == 0; };
+#endif
         int ours = 0;
         for (const auto &g : now["hooks"]["Stop"])
             for (const auto &h : g["hooks"])
                 if (h["command"].get<std::string>().find("pvai") != std::string::npos
-                    && h["command"].get<std::string>().rfind("'", 0) == 0 && h["command"].get<std::string>().size() > 5)
+                    && named(h["command"].get<std::string>()) && h["command"].get<std::string>().size() > 5)
                     ++ours;
-        check(ours == 1, "exactly one quoted pvai hook on Stop");
+        check(ours == 1, "exactly one pvai hook on Stop, written for the shell");
         const std::string line = now["statusLine"]["command"].get<std::string>();
-        check(line.rfind("'", 0) == 0 && line.find(" statusline --chain 'my-line'") != std::string::npos, "status line quoted, chain kept: " + line);
+        check(named(line) && line.find(" statusline --chain 'my-line'") != std::string::npos, "status line written for the shell, chain kept: " + line);
         check(slurp(settings + ".pvai-bak") == original, "the backup holds the original bytes");
         const std::string firstBackup = slurp(settings + ".pvai-bak");
         runCommand(program + " uninstall-hooks </dev/null");
         runCommand(program + " install-hooks </dev/null");
         check(slurp(settings + ".pvai-bak") == firstBackup, "an existing backup is not overwritten");
+#ifdef _WIN32
+        // The daemon's pvaiw.exe wrote 0.15.1's entries, quoted. Each program replaces them and its own, doubles
+        // none and names the console program, by a word both shells take, whatever the folder is called.
+        const char *root = std::getenv("SystemRoot");
+        const std::string powershell = sys::slashes(root ? root : "C:/Windows") + "/System32/WindowsPowerShell/v1.0/powershell.exe";
+        const auto quoted = [](const std::string &text) {
+            std::string out = "'";
+            for (const char c : text)
+                out += c == '\'' ? std::string("'\\''") : std::string(1, c);
+            return out + "'";
+        };
+        for (const char *folderName : {"plain", "a folder", "J\xC3\xBCrgen-\xC3\xA9\xC3\x9F", "\xD0\x98\xD0\xB2\xD0\xB0\xD0\xBD", "a & b ($c); d,`e' f"}) {
+            const std::string folder = home.path + "/" + folderName;
+            fs::create_directories(sys::widen(folder));
+            for (const char *name : {"/pvai.exe", "/pvaiw.exe"})
+                fs::copy_file(sys::widen(pvaiBinary), sys::widen(folder + name), fs::copy_options::overwrite_existing);
+            const auto old = [&] {
+                const json hook = {{"type", "command"}, {"command", quoted(folder + "/pvaiw.exe") + " hook"}, {"timeout", 5}};
+                json group, before;
+                group["hooks"] = json::array({hook});
+                before["hooks"]["Stop"] = json::array({group});
+                before["statusLine"] = {{"type", "command"}, {"command", quoted(folder + "/pvaiw.exe") + " statusline"}};
+                std::ofstream(settings) << before.dump();
+            };
+            old();
+            for (const char *name : {"/pvaiw.exe", "/pvai.exe", "/pvaiw.exe"}) {
+                runCommand(quoted(folder + name) + " install-hooks </dev/null");
+                const json written = json::parse(slurp(settings), nullptr, false);
+                const std::string from = std::string(folderName) + name + ": ";
+                if (!written.is_object() || written["hooks"]["Stop"].size() != 1 || written["hooks"]["Stop"][0]["hooks"].size() != 1) {
+                    check(false, "one hook on Stop, from " + from + written.dump());
+                    continue;
+                }
+                check(true, "one hook on Stop, from " + from);
+                const std::string command = written["hooks"]["Stop"][0]["hooks"][0]["command"].get<std::string>();
+                const std::string word = command.substr(0, command.size() - 5);
+                check(command.find("pvaiw") == std::string::npos, "it names the console program: " + command);
+                check(written["statusLine"]["command"] == word + " statusline", "and so does the status line: " + written["statusLine"].dump());
+                check(runCommand(word + " --version").out.find(kVersion) != std::string::npos, "Git Bash runs it: " + word);
+                if (word.front() == '\'') // no short name on this drive, or one with such a sign as well
+                    check(std::string(folderName) != "plain", "a plain path is not quoted");
+                else
+                    check(runCommand(powershell + " -NoProfile -NonInteractive -Command \"" + word + " --version\" </dev/null").out.find(kVersion) != std::string::npos,
+                          "PowerShell runs it: " + word);
+            }
+            for (const bool upgraded : {true, false}) {
+                if (!upgraded)
+                    old();
+                runCommand(quoted(folder + "/pvai.exe") + " uninstall-hooks </dev/null");
+                check(slurp(settings).find("pvai") == std::string::npos,
+                      std::string("uninstall-hooks removes ") + (upgraded ? "the new" : "0.15.1's") + " entries: " + slurp(settings));
+            }
+        }
+#endif
 #ifndef _WIN32 // symlinks need a privilege on Windows
         // a symlinked settings.json is written at its target
         const std::string target = home.path + "/dotfiles-settings.json";

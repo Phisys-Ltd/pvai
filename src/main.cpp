@@ -25,6 +25,7 @@
 #include <climits>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -163,7 +164,7 @@ std::string commandProgram(const std::string &command, const std::string &word, 
     return {};
 }
 
-// Our binary: this file, the path hooks name for it, or a file called pvai
+// Our binary: this file, the path hooks name for it, or a file called pvai or pvaiw
 // (an older install, a path before a Homebrew upgrade).
 bool isOurProgram(const std::string &path)
 {
@@ -171,7 +172,8 @@ bool isOurProgram(const std::string &path)
         return false;
     if (path == selfExe() || path == stableExe())
         return true;
-    return programName(path) == "pvai";
+    const std::string name = programName(path);
+    return name == "pvai" || name == "pvaiw";
 }
 
 bool isPvaiHook(const json &hook)
@@ -197,13 +199,49 @@ std::optional<std::size_t> ownStatusLine(const std::string &command)
     return tail + chain.size();
 }
 
+// Our program as a hook or status line command names it, for the shell that
+// runs it: quoted, as a path may hold a blank.
+std::string commandWord()
+{
+    std::string path = stableExe();
+#ifdef _WIN32
+    // Claude Code runs these in Git Bash and, without one, in PowerShell. To
+    // PowerShell a quoted path is a string and not a program, so the path stands
+    // bare, which both take. PowerShell does not wait for a windowless program,
+    // whose answer would be lost: never pvaiw.exe, which the daemon runs as.
+    if (programName(path) == "pvaiw") {
+        const std::string console = path.substr(0, path.find_last_of('/') + 1) + "pvai.exe";
+        if (std::error_code ec; std::filesystem::exists(sys::widen(console), ec))
+            path = console;
+    }
+    // Letters of any script too, but no other sign: a blank, a quote, & ( ) $ ; , or
+    // a backtick means something to one of the two, also the typographic ones.
+    const auto bare = [](const std::string &text) {
+        const std::wstring wide = sys::widen(text);
+        return !wide.empty() && std::all_of(wide.begin(), wide.end(), [](wchar_t c) {
+            return IsCharAlphaNumericW(c) || (c && std::wcschr(L"/:._-~", c));
+        });
+    };
+    if (bare(path))
+        return path;
+    // The short name (8.3) of a path with a blank or such a sign.
+    wchar_t buffer[MAX_PATH];
+    const DWORD n = GetShortPathNameW(sys::widen(path).c_str(), buffer, MAX_PATH);
+    if (n > 0 && n < MAX_PATH)
+        if (const std::string name = sys::slashes(sys::narrow(buffer)); bare(name))
+            return name;
+    // No short name, or one with such a sign as well: Git Bash only.
+#endif
+    return shellQuote(path);
+}
+
 // `settings` with `<this binary> hook` on every event pvai needs and its
 // status line, older pvai entries replaced, everything else left as it is.
 json withHooks(json settings)
 {
     // The stable path (a Homebrew upgrade moves the file selfExe() resolves
-    // to), quoted for the shell: a path may hold a blank.
-    const std::string command = shellQuote(stableExe()) + " hook";
+    // to).
+    const std::string command = commandWord() + " hook";
     json &hooks = settings["hooks"];
     if (!hooks.is_object())
         hooks = json::object();
@@ -221,7 +259,7 @@ json withHooks(json settings)
     }
     // The status line carries context and rate limits; an own one keeps
     // printing through --chain.
-    const std::string statusCommand = shellQuote(stableExe()) + " statusline";
+    const std::string statusCommand = commandWord() + " statusline";
     json &statusLine = settings["statusLine"];
     std::string own = statusLine.is_object() ? pvai::str(statusLine, "command") : "";
     if (const auto chain = ownStatusLine(own))
