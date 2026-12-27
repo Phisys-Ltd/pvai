@@ -7,7 +7,7 @@
 
 Name:           pvai
 %global upstream_version 0.15.1
-Version:        0.15.1
+Version:        0.16.0
 Release:        1%{?dist}
 Summary:        Claude Code, Codex and Kimi Code sessions by voice (PhiVoice AI host side)
 License:        Apache-2.0 AND MIT AND Unlicense
@@ -77,6 +77,9 @@ cp -a contrib/ufw %{buildroot}%{_docdir}/%{name}/contrib/
 %config(noreplace) %{_sysconfdir}/fail2ban/jail.d/pvai.conf
 
 %changelog
+* Sun Dec 27 2026 Marius Schumacher <marius.schumacher@phisys.com> - 0.16.0-1
+- New upstream release 0.16.0
+
 * Sat Dec 26 2026 Marius Schumacher <marius.schumacher@phisys.com> - 0.15.1-1
 - New upstream release 0.15.1
 

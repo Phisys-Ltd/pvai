@@ -1,3 +1,23 @@
+pvai (0.16.0-1) trixie; urgency=medium
+
+  * The app can report a problem: pvai report (and the app, through the daemon) puts together a support report to read and change before it is shared; the daemon sends it nowhere. Home folders are left out of it. pvai log reads the journal when the daemon runs as a systemd unit.
+  * Windows: Claude Code, Codex and Kimi Code can be installed from the app, without administrator rights. Kimi Code needs Git for Windows (Git Bash) and says so first when it is missing.
+  * Windows: the daemon no longer hangs when Kimi Code is installed.
+  * Windows: Claude Code also works on a computer without Git Bash, where it runs hooks in PowerShell; before, a session stayed at starting and its prompts were never sent. The hooks an older pvai wrote are replaced.
+  * TLS 1.2 for devices that cannot do TLS 1.3 (the app on Windows 10): the host learns it at pairing and remembers it per device, there is nothing to switch on; pvai devices shows it. All other devices keep TLS 1.3.
+  * Direct access: a client whose handshake is refused now receives the reason instead of a reset connection. An IPv6 source counts as its /64; direct access and the apps on this computer have connection limits of their own; on 127.0.0.1 refusals count per certificate, so that one program does not shut out the others.
+  * Files: up to 500 MiB per file, 1 GiB per session's inbox and 1 GiB for files waiting with agent messages. A full inbox makes room by deleting its oldest files, never one that a waiting prompt names. While a large file is hashed for a fetch the app hears that it goes on.
+  * Installing an assistant tells the app its step, the number of steps and, where it is known, the percentage; the log says why an install failed.
+  * Agent messages: a message that went into a session that has ended since is answered already-sent, not unknown-session; at most 10 proposals a minute per connection; the log names every release, repeated release and dismissal, without the text.
+  * Claude Code: a command that opens a dialog of its own, such as the question before /model switches, is no longer reported as left in the prompt box or as not run, and the switch no longer times out while the question waits.
+  * Claude Code: Esc on the limit dialog no longer leaves the session busy.
+  * Kimi Code: when it cannot start, the log and the app say why.
+  * For the app: welcome.home names the folder a new session starts in; an assistant whose version is known only after the app has connected is announced again.
+  * pvai install-service no longer promises a start after every boot when lingering was refused; it says what to do. The install guide has the way without sudo (the static Linux binary in ~/.local/bin).
+  * Builds: a tag builds the Debian, RPM and static Linux packages on GitHub.
+
+ -- Marius Schumacher <marius.schumacher@phisys.com>  Sun, 27 Dec 2026 20:42:47 +0100
+
 pvai (0.15.1-1) trixie; urgency=medium
 
   * First run without a terminal: with nothing stored the daemon listens on 127.0.0.1:7471 (the app port + 1 when that was moved), never announced, and an app on this computer pairs on the screen: its request brings up a dialog with the comparison code (macOS and Windows), at most three requests in ten minutes. The daemon tells the app beforehand by its ALPN answer whether it can show the dialog (pvai-screen/1) or not (pvai-noscreen/1: started over ssh, a service, a locked screen, Linux), and then the app names the link way.
