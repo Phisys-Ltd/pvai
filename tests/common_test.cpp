@@ -15,8 +15,10 @@
 #include <io.h>
 #endif
 
+#include <condition_variable>
 #include <fstream>
 #include <functional>
+#include <iostream>
 #include <mutex>
 #include <sstream>
 #include <thread>
@@ -74,8 +76,39 @@ static std::string slurp(const std::string &p)
     return b.str();
 }
 
+// The child of the case "one socket as stdin and stdout": it says "here", then
+// gives each line back after "echo:".
+static int echoLines()
+{
+    std::string line;
+    std::cout << "here" << std::endl;
+    while (std::getline(std::cin, line))
+        std::cout << "echo:" << line << std::endl;
+    return 0;
+}
+
+// The next bytes on a non-blocking `fd` until they hold `wanted`, for 5 s.
+static bool readUntil(int fd, const std::string &wanted)
+{
+    std::string got;
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (got.find(wanted) == std::string::npos) {
+        char buffer[256];
+        const auto n = sys::read(fd, buffer, sizeof buffer);
+        if (n > 0)
+            got.append(buffer, static_cast<std::size_t>(n));
+        else if (std::chrono::steady_clock::now() >= until)
+            return false;
+        else
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return true;
+}
+
 int main(int, char **argv)
 {
+    if (std::string(argv[1]) == "--echo")
+        return echoLines();
     const std::string pvaiBinary = argv[1];
     TestHome home;
 
@@ -122,6 +155,85 @@ int main(int, char **argv)
         ::_close(saved);
     }
 #endif
+
+    // ---- One socket as a child's stdin and stdout (the daemon starts Kimi Code so).
+    // On Windows each stream is a thread on that socket: neither making the
+    // second nor its send() may wait for the first one's pending recv().
+    {
+        const std::string self = fs::canonical(argv[0]).generic_string();
+        std::mutex lock;
+        std::condition_variable finished;
+        bool done = false;
+        // A spawn that hangs ends the test.
+        std::thread watchdog([&] {
+            std::unique_lock hold(lock);
+            if (!finished.wait_for(hold, std::chrono::seconds(30), [&] { return done; })) {
+                std::printf("FAIL one socket as stdin and stdout: it hangs\n");
+                std::fflush(stdout);
+                std::_Exit(1);
+            }
+        });
+        // A pair, and a child with its end as stdout and, if asked, as stdin.
+        auto spawnOn = [&](int pair[2], bool alsoStdin) {
+            ChildOptions options;
+            options.argv = {self, "--echo"};
+            options.out = Stdio::descriptor(pair[1]);
+            options.in = alsoStdin ? options.out : Stdio::null();
+            return spawnChild(options);
+        };
+
+        // As the daemon does it; the second line goes out after the first answer.
+        int pair[2];
+        bool ok = sys::socketPair(pair) == 0;
+        if (ok) {
+            setCloseOnExec(pair[0]);
+            setCloseOnExec(pair[1]);
+            const pid_t pid = spawnOn(pair, true);
+            sys::close(pair[1]);
+            setNonBlocking(pair[0]);
+            ok = pid > 0 && writeAll(pair[0], "ping\n") && readUntil(pair[0], "echo:ping")
+                && writeAll(pair[0], "pong\n") && readUntil(pair[0], "echo:pong");
+            sys::close(pair[0]); // the child reads the end and leaves
+            if (pid > 0)
+                sys::waitpid(pid, nullptr, 0);
+        }
+        check(ok, "one socket as stdin and stdout: the child starts and data goes both ways");
+
+        // The same with the recv() surely pending before the spawn (above it
+        // depends on which thread is quicker).
+        ok = sys::socketPair(pair) == 0;
+        if (ok) {
+            setCloseOnExec(pair[0]);
+            setCloseOnExec(pair[1]);
+            std::string held;
+            std::thread reader([&] {
+                char buffer[16];
+                const auto n = sys::read(pair[1], buffer, sizeof buffer);
+                if (n > 0)
+                    held.assign(buffer, static_cast<std::size_t>(n));
+            });
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            const pid_t pid = spawnOn(pair, false);
+            setNonBlocking(pair[0]);
+            // Without stdin the child says "here" and ends.
+            ok = pid > 0 && readUntil(pair[0], "here");
+            if (pid > 0)
+                sys::waitpid(pid, nullptr, 0);
+            ok = writeAll(pair[0], "in") && ok;
+            reader.join();
+            ok = ok && held == "in";
+            sys::close(pair[0]);
+            sys::close(pair[1]);
+        }
+        check(ok, "a socket with a recv() pending: a child starts with it and writes through it");
+
+        {
+            const std::lock_guard hold(lock);
+            done = true;
+        }
+        finished.notify_one();
+        watchdog.join();
+    }
 
     // ---- oneLine: line breaks and tabs part words, other control characters are dropped.
     check(oneLine("Fix the bug\nin foo.cpp", 100) == "Fix the bug in foo.cpp", "a line break becomes a space");

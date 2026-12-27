@@ -150,9 +150,14 @@ int errnoFromWin32(DWORD code)
 }
 
 // Two connected AF_UNIX stream sockets through a listener on a fresh path in
-// the temp directory (Windows has no socketpair).
+// the temp directory (Windows has no socketpair). Overlapped, as sockets are by
+// default: on a socket that is not, calls go one at a time, so a recv() that
+// waits holds up a send() or a duplication from another thread (a child with one
+// socket as stdin and stdout then never starts; the accepted socket takes the
+// listener's flags). No socket is a child's stream itself (bridgedPipe).
 bool rawSocketPair(SOCKET pair[2])
 {
+    constexpr DWORD kPairFlags = WSA_FLAG_NO_HANDLE_INHERIT | WSA_FLAG_OVERLAPPED;
     init();
     wchar_t tempDir[MAX_PATH + 1];
     const DWORD n = GetTempPathW(MAX_PATH + 1, tempDir);
@@ -169,7 +174,7 @@ bool rawSocketPair(SOCKET pair[2])
             return false;
         std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
 
-        SOCKET listener = WSASocketW(AF_UNIX, SOCK_STREAM, 0, nullptr, 0, WSA_FLAG_NO_HANDLE_INHERIT);
+        SOCKET listener = WSASocketW(AF_UNIX, SOCK_STREAM, 0, nullptr, 0, kPairFlags);
         if (listener == INVALID_SOCKET)
             return false;
         if (::bind(listener, reinterpret_cast<sockaddr *>(&address), sizeof address) != 0) {
@@ -182,7 +187,7 @@ bool rawSocketPair(SOCKET pair[2])
         bool ok = false;
         SOCKET client = INVALID_SOCKET, server = INVALID_SOCKET;
         if (::listen(listener, 1) == 0) {
-            client = WSASocketW(AF_UNIX, SOCK_STREAM, 0, nullptr, 0, WSA_FLAG_NO_HANDLE_INHERIT);
+            client = WSASocketW(AF_UNIX, SOCK_STREAM, 0, nullptr, 0, kPairFlags);
             if (client != INVALID_SOCKET
                 && ::connect(client, reinterpret_cast<sockaddr *>(&address), sizeof address) == 0) {
                 server = ::accept(listener, nullptr, nullptr);

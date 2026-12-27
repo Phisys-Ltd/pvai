@@ -442,8 +442,9 @@ pid_t spawnPty(const ChildOptions &options, const std::string &program, std::wst
             sys::close(peerFd);
     };
     // Both threads use this one socket. A blocking recv() on an AF_UNIX
-    // socket holds up a send() on it from another thread (seen on Windows 11),
-    // so it is non-blocking and each thread waits in WSAPoll instead.
+    // socket that is not overlapped holds up a send() on it from another thread
+    // (seen on Windows 11; socketPair's are overlapped now). It is non-blocking
+    // and each thread waits in WSAPoll.
     u_long nonBlocking = 1;
     ioctlsocket(peerSocket, FIONBIO, &nonBlocking);
     // Signalled when all output is through (or null: then nothing waits for it).
