@@ -101,6 +101,14 @@ std::string toolName(const json &call)
     return kind; // read, search, fetch, think, switch_mode
 }
 
+// Kimi titles a conversation with its first prompt, the context that submit()
+// puts beside it included: that part goes.
+std::string ownTitle(std::string title)
+{
+    title.resize(std::min(title.find("<resource uri=\"pvai:"), title.size()));
+    return conversationTitle(std::move(title));
+}
+
 // What a tool call does, in one line: the command, else its title.
 std::string toolText(const json &call)
 {
@@ -353,7 +361,7 @@ void KimiSession::onUpdate(const json &update)
         setConfig(update);
     } else if (kind == "session_info_update") {
         if (const std::string title = str(update, "title"); !title.empty() && label().empty())
-            setLabel(shortTitle(title));
+            setLabel(ownTitle(title));
     }
 }
 
@@ -817,7 +825,7 @@ void KimiBackend::conversations(const std::string &cwd, std::function<void(std::
                 const std::string id = str(s, "sessionId");
                 if (id.empty() || host_.session(id))
                     continue;
-                addConversation(out, id, conversationTitle(str(s, "title")), unixTimeOf(member(s, "updatedAt")));
+                addConversation(out, id, ownTitle(str(s, "title")), unixTimeOf(member(s, "updatedAt")));
             }
         trimConversations(out);
         done(std::move(out));

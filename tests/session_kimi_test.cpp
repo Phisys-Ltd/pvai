@@ -195,7 +195,7 @@ int main(int argc, char **argv)
         // Earlier sessions, and one played back.
         a.send({{"type", "conversations"}, {"assistant", "kimi"}, {"cwd", project}});
         call = kimi.call("session/list");
-        kimi.respond(call, {{"sessions", {{{"sessionId", "k-old"}, {"cwd", project}, {"title", "Alte Frage"}, {"updatedAt", "2026-10-30T10:00:00Z"}},
+        kimi.respond(call, {{"sessions", {{{"sessionId", "k-old"}, {"cwd", project}, {"title", "Alte Frage <resource uri=\"pvai://voice-context\">This session runs"}, {"updatedAt", "2026-10-30T10:00:00Z"}},
                                           {{"sessionId", "k-1"}, {"cwd", project}, {"title", "Hallo"}, {"updatedAt", "2026-10-31T10:00:00Z"}}}}});
         const json list = a.next("conversations").value("conversations", json());
         check(list.size() == 1 && list[0].value("id", "") == "k-old" && list[0].value("title", "") == "Alte Frage"
