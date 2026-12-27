@@ -1692,6 +1692,10 @@ The log still names the steps SIGTERM and SIGKILL.
 Since 0.5.16. The daemon starts one `kimi acp` (Kimi Code's Agent Client
 Protocol server, stdio) when `kimi` is installed and speaks to it for all
 Kimi sessions; if it ends, its sessions end and it is started again.
+When it ends before it has answered `initialize`, the daemon's log carries
+the line it wrote about that error, and (since 0.16.0) `start`'s `rejected`
+with `no-assistant` carries it as `text` (one line, at most 300 bytes;
+absent when it wrote nothing).
 Every Kimi session is the daemon's (`detached`, `stoppable`; `stop` closes
 it in Kimi, where `conversations` still finds it). Sessions a `kimi` TUI
 has open are Kimi's own and are not shown (Kimi locks them).

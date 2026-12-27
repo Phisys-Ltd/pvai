@@ -2665,7 +2665,7 @@ private:
             resuming_[request.id] = {conversation, Clock::now()};
         }
         logLine(what + where + ": asked for by " + by);
-        chosen->start(request, [this, serial, ref, wrapped, what, by, own = request.id](const std::string &id, const std::string &reason) {
+        chosen->start(request, [this, serial, ref, wrapped, what, by, chosen, own = request.id](const std::string &id, const std::string &reason) {
             if (!reason.empty()) {
                 resuming_.erase(own);
                 logLine(what + ": refused " + reason + ", asked for by " + by);
@@ -2680,8 +2680,9 @@ private:
             Peer *peer = peerBySerial(serial);
             if (!peer)
                 return;
+            const std::string why = reason == "no-assistant" ? chosen->unavailableText() : std::string();
             if (!reason.empty())
-                rejectWith(peer, ref, reason);
+                rejectWith(peer, ref, reason, why.empty() ? json::object() : json{{"text", why}});
             else
                 peer->conn->send({{"type", "started"}, {"ref", ref}, {"session", id}});
         });

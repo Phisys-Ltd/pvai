@@ -10,6 +10,7 @@
 #include "session.h"
 
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
@@ -32,6 +33,9 @@ public:
     // `logName`: the file in the runtime directory that gets the agent's stderr.
     bool open(const std::string &program, const std::vector<std::string> &args, const std::string &logName);
     void close() override;
+    // The sentence the agent last opened left on stderr about an error, one
+    // line; empty when it wrote nothing.
+    std::string lastWords() const;
     bool isOpen() const override { return conn_ != nullptr; }
     int fd() const override { return conn_ ? conn_->fd() : -1; }
     bool wantsWrite() const override { return conn_ && conn_->wantsWrite(); }
@@ -58,6 +62,8 @@ private:
     std::unique_ptr<Conn> conn_;
     pid_t child_ = -1;
     long long nextId_ = 1;
+    std::string log_;          // the agent's stderr
+    std::uintmax_t logStart_ = 0; // its size when the agent was started
 };
 
 class KimiSession : public BufferedSession {
@@ -126,6 +132,7 @@ public:
     static AcpAgent demoAgent();
 
     std::string name() const override { return agent_.name; }
+    std::string unavailableText() const override { return ready_ ? std::string() : lastWords_; }
     std::string title() const override { return agent_.title; }
     bool restorable() const { return agent_.restorable; }
     json models() const override { return models_; }
@@ -175,6 +182,7 @@ private:
     json modes_ = json::array({{{"id", "default"}, {"name", "Ask"}}, {{"id", "plan"}, {"name", "Plan"}},
                                {{"id", "auto"}, {"name", "Auto"}}, {{"id", "yolo"}, {"name", "YOLO"}}});
     std::string agentVersion_;
+    std::string lastWords_; // of an agent that ended during initialize
 };
 
 } // namespace pvai

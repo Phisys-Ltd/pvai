@@ -6,6 +6,10 @@
 #include "sys.h"
 
 #include <algorithm>
+#include <cctype>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <thread>
 #include <ctime>
 
@@ -456,6 +460,52 @@ void KimiSession::loaded()
 
 // ---- KimiLink ----
 
+namespace {
+
+std::filesystem::path pathOf(const std::string &utf8)
+{
+    return std::filesystem::path(std::u8string(utf8.begin(), utf8.end()));
+}
+
+// The line that says why a program ended: the last one naming an error ("...Error:
+// ...", as Node prints it, a [cause] included), else the last with words in it.
+std::string errorSentence(const std::string &text)
+{
+    std::string named, last;
+    std::istringstream lines(text);
+    for (std::string raw; std::getline(lines, raw);) {
+        std::string line = oneLine(raw, 300);
+        if (line.rfind("[cause]: ", 0) == 0)
+            line.erase(0, 9);
+        if (line.rfind("at ", 0) == 0 || line.rfind("Node.js v", 0) == 0
+            || std::none_of(line.begin(), line.end(), [](unsigned char c) { return std::isalpha(c); }))
+            continue;
+        if (line.find("Error: ") != std::string::npos)
+            named = line;
+        last = line;
+    }
+    return named.empty() ? last : named;
+}
+
+} // namespace
+
+std::string KimiLink::lastWords() const
+{
+    constexpr std::uintmax_t kTail = 64 * 1024;
+    std::ifstream in(pathOf(log_), std::ios::binary | std::ios::ate);
+    if (!in)
+        return {};
+    const auto size = static_cast<std::uintmax_t>(in.tellg());
+    const std::uintmax_t from = std::max(logStart_, size > kTail ? size - kTail : 0);
+    if (size <= from)
+        return {};
+    std::string text(static_cast<std::size_t>(size - from), '\0');
+    in.seekg(static_cast<std::streamoff>(from));
+    in.read(text.data(), static_cast<std::streamsize>(text.size()));
+    text.resize(static_cast<std::size_t>(in.gcount()));
+    return errorSentence(text);
+}
+
 bool KimiLink::open(const std::string &program, const std::vector<std::string> &args, const std::string &logName)
 {
     int pair[2];
@@ -465,6 +515,11 @@ bool KimiLink::open(const std::string &program, const std::vector<std::string> &
     setCloseOnExec(pair[1]);
     const std::string log = runtimeDir() + "/" + logName;
     rotateLog(log);
+    log_ = log;
+    std::error_code ec;
+    logStart_ = std::filesystem::file_size(pathOf(log), ec);
+    if (ec)
+        logStart_ = 0;
     ChildOptions options;
     options.argv = {program};
     options.argv.insert(options.argv.end(), args.begin(), args.end());
@@ -634,11 +689,14 @@ void KimiBackend::tick(Clock::time_point now)
 
 void KimiBackend::initializeFailed(const json &error)
 {
-    host_.log("kimi: initialize: " + error.dump());
+    // It ended instead of answering: what it wrote says why.
+    lastWords_ = str(error, "message") == endedText() ? link_.lastWords() : std::string();
+    host_.log("kimi: initialize: " + (lastWords_.empty() ? error.dump() : endedText() + ": " + lastWords_));
 }
 
 void KimiBackend::initialized(const json &result)
 {
+    lastWords_.clear();
     agentVersion_ = str(member(result, "agentInfo"), "version");
     for (KimiSession *session : sessionsOf<KimiSession>())
         session->setVersion(agentVersion_);

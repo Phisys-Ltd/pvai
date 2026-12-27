@@ -676,6 +676,51 @@ int main(int, char **argv)
         fs::remove(log + ".old", ec);
     }
 
+    // ---- A `kimi acp` that ends during initialize: its own sentence in the log and in the `rejected`.
+    {
+        const std::string log = runtimeDir() + "/daemon.log", bin = home.path + "/kimi-bin";
+        const std::string sentence = "ProbeShellNotFoundError: Git Bash was not found. Install it.";
+        fs::create_directories(bin);
+        // As Node ends on an uncaught error: the sentence is not the last line.
+#ifdef _WIN32
+        const std::string kimi = bin + "/kimi.cmd";
+        textfile::writeFile(kimi,
+                  "@echo off\nif \"%1\"==\"--version\" (echo 2.4.1& exit /b 0)\necho   [cause]: " + sentence
+                      + " 1>&2\necho       at locate 1>&2\necho } 1>&2\necho Node.js v22.0.0 1>&2\nexit /b 1\n",
+                  true);
+#else
+        const std::string kimi = bin + "/kimi";
+        textfile::writeFile(kimi,
+                  "#!/bin/sh\n[ \"$1\" = --version ] && { echo 2.4.1; exit 0; }\nprintf '  [cause]: %s\\n      at locate\\n}\\nNode.js v22.0.0\\n' '"
+                      + sentence + "' >&2\nexit 1\n",
+                  true);
+#endif
+        fs::remove(log);
+        ChildOptions options;
+        options.argv = {pvaiBinary, "daemon", "--port", std::to_string(freePortPair())};
+        options.exe = pvaiBinary;
+        options.ownGroup = true;
+        options.out = Stdio::append(log);
+        options.err = Stdio::sameAsOut();
+        options.env = {{"PVAI_KIMI", kimi}};
+        const pid_t daemon = spawnChild(options);
+        const std::string line = "kimi: initialize: Kimi Code ended: " + sentence;
+        for (int i = 0; i < 200 && slurp(log).find(line) == std::string::npos; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        check(slurp(log).find(line) != std::string::npos, "the log has kimi's sentence: " + slurp(log));
+        {
+            LineClient c;
+            c.send({{"type", "hello"}, {"client", "test"}, {"version", "0"}});
+            c.send({{"type", "start"}, {"ref", "k"}, {"assistant", "kimi"}, {"cwd", home.path}});
+            const json answer = c.next("rejected");
+            check(answer.value("reason", "") == "no-assistant" && answer.value("text", "") == sentence,
+                  "start: rejected no-assistant with that sentence: " + answer.dump());
+        }
+        sys::kill(daemon, SIGTERM);
+        sys::waitpid(daemon, nullptr, 0);
+        fs::remove(log);
+    }
+
 #ifndef _WIN32
     // ---- A running daemon rotates the log its stderr is, and a peer's text does not write lines of its own.
     {

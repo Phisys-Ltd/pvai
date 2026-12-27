@@ -383,6 +383,9 @@ public:
     virtual void findProgram() {}
     // The program `start` and a login run, empty when not installed.
     std::string program() const { return binary(); }
+    // What says why `start` answers `no-assistant`, where the program said it;
+    // the `text` of that `rejected`.
+    virtual std::string unavailableText() const { return {}; }
     void refreshVersion(std::function<void()> done = {});
     virtual void update(std::function<void(const UpdateResult &)> done);
 
