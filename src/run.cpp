@@ -861,6 +861,30 @@ int runWrapper(const WrapperOptions &options)
         const auto quiet = Clock::now() - lastOutputAt;
         return quiet >= kSettle && (!screen.syncOpen() || quiet >= kSyncStale);
     };
+    // Something above the box may move without an end (the start screen of a
+    // fresh Claude Code 2.1.358 did for over a minute, and no first prompt went
+    // in): the prompt box and what stands under it, unchanged and at the same
+    // row for kAreaSettle, will do as well. Asked again on every pass.
+    constexpr std::chrono::milliseconds kAreaSettle{1000};
+    std::string areaShown;
+    Clock::time_point areaSince{};
+    auto areaSettled = [&] {
+        if (screen.syncOpen())
+            return false; // half a frame says nothing
+        std::string box, area;
+        int top = -1;
+        if (promptBox(screen, box, nullptr, &top)) {
+            area = std::to_string(top);
+            for (int r = top; r < screen.rows(); ++r)
+                area += "\n" + screen.row(r);
+        }
+        if (area.empty() || area != areaShown) {
+            areaShown = area;
+            areaSince = Clock::now();
+            return false;
+        }
+        return Clock::now() - areaSince >= kAreaSettle;
+    };
     std::optional<Typing> typing;
     // A verified prompt that arrives while Claude Code is still drawing (its
     // answer just ended, a status line runs, the screen moves) waits for a
@@ -874,7 +898,7 @@ int runWrapper(const WrapperOptions &options)
     };
     constexpr std::chrono::milliseconds kHoldMax{3000};
     std::optional<Held> held;
-    auto drawing = [&] { return !screenSettled() || turnWorkingShown(screen); };
+    auto drawing = [&] { return (!screenSettled() && !areaSettled()) || turnWorkingShown(screen); };
     // After the Return of a verified paste: the box must change (emptied by
     // the submit, or anything else); else Claude Code ignored the Return and
     // it is pressed again, up to four times (1.5 s after the first Return, then 3 s
@@ -1146,6 +1170,7 @@ int runWrapper(const WrapperOptions &options)
         // then the box still shows what it held (on Windows the dimmed suggestion, on
         // Linux an empty prompt), which looked like a paste that was lost.
         typing = Typing{box, Clock::now() + std::chrono::milliseconds(5000), text, promptLinesShown(screen, text), false, noReturn};
+        areaShown.clear();
 #ifdef _WIN32
         pastedAt = Clock::now();
         wakeCount = 0;
@@ -1265,6 +1290,7 @@ int runWrapper(const WrapperOptions &options)
                         typed(false, "", "held"); // one waits already
                         continue;
                     }
+                    areaShown.clear(); // what stood there before does not count
                     if (pvai::flag(message, "verify") && drawing()) {
                         held = Held{message, Clock::now() + kHoldMax};
                         continue;
@@ -1395,10 +1421,9 @@ int runWrapper(const WrapperOptions &options)
                 typed(false, "", "drawing");
             }
         }
-        if (typing && (screenSettled() || Clock::now() >= typing->until)) {
+        if (const bool settled = typing && (screenSettled() || areaSettled()); typing && (settled || Clock::now() >= typing->until)) {
             // Taken is decided on a settled screen only; at the deadline the
             // screen is read as it is, for the Return or the failure.
-            const bool settled = screenSettled();
             std::string box;
             const bool shown = promptBox(screen, box) && (typing->already || box != typing->before);
             // Claude Code may have taken the prompt already (a quick Return of

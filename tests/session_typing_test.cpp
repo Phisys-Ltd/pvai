@@ -297,6 +297,62 @@ int main(int argc, char **argv)
         (void)!std::system(("kill $(cat '" + pidFile + "') 2>/dev/null").c_str());
     }
 
+    // A start screen that moves above the box all the time: the first prompt goes in all the same.
+    // While a turn's line moves there instead, it does not.
+    {
+        const std::string tui = bin + "/fake-tui-moving.py";
+        writeFile(tui,
+                  "import os, select, tty\n"
+                  "tty.setraw(0)\n"
+                  "box, sent, buf, n = '', '', b'', 0\n"
+                  "os.write(1, b'\\x1b[?2004h\\x1b[2J')\n"
+                  "def draw():\n"
+                  "    rule = '\u2500' * 40\n"
+                  "    busy = os.path.exists(os.environ['HOME'] + '/wmove.busy')\n"
+                  "    top = '\\x1b[2;1H\\x1b[K' + ' ' * (n % 20) + '*'\n"
+                  "    line = '\\x1b[26;1H\\x1b[K' + ('\u273b Working\u2026 (%ds)' % n if busy else '')\n"
+                  "    os.write(1, ('\\x1b[?2026h' + top + '\\x1b[4;1H\\x1b[K' + sent + line + '\\x1b[28;1H' + rule + '\\r\\n\\x1b[K\u276f ' + box + '\\r\\n' + rule + '\\r\\n  ? for shortcuts\\x1b[?2026l').encode())\n"
+                  "while True:\n"
+                  "    n += 1\n"
+                  "    draw()\n"
+                  "    if not select.select([0], [], [], 0.1)[0]: continue\n"
+                  "    data = os.read(0, 4096)\n"
+                  "    if not data: break\n"
+                  "    buf += data\n"
+                  "    while buf:\n"
+                  "        if buf.startswith(b'\\x1b[200~'):\n"
+                  "            end = buf.find(b'\\x1b[201~')\n"
+                  "            if end < 0: break\n"
+                  "            box += buf[6:end].decode()\n"
+                  "            buf = buf[end + 6:]\n"
+                  "        elif buf[:1] == b'\\x1b':\n"
+                  "            if len(buf) < 6: break\n"
+                  "            buf = buf[6:]\n"
+                  "        else:\n"
+                  "            c = buf[:1]; buf = buf[1:]\n"
+                  "            if c == b'\\r' and box: sent, box = '\u276f ' + box, ''\n",
+                  false);
+        const std::string pidFile = home + "/wmove.pid", busy = home + "/wmove.busy";
+        (void)!std::system(("cd '" + project + "' && HOME='" + home + "' " + g_pvai + " run --detached --id wmove -- python3 '" + tui + "' >/dev/null 2>&1 & echo $! > '" + pidFile + "'").c_str());
+        check(!waitSession(a, "wmove", [](const json &) { return true; }, 15000).empty(), "wmove: the wrapper registers");
+        hook("wmove", {{"hook_event_name", "SessionStart"}, {"session_id", "wmove-1"}, {"source", "startup"}});
+        check(!waitSession(a, "wmove", [](const json &s) { return s.value("state", "") == "idle"; }, 15000).empty(), "wmove: idle");
+        const auto logged = [&](const std::string &what, int seconds) {
+            for (int i = 0; i < seconds * 10 && readFile(daemonLog).find("wmove: " + what) == std::string::npos; ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            return readFile(daemonLog).find("wmove: " + what) != std::string::npos;
+        };
+        a.send({{"type", "prompt"}, {"ref", 97}, {"session", "wmove"}, {"text", "Der erste Prompt"}});
+        check(logged("submitted", 10), "a start screen that keeps moving: the first prompt is typed and submitted");
+        check(!logged("typed check failed", 0), "and at the first try");
+        hook("wmove", {{"hook_event_name", "UserPromptSubmit"}, {"session_id", "wmove-1"}, {"prompt", "Der erste Prompt"}});
+        writeFile(busy, "", false);
+        hook("wmove", {{"hook_event_name", "Stop"}, {"session_id", "wmove-1"}, {"last_assistant_message", "fertig"}});
+        a.send({{"type", "prompt"}, {"ref", 98}, {"session", "wmove"}, {"text", "Der zweite Prompt"}});
+        check(logged("typed check failed (drawing)", 8), "a turn's line that moves still holds the next prompt back");
+        (void)!std::system(("kill $(cat '" + pidFile + "') 2>/dev/null").c_str());
+    }
+
     // 0.5.76: an Esc before any reply makes Claude Code put the unanswered
     // prompt back into its box (a real 2.1.319 does); the next paste would be
     // glued to it. After the app's interrupt the wrapper empties the box when

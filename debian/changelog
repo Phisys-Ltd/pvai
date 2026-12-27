@@ -12,6 +12,7 @@ pvai (0.16.0-1) trixie; urgency=medium
   * Agent messages: a message that went into a session that has ended since is answered already-sent, not unknown-session; at most 10 proposals a minute per connection; the log names every release, repeated release and dismissal, without the text.
   * Claude Code: a command that opens a dialog of its own, such as the question before /model switches, is no longer reported as left in the prompt box or as not run, and the switch no longer times out while the question waits.
   * Claude Code: Esc on the limit dialog no longer leaves the session busy.
+  * Claude Code: the first prompt of a new session no longer waits up to a minute and a half while something on Claude Code's start screen moves.
   * Kimi Code: when it cannot start, the log and the app say why.
   * For the app: welcome.home names the folder a new session starts in; an assistant whose version is known only after the app has connected is announced again.
   * pvai install-service no longer promises a start after every boot when lingering was refused; it says what to do. The install guide has the way without sudo (the static Linux binary in ~/.local/bin).
