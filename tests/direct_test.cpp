@@ -1683,15 +1683,32 @@ int main(int argc, char **argv)
         const std::size_t before = openDescriptors(g_daemon.pid());
         std::vector<std::unique_ptr<Client>> held;
         int told = 0;
-        // More than the daemon keeps draining at once (64).
+        // More than the daemon keeps draining at once (64, each for 300 ms). Beyond
+        // that it closes at once, and Windows drops an alert not yet read when the
+        // reset comes: there one outside those limits may miss it, no other.
+        int excused = 0;
+        std::string missed;
+        std::vector<std::chrono::steady_clock::time_point> began;
         for (int i = 0; i < 90; ++i) {
+            began.push_back(std::chrono::steady_clock::now());
             held.push_back(std::make_unique<Client>(stranger, 4));
             Client &client = *held.back();
             client.sendLine(std::string(8000, 'x'));
             client.readLine();
-            told += client.alert == SSL_AD_UNKNOWN_CA ? 1 : 0;
+            if (client.alert == SSL_AD_UNKNOWN_CA) {
+                ++told;
+                continue;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(now - began.back()).count();
+            const auto recent = std::count_if(began.begin(), began.end(), [&](auto at) { return now - at < std::chrono::milliseconds(400); });
+#ifdef _WIN32
+            excused += took >= 250 || recent > 64 ? 1 : 0;
+#endif
+            missed += "; no. " + std::to_string(i + 1) + " missed it after " + std::to_string(took) + " ms, "
+                + std::to_string(recent) + " in the last 400 ms";
         }
-        check(told == 90, "a refused device reads the alert unknown_ca, all data sent: " + std::to_string(told) + " of 90");
+        check(told + excused == 90 && told >= 64, "a refused device reads the alert unknown_ca, all data sent: " + std::to_string(told) + " of 90" + missed);
         if (before) // Linux only
             check(waitUntil([&] { return openDescriptors(g_daemon.pid()) <= before; }),
                   "refused handshakes leave no descriptor open: " + std::to_string(openDescriptors(g_daemon.pid())) + " after "
