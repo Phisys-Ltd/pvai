@@ -335,6 +335,14 @@ bool Lockout::blocked(const std::string &source, Clock::time_point now) const
     return it != entries_.end() && now < it->second.until;
 }
 
+std::size_t Lockout::blockedCount(Clock::time_point now) const
+{
+    std::size_t count = 0;
+    for (const auto &[address, entry] : entries_)
+        count += now < entry.until;
+    return count;
+}
+
 bool Lockout::fail(const std::string &source, Clock::time_point now)
 {
     const std::string address = sourceKey(source);

@@ -5,6 +5,7 @@
 #include "inbox.h"
 #include "inbox_trust.h"
 #include "pairing.h"
+#include "report.h"
 #include "restore.h"
 #include "run.h"
 #include "service.h"
@@ -112,6 +113,7 @@ const char *kUsage =
     "       pvai login claude|codex|kimi               log it in: shows a link and a code\n"
     "       pvai watch                                 print what the daemon tells apps\n"
     "       pvai log [-f]                              print the daemon log (with -f: the last lines, then follow)\n"
+    "       pvai report                                print a support report to read before you share it (not sent anywhere)\n"
     "       pvai --version | version                   print the version\n";
 
 const char *kHookEvents[] = {"SessionStart", "UserPromptSubmit", "Stop", "StopFailure", "Notification", "PermissionRequest"};
@@ -429,12 +431,14 @@ enum class Talk { Done, NoDaemon, Timeout, Closed };
 // `timeoutMs` (-1: no limit); Closed: the daemon went away.
 // `retryInterrupted`: a signal during the wait is no timeout.
 Talk talkToDaemon(bool startDaemon, bool hello, const json &first, int timeoutMs,
-                  const std::function<bool(Conn &, const json &)> &handler, bool retryInterrupted = false)
+                  const std::function<bool(Conn &, const json &)> &handler, bool retryInterrupted = false,
+                  std::size_t maxLine = kMaxLine)
 {
     const int fd = openDaemon(startDaemon);
     if (fd < 0)
         return Talk::NoDaemon;
     Conn conn(fd);
+    conn.setMaxLine(maxLine);
     if (hello)
         conn.send({{"type", "hello"}, {"client", "pvai"}, {"version", kVersion}, {"protocol", kProtocol}});
     if (!first.is_null())
@@ -624,12 +628,69 @@ int runPropose(const std::string &to, std::string text, bool fromStdin, const st
 // pvai daemon stop|restart [--force]: refused while prompts are queued (they
 // live in the daemon's memory), unless forced; then the dropped ones are
 // listed. restart starts a new daemon once the old one has let go.
-// `pvai log [-f]`: the daemon's log, where the daemon and the wrappers write it.
-// Without -f the whole file; with -f its last 50 lines, then what is added
-// (also across the rotation to daemon.log.old).
+#ifdef __linux__
+// The journal a running daemon says it logs to (`endpoint.journal`); never
+// starts a daemon. `running`: one answered.
+std::optional<JournalUnit> daemonJournal(bool &running)
+{
+    std::optional<JournalUnit> unit;
+    running = false;
+    talkToDaemon(false, false, {{"type", "endpoint"}}, 3000, [&](Conn &, const json &message) {
+        if (str(message, "type") != "endpoint")
+            return false;
+        running = true;
+        const json &journal = member(message, "journal");
+        if (!str(journal, "unit").empty())
+            unit = JournalUnit{str(journal, "unit"), flag(journal, "user", true)};
+        return true;
+    }, true);
+    return unit;
+}
+
+// journalctl in our place: the whole log of the unit, with -f its last 50 lines and what is added.
+int journalLog(const JournalUnit &unit, bool follow)
+{
+    const std::string program = findBinary("journalctl");
+    if (program.empty()) {
+        std::fprintf(stderr, "pvai: the daemon logs to the journal (unit %s), and journalctl is not installed\n", unit.unit.c_str());
+        return 1;
+    }
+    ChildOptions options;
+    options.argv = journalCommand(unit, follow ? 50 : 0, follow);
+    options.exe = program;
+    options.dropEnv = false;
+    std::fflush(nullptr);
+    const pid_t pid = spawnChild(options);
+    int status = 0;
+    if (pid < 0) {
+        std::fprintf(stderr, "pvai: journalctl did not start\n");
+        return 1;
+    }
+    while (sys::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    }
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+}
+#endif
+
+// `pvai log [-f]`: the daemon's log. Under systemd the daemon writes to the
+// journal; else to daemon.log, where the wrappers write too.
+// Without -f the whole log; with -f its last 50 lines, then what is added
+// (for the file also across the rotation to daemon.log.old).
 int runLog(bool follow)
 {
     const std::string path = runtimeDir() + "/daemon.log";
+#ifdef __linux__
+    bool running = false;
+    std::optional<JournalUnit> unit = daemonJournal(running);
+    // No daemon to ask (or an older one): the installed unit, when there is no file.
+    if (!unit && !std::filesystem::exists(path))
+        unit = installedJournalUnit();
+    if (unit) {
+        if (std::filesystem::exists(path))
+            std::fprintf(stderr, "pvai: this is the journal of %s; %s holds other lines of pvai\n", unit->unit.c_str(), path.c_str());
+        return journalLog(*unit, follow);
+    }
+#endif
 #ifdef _WIN32
     ::_setmode(::_fileno(stdout), _O_BINARY); // the log has its own line ends: no second CR
     const auto seek = [](int fd, long long to, int from) -> long long { return ::_lseeki64(fd, to, from); };
@@ -638,7 +699,13 @@ int runLog(bool follow)
 #endif
     const int log = openLogRead(path);
     if (log < 0) {
-        std::fprintf(stderr, "pvai: no daemon log at %s\n", path.c_str());
+#ifdef __linux__
+        std::fprintf(stderr, "pvai: no daemon log yet: a daemon that pvai starts writes %s, "
+                             "one that runs as a systemd unit writes to the journal (journalctl --user -u pvai.service)\n",
+                     path.c_str());
+#else
+        std::fprintf(stderr, "pvai: no daemon log yet: the daemon writes it to %s\n", path.c_str());
+#endif
         return 1;
     }
     // The log can be large: only what is shown is read, a block at a time.
@@ -683,6 +750,94 @@ int runLog(bool follow)
         if (const int more = openLogRead(path); more >= 0)
             print(more);
     }
+}
+
+// What `pvai report` can tell without the daemon; `problem` says why it is without.
+json offlineReport(const std::string &problem)
+{
+    const std::vector<std::string> homes = reportHomes();
+    json sections = json::array();
+    const auto section = [&](const char *id, const char *title, const std::function<std::string()> &text) {
+        std::string body;
+        try {
+            body = text();
+        } catch (const std::exception &e) {
+            body = std::string("this section could not be read: ") + e.what();
+        }
+        sections.push_back(reportSection(id, title, body));
+    };
+    section("system", "System", [] { return systemText(stableExe()); });
+    section("service", "Service", [&] {
+        ReportService service;
+        service.problem = problem;
+        return serviceText(service);
+    });
+    // Nothing is started: versions and logins are the daemon's to ask for.
+    section("assistants", "Assistants", [] {
+        std::vector<ReportAssistant> list;
+        for (const auto &[title, program] : {std::pair<const char *, std::string>{"Claude Code", claudeBinary()},
+                                             {"Codex", binaryFromEnv("PVAI_CODEX", "codex")},
+                                             {"Kimi", binaryFromEnv("PVAI_KIMI", "kimi")}})
+            list.push_back({title, !program.empty(), {}, program, json()});
+        return assistantsText(list) + "\n(versions and logins need the daemon)";
+    });
+    section("access", "Access", [] { return accessText({}); });
+    std::string log;
+    try {
+        log = logText(installedJournalUnit(), homes, true);
+    } catch (const std::exception &e) {
+        log = std::string("the log could not be read: ") + e.what();
+    }
+    return reportAnswer("cli", sections, log, homes);
+}
+
+// `pvai report`: the running daemon's report, else what can be told without it.
+// Nothing is sent anywhere, and no daemon is started.
+int runReport()
+{
+    json report;
+    std::string problem;
+    for (int attempt = 0;; ++attempt) {
+        bool busy = false;
+        problem.clear();
+        const Talk talk = talkToDaemon(false, true, {{"type", "report"}, {"ref", "cli"}}, 20000, [&](Conn &, const json &message) {
+            const std::string type = str(message, "type");
+            // An older daemon does not know `report` and would never answer.
+            if (type == "welcome" && !flag(message, "report")) {
+                problem = "the running daemon (version " + str(message, "version")
+                    + ") is older than this pvai and cannot make a report; the rest was read without it";
+                return true;
+            }
+            if (type == "report" && str(message, "ref") == "cli") {
+                report = message;
+                return true;
+            }
+            if (type == "rejected" && str(message, "ref") == "cli") {
+                busy = str(message, "reason") == "busy";
+                problem = "the running daemon refused the report: " + str(message, "reason");
+                return true;
+            }
+            return false;
+        }, true, 2 * kReportMaxLine);
+        if (busy && attempt < 30) { // another report is being built
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            continue;
+        }
+        if (talk == Talk::NoDaemon)
+            problem = "the daemon is not running";
+        else if (talk != Talk::Done)
+            problem = "the daemon runs but did not answer";
+        break;
+    }
+    if (report.is_null())
+        report = offlineReport(problem);
+    std::printf("%s\n"
+                "This report was not sent anywhere. Read it before you share it: it can name folders, devices and hosts, "
+                "and it can hold the first words of prompts.\n"
+                "An issue on GitHub is public. Remove what should not be.\n"
+                "Report a problem with pvai: https://github.com/Phisys-Ltd/pvai/issues\n",
+                reportPlainText(report).c_str());
+    return std::fflush(stdout) == 0 ? 0 : 1;
 }
 
 int runDaemonControl(bool restart, bool force)
@@ -1988,6 +2143,8 @@ int main(int argc, char **argv)
             return localClient(nullptr, false);
         if (verb == "log" && (args.size() == 1 || (args.size() == 2 && args[1] == "-f")))
             return runLog(args.size() == 2);
+        if (verb == "report" && args.size() == 1)
+            return runReport();
         if (verb == "answer" && args.size() == 3)
             return localClient({{"type", "answer"}, {"ref", "cli"}, {"session", args[1]}, {"choice", args[2]}}, false);
         if (verb == "forget" && args.size() == 3)
@@ -2031,6 +2188,8 @@ int main(int argc, char **argv)
             const bool fromTask = args.size() == 2 && args[1] == "--task";
             if (fromTask && daemonStoppedOnPurpose())
                 return 0;
+            if (fromTask)
+                noteStartedByTask();
 #ifdef _WIN32
             // Started without a console (pvaiw.exe from the logon task): no
             // stdout or stderr, so the daemon writes its log itself.

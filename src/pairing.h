@@ -162,6 +162,7 @@ public:
     static constexpr std::size_t kMaxEntries = 4096; // addresses remembered; the quietest go first
 
     bool blocked(const std::string &address, Clock::time_point now) const;
+    std::size_t blockedCount(Clock::time_point now) const; // addresses blocked at `now`
     // Counts a failure; true when the address is now blocked.
     bool fail(const std::string &address, Clock::time_point now);
     // Forgets addresses that have been quiet for an hour.

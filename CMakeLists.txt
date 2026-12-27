@@ -130,6 +130,7 @@ add_library(pvai_core STATIC
     src/text.cpp
     src/procctl.cpp
     src/restore.cpp
+    src/report.cpp
     src/files.cpp
     src/sys_win.cpp
     src/process_win.cpp
@@ -245,6 +246,7 @@ if(BUILD_TESTING)
     pvai_test(pvai-service-test tests/service_test.cpp service-plist)
     pvai_test(pvai-common-test tests/common_test.cpp common $<TARGET_FILE:pvai>)
     pvai_test(pvai-transcript-test tests/transcript_test.cpp transcript)
+    pvai_test(pvai-report-test tests/report_test.cpp report $<TARGET_FILE:pvai>)
     pvai_test(pvai-state-test tests/state_test.cpp state-files $<TARGET_FILE:pvai>)
     pvai_test(pvai-restore-test tests/restore_test.cpp restore $<TARGET_FILE:pvai>)
     if(NOT WIN32)

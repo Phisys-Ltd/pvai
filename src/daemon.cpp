@@ -19,6 +19,7 @@
 #include "inbox.h"
 #include "confirm.h"
 #include "pairing.h"
+#include "report.h"
 #include "restore.h"
 #include "setup.h"
 #include "session.h"
@@ -782,12 +783,15 @@ struct DirectListener {
 
 
 // A child process the daemon waits for (`Host::runProcess`).
+constexpr std::size_t kMaxJobOutput = 64 * 1024;
+
 struct Job {
     pid_t pid = -1;
     int fd = -1;
     std::string output;
     Clock::time_point deadline;
     std::function<void(int status, const std::string &output)> done;
+    std::size_t cap = kMaxJobOutput; // what is kept of its output
     // Its output has ended (or it timed out): the process is reaped by the
     // loop without waiting, SIGKILL for one that stays; never a blocking wait.
     bool ended = false;
@@ -795,7 +799,6 @@ struct Job {
     bool killed = false;
 };
 
-constexpr std::size_t kMaxJobOutput = 64 * 1024;
 // An ended job's process that is still there is killed after this.
 constexpr auto kJobKillAfter = std::chrono::seconds(2);
 // `installed` is read again on a `hello` when it is older than this.
@@ -1192,7 +1195,7 @@ public:
     // and exits; the job machinery of runProcess() delivers `done(status, result)`.
     // The child shares no descriptor with the daemon's peers and dies with it.
     void forkJob(std::function<std::string()> work, std::chrono::seconds timeout,
-                 std::function<void(int status, const std::string &output)> done)
+                 std::function<void(int status, const std::string &output)> done, std::size_t cap = kMaxJobOutput)
     {
         int out[2];
         if (sys::pipe(out) != 0) {
@@ -1204,7 +1207,7 @@ public:
         // daemon's descriptors, but closes only its own write end; a timeout
         // abandons it (the result is dropped) instead of killing it.
         const int writeEnd = out[1];
-        const pid_t pid = sys::startThread([work = std::move(work), writeEnd]() {
+        const pid_t pid = sys::startThread([work = std::move(work), writeEnd, cap]() {
             std::string result;
             int code = 0;
             try {
@@ -1213,8 +1216,8 @@ public:
                 code = 1;
             }
             if (code == 0) {
-                if (result.size() > kMaxJobOutput)
-                    result.resize(kMaxJobOutput);
+                if (result.size() > cap)
+                    result.resize(cap);
                 writeAll(writeEnd, result);
             }
             sys::close(writeEnd);
@@ -1227,7 +1230,7 @@ public:
             return;
         }
         setNonBlocking(out[0]);
-        jobs_.push_back({pid, out[0], {}, Clock::now() + timeout, std::move(done)});
+        jobs_.push_back({pid, out[0], {}, Clock::now() + timeout, std::move(done), cap});
 #else
         std::fflush(nullptr);
         const pid_t pid = ::fork();
@@ -1259,8 +1262,8 @@ public:
             } catch (...) {
                 ::_exit(1);
             }
-            if (result.size() > kMaxJobOutput)
-                result.resize(kMaxJobOutput);
+            if (result.size() > cap)
+                result.resize(cap);
             writeAll(out[1], result);
             ::_exit(0);
         }
@@ -1268,7 +1271,7 @@ public:
         sys::close(out[1]);
         setNonBlocking(out[0]);
         setCloseOnExec(out[0]);
-        jobs_.push_back({pid, out[0], {}, Clock::now() + timeout, std::move(done)});
+        jobs_.push_back({pid, out[0], {}, Clock::now() + timeout, std::move(done), cap});
 #endif
     }
 
@@ -2090,7 +2093,7 @@ private:
             if (!job.ended) {
                 bool eof = false;
                 if (std::find(readable.begin(), readable.end(), job.pid) != readable.end())
-                    eof = readAvailable(job.fd, job.output, kMaxJobOutput);
+                    eof = readAvailable(job.fd, job.output, job.cap);
                 if (eof) {
                     job.ended = true;
                     job.deadline = now + kJobKillAfter;
@@ -2319,6 +2322,7 @@ private:
         }
         if (!peer.guest) {
             welcome["share"] = true;
+            welcome["report"] = true;
             if (!installedVersion_.empty())
                 welcome["installedVersion"] = installedVersion_;
             return welcome;
@@ -2365,9 +2369,12 @@ private:
         if (peer->kind == Kind::Unknown) {
             if (!peer->tcp && type == "endpoint") {
                 // Where apps can reach this daemon; null: not at all.
-                peer->conn->send({{"type", "endpoint"},
-                                  {"socket", appSocket_.empty() ? json(nullptr) : json(appSocket_)},
-                                  {"port", tcpFd_ >= 0 ? json(port_) : json(nullptr)}});
+                json answer = {{"type", "endpoint"},
+                               {"socket", appSocket_.empty() ? json(nullptr) : json(appSocket_)},
+                               {"port", tcpFd_ >= 0 ? json(port_) : json(nullptr)}};
+                if (journal_) // where `pvai log` finds the log
+                    answer["journal"] = {{"unit", journal_->unit}, {"user", journal_->user}};
+                peer->conn->send(answer);
                 peer->conn->closeAfterFlush();
                 return;
             }
@@ -2561,6 +2568,8 @@ private:
             onSetToken(peer, message);
         else if (type == "update")
             onUpdate(peer, message);
+        else if (type == "report" && peer->kind == Kind::App)
+            onReport(peer, message);
         else if (type == "projects")
             peer->conn->send({{"type", "projects"}, {"dirs", knownProjects()}});
         else if (type == "browse")
@@ -4289,6 +4298,92 @@ private:
         for (Session *session : sessions())
             list.push_back(session->describe());
         return {{"type", "sessions"}, {"sessions", list}};
+    }
+
+    // ---- The support report (PROTOCOL.md, "Support report") ----
+
+    // What only the daemon knows is gathered here; the log, which is read from
+    // a file or from journalctl, comes from a helper with a time limit.
+    void onReport(Peer *peer, const json &message)
+    {
+        const json ref = member(message, "ref");
+        if (reporting_)
+            return rejectWith(peer, ref, "busy");
+        reporting_ = true;
+        json sections = json::array();
+        const auto section = [&](const char *id, const char *title, const std::function<std::string()> &text) {
+            std::string body;
+            try {
+                body = text();
+            } catch (const std::exception &e) {
+                body = std::string("this section could not be read: ") + e.what();
+            }
+            sections.push_back(reportSection(id, title, body));
+        };
+        section("system", "System", [&] { return systemText(exe_); });
+        section("service", "Service", [&] { return serviceText(reportService()); });
+        section("assistants", "Assistants", [&] {
+            std::vector<ReportAssistant> list;
+            for (const auto &backend : backends_)
+                list.push_back({backend->title(), backend->installedHere(), backend->installed(), backend->program(), backend->loggedIn()});
+            return assistantsText(list);
+        });
+        section("access", "Access", [&] {
+            const auto now = Clock::now();
+            invitesOpen(); // drops the ones that ran out
+            ReportAccess access;
+            access.blocked = lockout_.blockedCount(now);
+            access.pairing = window_ && now < window_->until;
+            access.invitation = !invites_.empty();
+            return accessText(access);
+        });
+        const std::vector<std::string> homes = reportHomes();
+        forkJob(
+            [unit = journal_, homes] {
+                // Tests: a helper that takes its time (`busy`, the time limit).
+                if (const char *wait = std::getenv("PVAI_TEST_REPORT_DELAY_MS"))
+                    std::this_thread::sleep_for(std::chrono::milliseconds(std::atol(wait)));
+                return logText(unit, homes);
+            },
+            std::chrono::seconds(12),
+            [this, serial = peer->serial, ref, sections, homes](int status, const std::string &output) {
+                reporting_ = false;
+                if (Peer *asker = peerBySerial(serial))
+                    asker->conn->send(reportAnswer(ref, sections, status == 0 ? output : "the log could not be read in time", homes));
+            },
+            kReportLogBytes + 1024);
+    }
+
+    ReportService reportService()
+    {
+        checkInstalled(); // the version of a changed file comes with a later report
+        ReportService service;
+        service.running = true;
+        service.since = since_;
+        if (journal_)
+            service.startedBy = std::string(journal_->user ? "systemd user unit " : "systemd unit ") + journal_->unit;
+        else if (const char *label = std::getenv("XPC_SERVICE_NAME"); label && std::string(label) == "com.phisys.pvai")
+            service.startedBy = "LaunchAgent " + std::string(label);
+        else if (startedByTask())
+            service.startedBy = "Windows logon task";
+        else if (::isatty(2))
+            service.startedBy = "by hand, in a terminal";
+        else
+            service.startedBy = "not by a service that can be told (by a pvai command, an app, or by hand)";
+        service.protocol = kProtocol;
+        service.appPort = tcpFd_ >= 0 ? "127.0.0.1:" + std::to_string(port_) : "not held (apps use the socket)";
+        if (direct_.fd >= 0)
+            service.direct = "direct access on " + listenSpec_ + (direct_.loopback >= 0 ? " and 127.0.0.1" : "")
+                + (listenDefault_ ? " (default: this computer only)" : "");
+        else if (listenSpec_.empty())
+            service.direct = "direct access is off";
+        else
+            service.direct = "direct access is off: it cannot listen on " + listenSpec_
+                + (listenError_.empty() ? std::string() : " (" + listenError_ + ")");
+        service.installed = installedVersion_;
+        for (const Session *s : sessions())
+            service.sessions.push_back({s->id(), s->assistant(), s->state(), s->cwd()});
+        return service;
     }
 
     // ---- Direct access: TLS listener, devices, pairing (PROTOCOL.md) ----
@@ -6242,6 +6337,9 @@ private:
     FileSig exeSeen_ = exeStarted_; // as last looked at
     Clock::time_point exeChecked_ = Clock::now();
     std::string installedVersion_; // empty while it is the running one
+    const long long since_ = static_cast<long long>(std::time(nullptr));
+    const std::optional<JournalUnit> journal_ = ownJournalUnit(); // set when the log goes to the journal
+    bool reporting_ = false; // the helper of a `report` runs
     std::vector<Job> jobs_;
     bool sweeping_ = false;                // the helper of the hourly inbox pass runs
     bool janitor_ = false;                 // the helper that removes directories runs
