@@ -560,9 +560,9 @@ esac
         guardAgainstRealAgents(home, bin + "/codex");
         ::setenv("PVAI_CODEX", (bin + "/codex").c_str(), 1);
         ::setenv("PVAI_CLAUDE", (bin + "/claude").c_str(), 1);
-        // An install of claude puts the program back that a test moved away.
+        // An install of claude puts the program back that a test moved away; with install.fail it fails.
         ::setenv("PVAI_INSTALL_CLAUDE",
-                 ("echo 'pvai-step: download'; echo fetching; sleep 0.3; mv '" + bin + "/claude.away' '" + bin
+                 ("[ -e '" + bin + "/install.fail' ] && { echo 'needs a thing'; exit 1; }; echo 'pvai-step: download'; echo fetching; sleep 0.3; mv '" + bin + "/claude.away' '" + bin
                   + "/claude'; echo 'pvai-step: check'; '" + bin + "/claude' --version")
                      .c_str(),
                  1);

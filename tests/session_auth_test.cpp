@@ -31,6 +31,22 @@ int main(int argc, char **argv)
         check(!list.empty() && list[0].value("name", "") == "claude" && !list[0].value("installed", true),
               "welcome lists claude with installed false: " + list.dump());
     }
+    // The daemon's log has the line (it is written after the event goes out).
+    const auto logged = [log = daemonLog](const std::string &line) {
+        for (int i = 0; i < 100; ++i) {
+            if (readFile(log).find(" pvai daemon: " + line + "\n") != std::string::npos)
+                return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        return false;
+    };
+    // A failed install: the log names the reason the event carries.
+    writeFile(bin + "/install.fail", "");
+    a.send({{"type", "install"}, {"ref", 35}, {"assistant", "claude"}});
+    const json broken = a.next("install", [](const json &m) { return m.value("ref", 0) == 35 && m.value("state", "") != "running"; }, 5000);
+    check(broken.value("state", "") == "failed" && broken.value("error", "") == "needs a thing", "a failing install: " + broken.dump());
+    check(logged("install of claude failed: needs a thing"), "the log says why the install failed");
+    fs::remove(bin + "/install.fail");
     // Installed from the app: the install's steps, then the new state.
     a.send({{"type", "install"}, {"ref", 36}, {"assistant", "claude"}});
     json step = a.next("install", [](const json &m) { return m.value("step", json()) == "download"; });
@@ -409,6 +425,7 @@ int main(int argc, char **argv)
         check(linkOnly.value("url", "") == "https://claude.com/cai/oauth/authorize?code=true&state=linkonly",
               "account login that prints its link and then waits: the link is reported");
         get("login", [](const json &m) { return m.value("ref", 0) == 2130 && m.value("state", "") == "failed"; }, 8000);
+        check(logged("login of claude failed"), "a login that failed after output: none of it in the log");
         fs::remove(bin + "/login.linkonly");
 
         // A login cancelled while it waits for its code: the task ends as cancelled once the
@@ -418,6 +435,7 @@ int main(int argc, char **argv)
         t.send({{"type", "login-cancel"}, {"ref", 2141}, {"assistant", "claude"}});
         const json cancelled = get("login", [](const json &m) { return m.value("ref", 0) == 2140 && m.value("state", "") == "failed"; }, 5000);
         check(cancelled.value("error", "") == "cancelled", "a cancelled login ends as cancelled: " + cancelled.dump());
+        check(logged("login of claude cancelled"), "and the log calls it cancelled");
         t.send({{"type", "login"}, {"ref", 2142}, {"assistant", "claude"}});
         check(!get("login", [](const json &m) { return m.value("ref", 0) == 2142 && m.value("state", "") == "code-needed"; }).empty(),
               "and the next login starts");
@@ -475,9 +493,11 @@ int main(int argc, char **argv)
         ended = runSetup("none", tokFail, 240);
         check(ended.value("state", "") == "failed" && ended.value("error", "") == "token-not-recognized",
               "setup-token without a recognizable token: failed token-not-recognized");
+        check(logged("login of claude failed: token-not-recognized"), "the log names token-not-recognized");
         check(readFile(tokenFile) == tokWrapped + "\n", "and the stored token stays as it was");
         ended = runSetup("fail", tokFail, 250);
         check(ended.value("state", "") == "failed" && ended.value("error", "") == "setup-token failed", "a failing setup-token: failed, whatever it printed");
+        check(logged("login of claude failed: setup-token failed"), "the log names a failed setup-token");
         check(readFile(tokenFile) == tokWrapped + "\n", "no token is taken from a failed run");
         t.send({{"type", "login"}, {"ref", 260}, {"assistant", "claude"}, {"method", "carrier-pigeon"}});
         check(get("rejected", refIs(260)).value("reason", "") == "bad-method", "an unknown login method: bad-method");

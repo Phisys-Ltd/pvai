@@ -140,6 +140,7 @@ codex|kimi)
   [ -x "$npm" ] || npm=$(command -v npm || true)
   [ -n "$npm" ] || { echo "Node $("$node" -v) has no npm"; exit 1; }
   step npm
+  echo "npm install $pkg"
   PATH="$nodebin:$PATH" "$npm" install -g --prefix "$dir/$a" "$pkg"
   printf '#!/bin/sh\nPATH="%s:$PATH" exec "%s" "$@"\n' "$nodebin" "$dir/$a/bin/$a" > "$HOME/.local/bin/$a"
   chmod 755 "$HOME/.local/bin/$a"
@@ -980,7 +981,9 @@ void Setup::end(const std::string &assistant, int status, const std::string &why
     if (!ok)
         error = !why.empty() ? why : !task.last.empty() ? task.last : "exit status " + std::to_string(status);
     event(assistant, task, ok ? "done" : "failed", error);
-    finished_(assistant, kindOf(task), ok);
+    // A login's last line is raw output and may hold a secret.
+    const bool loggable = task.install || (!task.logout && (!why.empty() || task.last.empty()));
+    finished_(assistant, kindOf(task), ok, loggable ? error : std::string());
 }
 
 void Setup::event(const std::string &assistant, const Task &task, const std::string &state, const std::string &error)

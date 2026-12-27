@@ -112,6 +112,29 @@ int main(int, char **argv)
     const std::string pvaiBinary = argv[1];
     TestHome home;
 
+    // ---- startFolder(): HOME without a slash at its end; no folder when it is none
+    {
+        const std::string before = std::getenv("HOME");
+        ::setenv("HOME", (home.path + "//").c_str(), 1);
+        check(startFolder() == home.path, "the start folder has no slash at its end: " + startFolder());
+#ifdef _WIN32
+        const char *profile = std::getenv("USERPROFILE");
+        const std::string own = profile ? profile : "";
+        ::setenv("USERPROFILE", home.path.c_str(), 1);
+        ::setenv("HOME", "/c/Users/x", 1); // as Git Bash spells it
+        check(startFolder() == home.path, "HOME is no Windows path: the profile folder: " + startFolder());
+        ::setenv("USERPROFILE", own.c_str(), 1);
+#else
+        for (const char *none : {"relative", "/nonexistent/x"}) {
+            ::setenv("HOME", none, 1);
+            check(startFolder().empty(), std::string("no start folder for HOME=") + none + ": " + startFolder());
+        }
+        ::setenv("HOME", "/", 1);
+        check(startFolder() == "/", "the root stays the root: " + startFolder());
+#endif
+        ::setenv("HOME", before.c_str(), 1);
+    }
+
 #ifdef _WIN32
     // ---- Windows: the daemon's log is renamed while it is open, its own stderr only.
     {

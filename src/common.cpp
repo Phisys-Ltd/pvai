@@ -697,6 +697,23 @@ bool isAbsolutePath(const std::string &path)
 #endif
 }
 
+std::string startFolder()
+{
+    const auto usable = [](std::string path) {
+        const auto root = [&] { return path.size() == 1 || (path.size() == 3 && path[1] == ':'); };
+        while (!path.empty() && path.back() == '/' && !root())
+            path.pop_back();
+        std::error_code ec;
+        return isAbsolutePath(path) && std::filesystem::is_directory(path, ec) ? path : std::string();
+    };
+    std::string folder = usable(homeDir());
+#ifdef _WIN32
+    if (const char *profile = std::getenv("USERPROFILE"); folder.empty() && profile)
+        folder = usable(sys::slashes(profile));
+#endif
+    return folder;
+}
+
 #ifndef _WIN32 // process_win.cpp has the Windows ones
 void execChild(const std::string &exe, const std::vector<std::string> &argv, bool search)
 {

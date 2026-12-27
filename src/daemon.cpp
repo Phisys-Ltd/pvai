@@ -885,8 +885,11 @@ public:
             loadRestore(); // needs the assistants
         }
         setup_ = std::make_unique<Setup>([this](const json &event) { broadcast(event); },
-                                         [this](const std::string &name, const std::string &kind, bool ok) { setupFinished(name, kind, ok); });
+                                         [this](const std::string &name, const std::string &kind, bool ok, const std::string &reason) {
+                                             setupFinished(name, kind, ok, reason);
+                                         });
         loadListen();
+        startFolder_ = startFolder();
         refreshVersions();
         // What an earlier run left: old files and empty directories. Sessions
         // of other runs may not have come back yet, so no directory is judged by its session.
@@ -2246,10 +2249,15 @@ private:
 
     // An install, login or logout ended: the program, its version and its login
     // are read again, and every app hears the new state.
-    void setupFinished(const std::string &name, const std::string &kind, bool ok)
+    void setupFinished(const std::string &name, const std::string &kind, bool ok, const std::string &reason)
     {
         const bool install = kind == "install";
-        logLine(kind + " of " + name + (ok ? " done" : " failed"));
+        const std::string why = oneLine(reason, 300);
+        logLine(kind + " of " + name
+                + (ok                                        ? " done"
+                   : kind == "login" && reason == "cancelled" ? " cancelled"
+                   : why.empty()                             ? " failed"
+                                                             : " failed: " + why));
         Backend *chosen = backend(name);
         if (!chosen)
             return;
@@ -2329,6 +2337,8 @@ private:
             welcome["report"] = true;
             if (!installedVersion_.empty())
                 welcome["installedVersion"] = installedVersion_;
+            if (!startFolder_.empty())
+                welcome["home"] = startFolder_;
             return welcome;
         }
         for (json &assistant : welcome["assistants"])
@@ -6370,6 +6380,9 @@ private:
     FileSig exeSeen_ = exeStarted_; // as last looked at
     Clock::time_point exeChecked_ = Clock::now();
     std::string installedVersion_; // empty while it is the running one
+    // startFolder(), looked up once: a home on a network drive that is gone
+    // would hold up the loop at every welcome.
+    std::string startFolder_;
     const long long since_ = static_cast<long long>(std::time(nullptr));
     const std::optional<JournalUnit> journal_ = ownJournalUnit(); // set when the log goes to the journal
     bool reporting_ = false; // the helper of a `report` runs

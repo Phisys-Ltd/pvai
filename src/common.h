@@ -133,6 +133,10 @@ std::string homeDir();
 // An absolute path: "/..." on POSIX; on Windows also "C:/...", "C:\..." and
 // "//server/share" (pvai keeps paths with forward slashes there, sys.h).
 bool isAbsolutePath(const std::string &path);
+// The folder an app can offer for a new session: homeDir() without a slash at
+// its end (on Windows the profile folder when HOME is none, such as /c/Users/x);
+// empty when that is no absolute directory.
+std::string startFolder();
 
 // Where one of a child's standard streams goes.
 struct Stdio {

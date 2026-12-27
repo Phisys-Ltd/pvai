@@ -26,9 +26,11 @@ class Setup {
 public:
     using Clock = std::chrono::steady_clock;
     // Every event goes to every app; `finished` runs when a task ended
-    // (the assistant's name, its kind: install, login or logout, and success).
+    // (the assistant's name, its kind: install, login or logout, success, and
+    // the reason of a failure as far as the log may hold it: an install's
+    // `error`, for a login only words of our own, never its output; else empty).
     using Emit = std::function<void(const json &event)>;
-    using Finished = std::function<void(const std::string &assistant, const std::string &kind, bool ok)>;
+    using Finished = std::function<void(const std::string &assistant, const std::string &kind, bool ok, const std::string &reason)>;
 
     Setup(Emit emit, Finished finished);
     ~Setup();

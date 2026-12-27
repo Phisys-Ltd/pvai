@@ -170,6 +170,23 @@ int main(int argc, char **argv)
     third.stop();
     sys::close(busy);
 
+    // welcome.home is left out when HOME is no directory (the daemon's files are under XDG_*).
+    {
+        const std::string file = home.path + "/home-file"; // (a missing HOME the daemon's skill would create)
+        std::ofstream(file) << "";
+        DaemonProcess homeless;
+        homeless.start(pvai, port, 500, false, {{"HOME", file}, {"PVAI_CODEX", ""}});
+        LineClient c(app);
+        c.send(helloWith(token));
+        const json welcome = c.next("welcome");
+#ifdef _WIN32 // the profile folder instead
+        check(welcome.value("home", file) != file, "HOME is no directory: another home: " + welcome.value("home", "(none)"));
+#else
+        check(!welcome.empty() && !welcome.contains("home"), "no home when HOME is no directory: " + welcome.value("home", "(none)"));
+#endif
+        homeless.stop();
+    }
+
 #ifndef _WIN32 // (a running .exe cannot be replaced there)
     // An update replaces the binary under a running daemon: welcome says which
     // version is on disk now, and nothing while that is the running one.

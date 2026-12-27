@@ -347,6 +347,7 @@ int main(int argc, char **argv)
         json welcome;
         greet(app, &welcome);
         check(welcome.value("report", false), "an owner's welcome has report: true");
+        check(welcome.value("home", "") == homeDir(), "an owner's welcome has home: " + welcome.value("home", "(none)"));
         const json report = askReport(app, 1);
         std::string ids;
         for (const json &section : report.value("sections", json::array()))
@@ -407,6 +408,7 @@ int main(int argc, char **argv)
             answered = answered || m.value("type", "") == "report";
         }
         check(guestWelcome.is_object() && guestWelcome.contains("guest") && !guestWelcome.contains("report"), "a guest's welcome has no report");
+        check(!guestWelcome.contains("home"), "a guest's welcome has no home");
         check(rejected.is_object() && rejected.value("reason", "") == "guest-denied" && rejected.value("ref", 0) == 5 && !answered,
               "a guest's report: guest-denied");
     }

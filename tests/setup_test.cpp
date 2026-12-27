@@ -22,7 +22,9 @@ namespace {
 std::vector<json> install(const std::string &assistant)
 {
     std::vector<json> events;
-    Setup setup([&](const json &event) { events.push_back(event); }, [](const std::string &, const std::string &, bool) {});
+    std::string logged;
+    Setup setup([&](const json &event) { events.push_back(event); },
+                [&](const std::string &, const std::string &, bool, const std::string &reason) { logged = reason; });
     check(setup.install(assistant, 7).empty(), "install of " + assistant + " starts");
 #ifdef _WIN32
     const auto until = Setup::Clock::now() + std::chrono::seconds(90); // PowerShell starts slowly on a loaded machine
@@ -40,6 +42,7 @@ std::vector<json> install(const std::string &assistant)
         setup.tick(Setup::Clock::now());
     }
     check(!setup.busy(assistant), "and ends");
+    check(!events.empty() && logged == events.back().value("error", ""), "the log's reason is the event's error: " + logged);
     return events;
 }
 
@@ -658,7 +661,7 @@ int windowsTests()
     {
         HANDLE installerProcess = nullptr, child = nullptr;
         {
-            Setup setup([](const json &) {}, [](const std::string &, const std::string &, bool) {});
+            Setup setup([](const json &) {}, [](const std::string &, const std::string &, bool, const std::string &) {});
             check(setup.install("claude", 7).empty(), "a long install starts");
             const auto until = Setup::Clock::now() + std::chrono::seconds(60);
             while (!fs::exists(widePath(home + "/child.pid")) && setup.busy("claude") && Setup::Clock::now() < until) {
@@ -813,6 +816,11 @@ echo "$s  $n.tar.gz" > SHASUMS256.txt
         const std::vector<int> seen = percents(events);
         check(seen.size() >= 3 && seen.back() == 100, "the download reports its progress up to 100" + dump(events));
         check(endsWith(events, "done") && installedRuns(name), name + " is installed with the downloaded Node");
+        check(std::any_of(events.begin(), events.end(),
+                          [](const json &e) {
+                              return e.contains("text") && e["text"].is_string() && e["text"].get<std::string>().rfind("npm install @", 0) == 0;
+                          }),
+              "the npm step has a text of its own, not the download's" + dump(events));
     }
 
     // A good Node is there: no node step, nothing downloaded.
