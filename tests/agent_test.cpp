@@ -6,6 +6,7 @@
 // usage: pvai-agent-test /path/to/pvai
 #include "support.h"
 
+#include <memory>
 #include <openssl/evp.h>
 
 #include <sys/stat.h>
@@ -186,6 +187,8 @@ int main(int argc, char **argv)
     app.send({{"type", "dismiss"}, {"ref", 8}, {"proposal", "pnothere0"}});
     answer = app.next("dismissed");
     check(!answer.empty() && answer.value("proposal", "") == "pnothere0", "an unknown proposal is dismissed too");
+    app.send({{"type", "dismiss"}, {"ref", 9}, {"proposal", "p00000000"}});
+    check(app.next("dismissed").value("proposal", "") == "p00000000", "also one with an id as the daemon makes them");
 
     // Ten a minute per connection too: `from` is the sender's choice.
     {
@@ -291,6 +294,49 @@ int main(int argc, char **argv)
     check(app.next("rejected", [](const json &m) { return m.value("ref", 0) == 92; }).value("reason", "") == "already-sent",
           "a proposal released twice is refused: already-sent");
     check(headerWrapper.next("type", {}, 500).empty(), "and not typed again");
+
+    // A message that went into a session which has ended since is still already-sent; anything else is
+    // unknown-session there. One the session still held when it ended was never typed: it is forgotten.
+    {
+        auto gone = std::make_unique<LineClient>();
+        gone->send({{"type", "register"}, {"claudePid", 4242}, {"id", "wgone"}, {"label", "gone"}, {"cwd", "/x"}, {"running", true}});
+        check(waitListed({"wgone"}), "wgone is listed");
+        const auto release = [&](int ref, const std::string &session, const std::string &proposal) {
+            app.send({{"type", "prompt"}, {"ref", ref}, {"session", session}, {"text", "for " + proposal}, {"from", "M4/wother"},
+                      {"proposal", proposal}});
+        };
+        const auto answer = [&](const std::string &type, int ref) {
+            return app.next(type, [&](const json &m) { return m.value("ref", 0) == ref; });
+        };
+        const auto hookGone = [&](const json &event) {
+            LineClient h;
+            h.send({{"type", "hook"}, {"claudePid", 4242}, {"id", "wgone"}, {"event", event}});
+        };
+        hookGone({{"hook_event_name", "Stop"}});
+        check(waitListed({"wgone"}, "idle"), "wgone is idle");
+        release(200, "wgone", "p0000d0e1");
+        check(!answer("accepted", 200).empty(), "released into wgone");
+        const std::string went = gone->next("type").value("text", "");
+        check(went.find("for p0000d0e1") != std::string::npos, "and typed: " + went);
+        hookGone({{"hook_event_name", "UserPromptSubmit"}, {"prompt", went}}); // taken: a turn runs
+        check(waitListed({"wgone"}, "busy"), "wgone is busy");
+        release(201, "wgone", "p0000d0e2");
+        check(!answer("accepted", 201).empty(), "a second one waits behind the turn");
+        gone.reset();
+        check(!app.next("dropped", [](const json &m) { return m["prompts"].size() == 1 && m["prompts"][0].value("ref", 0) == 201; }, 5000).empty(),
+              "the session ends with the second one not taken");
+        release(202, "wgone", "p0000d0e1");
+        check(answer("rejected", 202).value("reason", "") == "already-sent", "delivered, the session ended since: already-sent");
+        app.send({{"type", "prompt"}, {"ref", 203}, {"session", "wgone"}, {"text", "plain"}});
+        check(answer("rejected", 203).value("reason", "") == "unknown-session", "a plain prompt to the ended session: unknown-session");
+        release(204, "wgone", "p0000d0e2");
+        check(answer("rejected", 204).value("reason", "") == "unknown-session", "never typed: unknown-session for the ended session");
+        LineClient stays;
+        stays.send({{"type", "register"}, {"claudePid", 4242}, {"id", "wstays"}, {"label", "stays"}, {"cwd", "/x"}, {"running", true}});
+        check(waitListed({"wstays"}), "wstays is listed");
+        release(205, "wstays", "p0000d0e2");
+        check(!answer("accepted", 205).empty(), "never typed: released to another session it is accepted");
+    }
 
     // A sender that is no target gets no command to run; a label cannot close the header.
     LineClient headerStop;

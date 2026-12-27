@@ -1346,6 +1346,12 @@ The flow:
    Since 0.15.1 a message the session loses before it went in (`dropped`, for
    example the app's Esc on a hung session) is forgotten again, so that it can
    be released once more.
+   Since 0.16.0 `already-sent` is answered before the session is looked up,
+   so a message that went into a session that has ended since is
+   `already-sent` and not `unknown-session`; one a session still held
+   undelivered when it ended is forgotten again, unless the daemon keeps it
+   for the conversation (see "Kept prompts"), then once it is dropped for
+   good.
 
 **Files with a proposal (since 0.6.0, `welcome.proposalFiles`).** An agent
 can offer files: `pvai propose` sends `files`, an array of absolute paths.

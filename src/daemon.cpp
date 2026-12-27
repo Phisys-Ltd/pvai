@@ -2013,6 +2013,7 @@ private:
         auto evict = [&](std::deque<KeptPrompt>::iterator it) {
             if (std::find(mine.begin(), mine.end(), it->seq) == mine.end())
                 later.push_back({{"session", it->session}, {"ref", it->prompt.ref}, {"text", it->prompt.text}});
+            forgetReleased(it->prompt.released); // gone for good: the owner may release it again
             return kept_.erase(it);
         };
         if (!conversation.empty()) {
@@ -2035,6 +2036,8 @@ private:
             if (i < mine.size() && std::any_of(kept_.begin(), kept_.end(), [&](const auto &k) { return k.seq == mine[i]; })) {
                 entry["kept"] = true;
                 ++keptCount;
+            } else {
+                forgetReleased(prompts[i].released); // never delivered: the owner may release it again
             }
             dropped.push_back(entry);
         }
@@ -2067,6 +2070,7 @@ private:
         for (auto it = kept_.begin(); it != kept_.end();) {
             if (which(*it)) {
                 dropped.push_back({{"session", it->session}, {"ref", it->prompt.ref}, {"text", it->prompt.text}});
+                forgetReleased(it->prompt.released);
                 it = kept_.erase(it);
             } else {
                 ++it;
@@ -3273,6 +3277,17 @@ private:
         const json ref = member(message, "ref");
         const std::string id = message.value("session", "");
         const std::string text = trim(sanitizePrompt(message.value("text", "")));
+        // An agent message goes in once: two apps may release the same one
+        // before either one's dismiss reached its sender. Asked before the
+        // session: one that went into a session that has ended since is
+        // already-sent, not unknown-session.
+        const std::string header = peer->guest ? std::string() : fromLine(message);
+        const std::string released = header.empty() ? std::string() : releaseKey(message);
+        if (!released.empty() && releasedSet_.count(released)) {
+            logLine("proposal " + message["proposal"].get<std::string>() + " from " + oneLine(message.value("from", ""), 128)
+                    + ": released again by \"" + answerer(*peer) + "\", already-sent");
+            return reject(peer, ref, id, "already-sent");
+        }
         Session *session = sessionOrReject(peer, ref, id);
         if (!session)
             return;
@@ -3306,12 +3321,6 @@ private:
             if (from == hostName() + "/" + id || (!peersSelf_.empty() && from == peersSelf_ + "/" + id))
                 return reject(peer, ref, id, "self-message");
         }
-        const std::string header = peer->guest ? std::string() : fromLine(message);
-        // An agent message goes in once: two apps may release the same one
-        // before either one's dismiss reached its sender.
-        const std::string released = header.empty() ? std::string() : releaseKey(message);
-        if (!released.empty() && releasedSet_.count(released))
-            return reject(peer, ref, id, "already-sent");
         // With files and no text the header stands alone: the paths follow it, never lead.
         Prompt prompt;
         // A guest's lines cannot pass for an agent message or the owner's mic either.
@@ -3334,6 +3343,9 @@ private:
         const std::string typedText = prompt.text;
         const std::vector<std::string> typedFiles = prompt.files;
         const bool typed = session->prompt(std::move(prompt));
+        if (!released.empty())
+            logLine("proposal " + message["proposal"].get<std::string>() + " from " + oneLine(message.value("from", ""), 128)
+                    + " released into " + id + " by \"" + answerer(*peer) + "\"");
         if (peer->guest)
             noteGuestPrompt(peer, *session, typedText, typedFiles);
         peer->conn->send({{"type", "accepted"}, {"ref", ref}, {"session", id},
@@ -4212,10 +4224,18 @@ private:
     void onDismiss(Peer *peer, const json &message)
     {
         const std::string id = message.value("proposal", "");
-        if (std::erase_if(proposals_, [&](const Proposal &p) { return p.id == id; })) {
+        const bool had = std::erase_if(proposals_, [&](const Proposal &p) { return p.id == id; }) > 0;
+        if (had) {
             discardDir(outboxDir(id)); // a download already streaming goes on from its open descriptor
             broadcast(proposalsMessage());
         }
+        const std::string by = "\"" + answerer(*peer) + "\"";
+        if (!goodProposalId(id))
+            logLine("dismiss of a proposal with a bad id");
+        else if (had)
+            logLine("proposal " + id + " dismissed by " + by);
+        else
+            logLine("proposal " + id + ": dismiss of one that is not here (by " + by + ")");
         peer->conn->send({{"type", "dismissed"}, {"ref", member(message, "ref")}, {"proposal", id}});
     }
 
