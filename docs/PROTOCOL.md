@@ -376,7 +376,7 @@ computer reaches has `thisComputerOnly: true`.
 
 **Asked on the screen (since 0.15.1).** A `pair-request` from `127.0.0.1` or
 `::1` (and only those) is put to the owner in a
-dialog on the computer, where the daemon can show one (macOS). No window is
+dialog on the computer, where the daemon can show one (macOS and Windows). No window is
 needed or used. The messages are the same, and `pair-compare` has one more
 field, `"user": "<login name of the user the daemon runs as>"` (since 0.15.1,
 only when the request is asked on the screen): another user's app on the same
