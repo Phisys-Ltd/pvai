@@ -76,6 +76,13 @@ if [ -z "$WIX" ]; then
     fi
 fi
 case "$WIX" in *:*|*\\*) WIX="$(cygpath -u "$WIX")" ;; esac
+# wix is a .NET tool: its launcher finds a .NET installed per user (the
+# dotnet-install script's ~/.dotnet) only through DOTNET_ROOT. A .NET
+# installed for the whole machine it finds by itself, and it stays the one.
+if [ -z "${DOTNET_ROOT:-}" ] && [ -n "${USERPROFILE:-}" ] && [ -x "$(cygpath -u "$USERPROFILE")/.dotnet/dotnet.exe" ] \
+    && ! [ -x "$(cygpath -u "${ProgramW6432:-${PROGRAMFILES:-C:\\Program Files}}")/dotnet/dotnet.exe" ]; then
+    export DOTNET_ROOT="$(cygpath -w "$USERPROFILE")\\.dotnet"
+fi
 JOBS="${JOBS:-$(nproc)}"
 
 mkdir -p "$OUT"
@@ -185,8 +192,11 @@ if [ "$TEST" = 1 ]; then
     say "ctest"
     # One at a time: some tests take the port next to their daemon's, which a
     # neighbour's daemon may hold. In the user's temp directory, not MSYS2's
-    # /tmp, whose inherited ACL fails the owner-only checks (upload).
-    tmp="$(cygpath -u -F 28)/Temp"
+    # /tmp, whose inherited ACL fails the owner-only checks (upload). Under
+    # LOCALAPPDATA when that is set, so that a run with a private profile
+    # stays in it.
+    if [ -n "${LOCALAPPDATA:-}" ]; then tmp="$(cygpath -u "$LOCALAPPDATA")/Temp"; else tmp="$(cygpath -u -F 28)/Temp"; fi
+    mkdir -p "$tmp"
     ( cd "$B" && TMPDIR="$tmp" TMP="$(cygpath -w "$tmp")" TEMP="$(cygpath -w "$tmp")" ctest --output-on-failure ) \
         || die "tests failed"
 else
