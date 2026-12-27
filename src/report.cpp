@@ -163,9 +163,8 @@ std::string redactHomes(std::string text, const std::vector<std::string> &homes)
         text = std::move(out);
         // Claude Code names a project's folder after its path, with '-' for
         // every other character: /home/ann/proj is -home-ann-proj.
-#ifdef _WIN32
         // One '-' for each UTF-16 code unit, as ClaudeBackend::projectDir()
-        // does it: C:/Users/Jürgen is C--Users-J-rgen, not C--Users-J--rgen.
+        // does it: /home/jürgen is -home-j-rgen, not -home-j--rgen.
         std::string dashed;
         for (const char c : home) {
             const auto byte = static_cast<unsigned char>(c);
@@ -174,12 +173,6 @@ std::string redactHomes(std::string text, const std::vector<std::string> &homes)
             else if (byte >= 0xc0) // the lead byte of a character
                 dashed += byte >= 0xf0 ? "--" : "-"; // two units beyond U+FFFF
         }
-#else
-        std::string dashed = home;
-        for (char &c : dashed)
-            if (!alnum(c))
-                c = '-';
-#endif
         if (dashed.size() < 4 || dashed == home)
             continue;
         out.clear();

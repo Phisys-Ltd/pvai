@@ -777,7 +777,7 @@ json offlineReport(const std::string &problem)
         std::vector<ReportAssistant> list;
         for (const auto &[title, program] : {std::pair<const char *, std::string>{"Claude Code", claudeBinary()},
                                              {"Codex", binaryFromEnv("PVAI_CODEX", "codex")},
-                                             {"Kimi", binaryFromEnv("PVAI_KIMI", "kimi")}})
+                                             {"Kimi Code", binaryFromEnv("PVAI_KIMI", "kimi")}})
             list.push_back({title, !program.empty(), {}, program, json()});
         return assistantsText(list) + "\n(versions and logins need the daemon)";
     });

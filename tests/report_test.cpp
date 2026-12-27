@@ -38,6 +38,12 @@ void replacements()
 {
     check(kPrint.size() == 52, "the made-up fingerprint has 52 characters");
     const std::vector<std::string> homes = {"/home/ann"};
+    {
+        // Claude Code writes one '-' for a character, not one for each byte of it.
+        const std::vector<std::string> umlaut = {"/home/j\xc3\xbcrgen"};
+        const std::string got = redact("/home/j\xc3\xbcrgen/.claude/projects/-home-j-rgen-proj/x.jsonl", umlaut);
+        check(got == "~/.claude/projects/~-proj/x.jsonl", "a home folder with an umlaut -> \"" + got + "\"");
+    }
     const std::string hex40 = "0123456789abcdef0123456789abcdef01234567";
     const struct {
         std::string in, out;
