@@ -86,6 +86,43 @@ void replacements()
     check(redact("/x/y", {"/"}) == "/x/y", "\"/\" is nobody's home");
 }
 
+#ifdef _WIN32
+// The profile folder in both spellings, in any case, and Claude Code's name
+// for a project below it. The homes come from reportHomes(), as in the report.
+void windowsReplacements()
+{
+    const char *h = std::getenv("HOME"), *p = std::getenv("USERPROFILE");
+    const std::string home = h ? h : "", profile = p ? p : "";
+    ::setenv("HOME", "C:\\Users\\x", 1);
+    ::setenv("USERPROFILE", "C:\\Users\\x", 1);
+    const std::vector<std::string> homes = reportHomes();
+    ::setenv("HOME", home.c_str(), 1);
+    ::setenv("USERPROFILE", profile.c_str(), 1);
+    const struct {
+        std::string in, out;
+    } table[] = {
+        {"C:\\Users\\x", "~"},
+        {"C:/Users/x", "~"},
+        {"c:\\users\\X\\proj", "~\\proj"},
+        {"C:/USERS/X/proj", "~/proj"},
+        {"cwd \"C:\\Users\\x\\a b\", C:/Users/x.", "cwd \"~\\a b\", ~."},
+        {"C:\\Users\\xavier C:/Users/x-old D:\\Users\\x", "C:\\Users\\xavier C:/Users/x-old D:\\Users\\x"},
+        {"C--Users-x-proj", "~-proj"},
+        {"C:\\Users\\x\\.claude\\projects\\C--Users-x-proj\\a.jsonl", "~\\.claude\\projects\\~-proj\\a.jsonl"},
+        {"C:/Users/x/.claude/projects/c--users-X-proj", "~/.claude/projects/~-proj"},
+        {"/p/C--Users-xavier-proj", "/p/C--Users-xavier-proj"},
+    };
+    for (const auto &row : table) {
+        const std::string got = redact(row.in, homes);
+        check(got == row.out, "redact \"" + row.in + "\" -> \"" + got + "\"");
+    }
+    // Claude Code writes one '-' for a character, not one for each byte of it.
+    const std::vector<std::string> umlaut = {"C:/Users/J\xc3\xbcrgen"};
+    const std::string got = redact("C:/Users/J\xc3\xbcrgen/.claude/projects/C--Users-J-rgen-proj", umlaut);
+    check(got == "~/.claude/projects/~-proj", "a profile folder with an umlaut -> \"" + got + "\"");
+}
+#endif
+
 void detection()
 {
     const std::string user = "0::/user.slice/user-7.slice/user@7.service/app.slice/pvai.service\n";
@@ -141,7 +178,6 @@ const char *kClosing = "This report was not sent anywhere. Read it before you sh
                        "An issue on GitHub is public. Remove what should not be.\n"
                        "Report a problem with pvai: https://github.com/Phisys-Ltd/pvai/issues";
 
-#ifndef _WIN32
 // A guest's `hello` and `report` over direct access; what came back, by type.
 std::vector<json> guestTalk(int port, const std::string &key, const std::string &cert)
 {
@@ -161,10 +197,14 @@ std::vector<json> guestTalk(int port, const std::string &key, const std::string 
     to.sin_family = AF_INET;
     to.sin_port = htons(static_cast<uint16_t>(port));
     to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+#ifdef _WIN32
+    const DWORD limit = 3000; // milliseconds there
+#else
     timeval limit{3, 0};
+#endif
     sys::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
     SSL *ssl = SSL_new(ctx);
-    if (sys::connect(fd, reinterpret_cast<sockaddr *>(&to), sizeof to) == 0 && SSL_set_fd(ssl, fd) == 1 && SSL_connect(ssl) == 1) {
+    if (sys::connect(fd, reinterpret_cast<sockaddr *>(&to), sizeof to) == 0 && SSL_set_fd(ssl, sys::sslFd(fd)) == 1 && SSL_connect(ssl) == 1) {
         const std::string lines = json({{"type", "hello"}, {"client", "report-test"}, {"version", "0"}}).dump() + "\n"
             + json({{"type", "report"}, {"ref", 5}}).dump() + "\n";
         SSL_write(ssl, lines.data(), static_cast<int>(lines.size()));
@@ -201,7 +241,6 @@ std::string printOf(const std::string &cert)
     BIO_free(bio);
     return print;
 }
-#endif
 
 json askReport(LineClient &app, int ref, int ms = 15000)
 {
@@ -230,10 +269,12 @@ int main(int argc, char **argv)
 #endif
     const std::string pvai = fs::absolute(argv[1]).string();
     replacements();
+#ifdef _WIN32
+    windowsReplacements();
+#endif
     detection();
     limits();
 
-#ifndef _WIN32
     const TestHome home;
     ::unsetenv(kEnvId);
     ::unsetenv("JOURNAL_STREAM");
@@ -256,6 +297,11 @@ int main(int argc, char **argv)
         check(has(r.out, "there is no daemon log at "), "and it says that there is no log");
         check(has(r.out, "\"Test phone\": owner") && has(r.out, "not known without the daemon"), "the devices come from the file");
         check(!has(r.out, home.path) && has(r.out, "~/"), "the home directory is ~");
+#ifdef _WIN32
+        std::string backslashed = home.path;
+        std::replace(backslashed.begin(), backslashed.end(), '/', '\\');
+        check(!has(r.out, backslashed), "with backslashes too");
+#endif
         check(!has(r.out, ownerPrint) && has(r.out, ownerPrint.substr(0, 8) + "…"), "fingerprints are short");
         check(!fs::exists(daemonSocket()), "no daemon was started");
     }
@@ -268,6 +314,17 @@ int main(int argc, char **argv)
         std::ofstream log(runtimeDir() + "/daemon.log");
         for (int i = 0; i < 300; ++i)
             log << "line " << i << " in " << home.path << "/proj\n";
+#ifdef _WIN32
+        // As Windows programs write it, and Claude Code's folder of the project.
+        std::string upper = home.path, dashed = home.path;
+        std::replace(upper.begin(), upper.end(), '/', '\\');
+        for (char &c : upper)
+            c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        for (char &c : dashed)
+            if (!std::isalnum(static_cast<unsigned char>(c)))
+                c = '-';
+        log << "windows " << upper << "\\PROJ and projects\\" << dashed << "-proj\n";
+#endif
     }
     const int port = freePortPair();
     DaemonProcess daemon;
@@ -307,6 +364,10 @@ int main(int argc, char **argv)
                   && has(access, "invitation open: no"),
               "access: the devices and what is open: " + access);
         const std::string log = textOf(report, "log");
+#ifdef _WIN32
+        check(has(log, "windows ~\\PROJ and projects\\~-proj"), "log: backslashes, upper case and the project's folder name");
+        check(has(service, "started: not by a service that can be told"), "service: not started by the task, no terminal: " + service);
+#endif
         check(log.rfind("(the last 500 lines)\n", 0) == 0 && std::count(log.begin(), log.end(), '\n') == 500 && has(log, "old line 399")
                   && !has(log, "old line 199\n") && has(log, "line 299 in ~/proj"),
               "log: the last 500 lines of both files, and the note first");
@@ -420,6 +481,5 @@ int main(int argc, char **argv)
         const RunResult r = runPvai(pvai, "log");
         check(r.status == 1 && has(r.out, "no daemon log yet") && has(r.out, runtimeDir() + "/daemon.log"), "pvai log says where it would be: " + r.out);
     }
-#endif
     return finish();
 }

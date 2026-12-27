@@ -198,7 +198,7 @@ if(BUILD_TESTING)
     set(PVAI_WINDOWS_TESTS pvai-direct-test pvai-agent-test pvai-peers-test pvai-upload-test
                            pvai-appsocket-test pvai-fetch-test pvai-share-test pvai-screen-test
                            pvai-skill-test pvai-mdns-test pvai-service-test pvai-common-test
-                           pvai-transcript-test pvai-trust-test)
+                           pvai-transcript-test pvai-trust-test pvai-report-test)
     # A test program and its ctest entry: pvai_test(TARGET SOURCE NAME [ARGS...]).
     function(pvai_test name source test)
         if(WIN32 AND NOT name IN_LIST PVAI_WINDOWS_TESTS)
