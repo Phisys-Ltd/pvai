@@ -721,7 +721,11 @@ struct Proposal {
 constexpr std::size_t kMaxProposals = 16;
 constexpr std::size_t kProposalsPerMinute = 10;
 constexpr auto kProposalLife = std::chrono::hours(24);
-constexpr std::size_t kMaxPeers = 256;
+// Connections held at once, each kind by its own count, so that one kind cannot
+// keep the other out. Unix-socket peers are not capped.
+constexpr std::size_t kMaxDirectPeers = 192; // direct access (TLS)
+constexpr std::size_t kMaxAppPeers = 192;    // apps on the app port and socket
+constexpr std::size_t kMaxOtherSessions = 256; // entries of an app's `peers` list
 
 struct DirectListener {
     int fd = -1;
@@ -1306,7 +1310,7 @@ private:
             return;
         }
         // Local (unix socket) peers are the owner's own programs; the network and the app are capped.
-        if (tcp && peers_.size() >= kMaxPeers) {
+        if (tcp && static_cast<std::size_t>(std::count_if(peers_.begin(), peers_.end(), [](const auto &p) { return p->tcp && !p->ssl; })) >= kMaxAppPeers) {
             sys::close(fd);
             return;
         }
@@ -3386,9 +3390,16 @@ private:
         if (to.empty())
             return reject("ambiguous-target");
         const auto now = Clock::now();
-        auto &recent = proposalTimes_[from];
-        std::erase_if(recent, [&](const Clock::time_point &t) { return now - t >= std::chrono::minutes(1); });
-        if (proposals_.size() + copying_.size() >= kMaxProposals || recent.size() >= kProposalsPerMinute)
+        // Counted by `from` and, as the sender chooses that, by the connection too.
+        const std::string connection = "\n" + std::to_string(peer->serial); // no `from` holds a line end
+        auto lately = [&](const std::string &key) -> std::vector<Clock::time_point> & {
+            auto &times = proposalTimes_[key];
+            std::erase_if(times, [&](const Clock::time_point &t) { return now - t >= std::chrono::minutes(1); });
+            return times;
+        };
+        auto &recent = lately(from);
+        auto &own = lately(connection);
+        if (proposals_.size() + copying_.size() >= kMaxProposals || recent.size() >= kProposalsPerMinute || own.size() >= kProposalsPerMinute)
             return reject("too-many");
         const ProposalLimits &limits = proposalLimits();
         unsigned long long total = 0;
@@ -3415,6 +3426,7 @@ private:
         if (held + copyingBytes_ + total > limits.outbox)
             return reject("quota");
         recent.push_back(now);
+        own.push_back(now);
         Proposal proposal{"p" + randomHex(4), from, {}, to, text, replyTo, static_cast<long long>(std::time(nullptr)),
                           now + kProposalLife, {}};
         if (sources.empty())
@@ -3440,7 +3452,7 @@ private:
             return json({{"files", files}}).dump();
         };
         forkJob(work, std::chrono::minutes(5),
-                [this, serial = peer->serial, ref, now, sources, total, proposal = std::move(proposal)](int status, const std::string &output) mutable {
+                [this, serial = peer->serial, ref, now, sources, total, connection, proposal = std::move(proposal)](int status, const std::string &output) mutable {
                     copying_.erase(proposal.id);
                     copyingBytes_ -= total;
                     const json result = status == 0 ? json::parse(output, nullptr, false) : json();
@@ -3449,9 +3461,11 @@ private:
                         const std::string reason = result.is_object() && result.contains("error") && result["error"].is_string()
                             ? result["error"].get<std::string>() : "bad-file";
                         discardDir(outboxDir(proposal.id));
-                        auto &recent = proposalTimes_[proposal.from];
-                        if (const auto at = std::find(recent.begin(), recent.end(), now); at != recent.end())
-                            recent.erase(at);
+                        for (const std::string &key : {proposal.from, connection}) {
+                            auto &times = proposalTimes_[key];
+                            if (const auto at = std::find(times.begin(), times.end(), now); at != times.end())
+                                times.erase(at);
+                        }
                         if (Peer *sender = peerBySerial(serial))
                             rejectWith(sender, ref, reason);
                         return;
@@ -4070,7 +4084,7 @@ private:
         peersSelf_ = goodTarget(self) && self.find('/') == std::string::npos ? self : "";
         if (message.contains("peers") && message["peers"].is_array())
             for (const auto &entry : message["peers"]) {
-                if (!entry.is_object() || otherHosts_.size() >= kMaxPeers)
+                if (!entry.is_object() || otherHosts_.size() >= kMaxOtherSessions)
                     continue;
                 const std::string host = oneLine(entry.value("host", ""), 64);
                 const std::string id = oneLine(entry.value("session", ""), 128);
@@ -4423,6 +4437,7 @@ private:
     bool admitBlocked_ = false;
     bool admitScreen_ = false; // the same: it may ask on the screen
     bool admitLocal_ = false;  // the same: it is this computer (not on a demo host)
+    bool admitHere_ = false;   // the same: it is this computer, demo host or not
 
     // Whether a device at `address` may ask to pair without a window.
     bool mayAskOnScreen(const std::string &address) const
@@ -4434,6 +4449,13 @@ private:
     bool pairingPossible()
     {
         return !admitBlocked_ && ((window_ && Clock::now() < window_->until) || invitesOpen() || admitScreen_);
+    }
+
+    // The same for this certificate, unknown here: one refused too often from
+    // this computer may not pair, as if its address were blocked.
+    bool mayPair(const std::string &print)
+    {
+        return pairingPossible() && !(admitHere_ && unknownHere_.blocked(print, Clock::now()));
     }
 
     // A ClientHello without TLS 1.3 gets further only when somebody could use
@@ -4455,7 +4477,7 @@ private:
         if (const auto device = Devices(devicesPath()).find(print)) {
             if (tls12 && !device->tls12) {
                 admitted_.reset(); // no login
-                if (pairingPossible())
+                if (mayPair(print))
                     return true; // to pair again, which sets the mark
                 refusedPrint_ = print;
                 refusedUnmarked_ = true;
@@ -4464,7 +4486,7 @@ private:
             admitted_ = {print, *device, Clock::now()};
             return true;
         }
-        const bool admitted = pairingPossible();
+        const bool admitted = mayPair(print);
         if (!admitted)
             refusedPrint_ = print;
         return admitted;
@@ -4490,9 +4512,12 @@ private:
             return;
         }
         const std::string address = peerAddress(from);
-        const auto fromThere = std::count_if(handshakes_.begin(), handshakes_.end(), [&](const Handshake &h) { return h.address == address; });
-        if (!tls_ || handshakes_.size() >= kMaxHandshakes
-            || static_cast<std::size_t>(fromThere) >= kMaxHandshakesPerAddress || peers_.size() >= kMaxPeers) {
+        // Counted as the lockout counts: an IPv6 host has a whole /64 to come from.
+        const std::string source = sourceKey(address);
+        const auto fromThere = std::count_if(handshakes_.begin(), handshakes_.end(), [&](const Handshake &h) { return sourceKey(h.address) == source; });
+        const auto direct = std::count_if(peers_.begin(), peers_.end(), [](const auto &p) { return p->ssl != nullptr; });
+        if (!tls_ || handshakes_.size() >= kMaxHandshakes || static_cast<std::size_t>(fromThere) >= kMaxHandshakesPerAddress
+            || static_cast<std::size_t>(direct) >= kMaxDirectPeers) {
             sys::close(fd);
             return;
         }
@@ -4511,19 +4536,29 @@ private:
     // in the system log (ident pvai, facility auth):
     // "rejected <address>: <reason>", the reason one of a fixed few words,
     // never a fingerprint or anything the client sent. Nothing is said or
-    // counted while the address is blocked.
-    void directFailure(const std::string &address, const std::string &reason, const std::string &detail = {})
+    // counted while the address is blocked. `unknown`: the certificate of an
+    // unknown device. All programs on this computer come from one address, so
+    // from there it is counted instead of the address: one that keeps knocking
+    // shuts out only itself.
+    void directFailure(const std::string &address, const std::string &reason, const std::string &detail = {},
+                       const std::string &unknown = {})
     {
         if (lockout_.blocked(address, Clock::now()))
+            return;
+        const bool byCertificate = !unknown.empty() && isThisComputer(address);
+        Lockout &lockout = byCertificate ? unknownHere_ : lockout_;
+        const std::string &source = byCertificate ? unknown : address;
+        if (lockout.blocked(source, Clock::now()))
             return;
         logLine(address + ": rejected: " + reason + (detail.empty() ? "" : " (" + detail + ")"));
 #ifndef _WIN32 // no system log for fail2ban on Windows: the daemon's log has the line
         ::syslog(LOG_NOTICE, "rejected %s: %s", address.c_str(), reason.c_str());
 #endif
-        if (lockout_.fail(address, Clock::now())) {
-            logLine(address + ": blocked after repeated failures");
+        if (lockout.fail(source, Clock::now())) {
+            logLine(address + (byCertificate ? ": an unknown certificate is blocked after repeated refusals" : ": blocked after repeated failures"));
 #ifndef _WIN32
-            ::syslog(LOG_NOTICE, "blocked %s: repeated failures", address.c_str());
+            ::syslog(LOG_NOTICE, byCertificate ? "blocked a certificate from %s: repeated failures" : "blocked %s: repeated failures",
+                     address.c_str());
 #endif
         }
     }
@@ -4534,7 +4569,7 @@ private:
     {
         const auto now = Clock::now();
         if (!revoked_.contains(fingerprint, now))
-            directFailure(address, "unknown device", detail);
+            directFailure(address, "unknown device", detail, fingerprint);
         else if (!lockout_.blocked(address, now) && revoked_.note(fingerprint, now))
             logLine(address + ": revoked device, refused (pair it again)");
     }
@@ -4591,6 +4626,7 @@ private:
         admitBlocked_ = lockout_.blocked(h.address, Clock::now());
         admitScreen_ = mayAskOnScreen(h.address);
         admitLocal_ = !demo_ && isThisComputer(h.address);
+        admitHere_ = isThisComputer(h.address);
         refusedPrint_.clear();
         refusedUnmarked_ = false;
         switch (h.accept->step()) {
@@ -6054,6 +6090,7 @@ private:
             logLine("pairing window closed");
         }
         lockout_.prune(now);
+        unknownHere_.prune(now);
     }
 
     // An app on TCP (loopback or direct) pings every 15 s. Unix-socket peers
@@ -6143,6 +6180,7 @@ private:
     bool announcedPair_ = false; // the TXT record in the air carries pair=1
     std::string announcedTo_;    // and this to=
     Lockout lockout_;
+    Lockout unknownHere_; // unknown devices on this computer, by certificate (see directFailure)
     RevokedLately revoked_;
     std::string refusedPrint_; // the certificate admit() refused in the handshake step now running
     bool refusedUnmarked_ = false; // and it was a paired device's, over TLS 1.2 without the mark
@@ -6182,7 +6220,7 @@ private:
     std::unique_ptr<Setup> setup_;
     std::string peersSelf_;      // the app's name for this host
     long long peersAt_ = 0;      // when it came, Unix time
-    std::map<std::string, std::vector<Clock::time_point>> proposalTimes_; // per sender, the last minute
+    std::map<std::string, std::vector<Clock::time_point>> proposalTimes_; // per sender and per connection, the last minute
 
     // Restoring after a reboot
     restore::Store restoreStore_{configDir() + "/restore.json", restore::bootId()};

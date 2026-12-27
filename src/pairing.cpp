@@ -316,11 +316,7 @@ void Devices::dropTls12(const std::string &fingerprint)
         save(devices);
 }
 
-namespace {
-
-// What a source is counted as: an IPv4 address as it is, an IPv6 one by its
-// /64 (a host holds a whole /64 of addresses to rotate through).
-std::string lockoutKey(const std::string &address)
+std::string sourceKey(const std::string &address)
 {
     in6_addr v6{};
     if (address.find(':') == std::string::npos || ::inet_pton(AF_INET6, address.c_str(), &v6) != 1)
@@ -333,17 +329,15 @@ std::string lockoutKey(const std::string &address)
     return std::string(text) + "/64";
 }
 
-} // namespace
-
 bool Lockout::blocked(const std::string &source, Clock::time_point now) const
 {
-    const auto it = entries_.find(lockoutKey(source));
+    const auto it = entries_.find(sourceKey(source));
     return it != entries_.end() && now < it->second.until;
 }
 
 bool Lockout::fail(const std::string &source, Clock::time_point now)
 {
-    const std::string address = lockoutKey(source);
+    const std::string address = sourceKey(source);
     if (entries_.size() >= kMaxEntries && !entries_.count(address)) {
         // Full: the quietest entry that blocks nobody goes (else the quietest).
         auto drop = entries_.end();

@@ -428,6 +428,12 @@ terminal on the host, after comparing the codes.
 - Before login only the handshake and, in a pairing window, one line of at
   most 4 KiB are read, all within 10 s of the connection. (A comparison
   request, since 0.9.6, extends this to 60 s and one more line of at most 256 bytes.)
+- At most 32 handshakes run at once, 4 from one source address (since 0.16.0
+  an IPv6 source counts as its /64 here too).
+- Since 0.16.0 direct access and the apps on this computer (app port and app
+  socket) each hold at most 192 connections of their own, so that neither can
+  keep the other out. The unix socket of the CLI and the wrappers is not
+  capped.
 - Failed handshakes, proofs and pre-login timeouts count per source
   address: after 5 in a minute that address is blocked for 60 s, doubling
   up to an hour. A blocked address still gets the TLS handshake, and a
@@ -436,6 +442,13 @@ terminal on the host, after comparing the codes.
   not paired is refused in the handshake there, also while a pairing
   window or an invitation is open, so it cannot pair from it or spend a
   proof. Refusals of a blocked address are neither logged nor counted.
+- Since 0.16.0, from `127.0.0.1` or `::1`, where all programs share one
+  address, refusals of an unknown device (in the handshake, or a `hello`
+  where it may only pair) count per client certificate instead: a
+  certificate blocked this way is treated like an unknown device from a
+  blocked address, other certificates and paired devices are not affected.
+  Everything else (a wrong proof, no window, timeouts, other handshake
+  failures) counts per address as above.
 - Since 0.15.1 a device revoked (or whose share was revoked or expired)
   within the last hour is refused but not counted, so that pairing it again
   from the same address is not blocked by its own reconnects; the daemon
@@ -1280,7 +1293,8 @@ The flow:
    `fromLabel` is the sender session's label, empty when the daemon does
    not know `from`. At most 16 open proposals per daemon
    (then `too-many`), 10 a minute per sender session (all senders without
-   `from` share one budget), each kept for 24 hours. They live in memory only: a restart of
+   `from` share one budget) and, since 0.16.0, 10 a minute per connection,
+   whatever `from` says, each kept for 24 hours. They live in memory only: a restart of
    the daemon drops them.
 4. The app shows the proposal to the owner, in the target session's tab
    when it knows the host and the session, else in the sender's tab:

@@ -1155,6 +1155,29 @@ void screenCases(const std::string &home)
         check(waitUntil([&] { return logCount("127.0.0.1: rejected: unknown device") == counted + 1; }),
               "and with no window it counts as an unknown device");
     }
+    restart();
+    {
+        // Five such hellos block that certificate, not the next app's.
+        dialog.set("allow");
+        const TestDevice d = newDevice("screen-knocking"), e = newDevice("screen-next");
+        const int noteBefore = logCount("127.0.0.1: an unknown certificate is blocked");
+        for (int i = 0; i < 5; ++i) {
+            Client client(d, 1);
+            client.sendLine(R"({"type":"hello","client":"test","version":"0"})");
+            check(typeOf(client.readLine()) == "rejected:unknown-device", "knocking hello " + std::to_string(i + 1));
+        }
+        check(waitUntil([&] { return logCount("127.0.0.1: an unknown certificate is blocked") == noteBefore + 1; }),
+              "five hellos block the certificate");
+        {
+            Client client(d, 1);
+            check(typeOf(request(client, "Knocking")) == "(none)", "and it is not asked about on the screen");
+        }
+        Client client(e, 1);
+        check(typeOf(request(client, "Next")) == "pair-compare", "another one is");
+        client.sendLine(R"({"type":"pair-confirm"})");
+        check(typeOf(client.readLine()) == "paired", "and pairs");
+    }
+    restart();
     {
         // The same from a device revoked lately: not counted.
         const Link link = parseLink(run("pair --link"));
@@ -1408,6 +1431,11 @@ int main(int argc, char **argv)
             lockout.fail("2001:db8:1:2:" + std::to_string(i + 1) + "::7", now);
         check(lockout.blocked("2001:db8:1:2:ffff::1", now), "IPv6 failures count per /64");
         check(!lockout.blocked("2001:db8:1:3::1", now), "another /64 is not blocked");
+        // The handshake slots are counted by this key too.
+        check(sourceKey("2001:db8:1:2::1") == sourceKey("2001:db8:1:2:ffff:ffff:ffff:ffff")
+                  && sourceKey("2001:db8:1:2::1") != sourceKey("2001:db8:1:3::1"),
+              "an IPv6 source is its /64");
+        check(sourceKey("192.0.2.1") == "192.0.2.1" && sourceKey("::ffff:192.0.2.1") == "::ffff:192.0.2.1", "an IPv4 source is itself");
         for (int i = 0; i < 6000; ++i)
             lockout.fail("10." + std::to_string(i / 250) + "." + std::to_string(i % 250) + ".1", now);
         check(lockout.size() <= Lockout::kMaxEntries, "the lockout map is capped: " + std::to_string(lockout.size()));
@@ -1731,8 +1759,14 @@ int main(int argc, char **argv)
         const std::string rejected = from + ": rejected", blocked = from + ": blocked after repeated failures";
         const int rejectedBefore = logCount(rejected), blockedBefore = logCount(blocked);
         for (int i = 0; i < 5; ++i) {
-            Client client(b, 50);
-            client.login();
+            if (g_aliases) {
+                Client client(b, 50);
+                client.login();
+            } else { // unknown devices on this computer do not block its address
+                run("pair --link");
+                Client client(newDevice("guess" + std::to_string(i)), 1);
+                client.pair(std::string(26, 'A'), "Guess");
+            }
         }
         {
             Client client(c, 50);
@@ -1768,6 +1802,50 @@ int main(int argc, char **argv)
         } else {
             std::printf("skip another address pairs with the same code (no second loopback address)\n");
         }
+    }
+    // On this computer an unknown device is counted by its certificate: one that
+    // keeps knocking shuts out only itself, not the address all apps share.
+    {
+        stopDaemon();
+        startDaemon();
+        const TestDevice knocker = newDevice("here-knocker"), neighbour = newDevice("here-neighbour");
+        const std::string rejected = "127.0.0.1: rejected", note = "127.0.0.1: an unknown certificate is blocked";
+        const std::string address = "127.0.0.1: blocked after repeated failures";
+        const int rejectedBefore = logCount(rejected), noteBefore = logCount(note), blockedBefore = logCount(address);
+        for (int i = 0; i < 5; ++i) {
+            Client client(knocker, 1);
+            client.readLine();
+        }
+        check(waitUntil([&] { return logCount(note) == noteBefore + 1; }) && logCount(rejected) == rejectedBefore + 5,
+              "here: five refusals of one certificate block it");
+        link = parseLink(run("pair --link"));
+        const int attempts = logCount("127.0.0.1: pairing attempt");
+        {
+            Client client(knocker, 1);
+            check(typeOf(client.pair(link.code, "Knocker")) == "(none)", "here: the blocked certificate cannot pair");
+        }
+        {
+            Client client(neighbour, 1); // answered after the knocker's was handled
+            check(typeOf(client.pair(link.code, "Neighbour")) == "paired", "here: another certificate pairs with the window code");
+        }
+        {
+            Client client(neighbour, 1);
+            check(client.login(), "here: and a paired device logs in");
+        }
+        check(logCount(rejected) == rejectedBefore + 5 && logCount(note) == noteBefore + 1 && logCount(address) == blockedBefore
+                  && logCount("127.0.0.1: pairing attempt") == attempts + 1,
+              "here: nothing more is logged for it, and the address is not blocked");
+        // Wrong codes are still the address's.
+        link = parseLink(run("pair --link"));
+        for (int i = 0; i < 5; ++i) {
+            Client client(newDevice("here-guess" + std::to_string(i)), 1);
+            check(typeOf(client.pair(std::string(26, 'A'), "Guess")) == "rejected:bad-proof", "here: a wrong code");
+        }
+        {
+            Client client(newDevice("here-late"), 1);
+            check(typeOf(client.pair(link.code, "Late")) == "(none)", "here: five wrong codes block the address");
+        }
+        check(logCount(address) == blockedBefore + 1, "here: and that is logged");
     }
     // Before login only one short line: a long one ends the connection.
     freshAddress();
@@ -2016,7 +2094,7 @@ int main(int argc, char **argv)
     }
 
     // The caps on what strangers and slow readers may hold (daemon.cpp: 4 handshakes per
-    // address, 32 in all, 256 peers, 4 MiB unsent per peer).
+    // address, 32 in all, 192 app and 192 direct peers, 4 MiB unsent per peer).
     {
         stopDaemon();
         raiseDescriptors(); // the daemon inherits the limit
@@ -2045,20 +2123,53 @@ int main(int argc, char **argv)
         stopDaemon(); // forgets the failures of the handshakes above
         startDaemon();
         {
-            std::vector<std::unique_ptr<LineClient>> peers;
-            int welcomed = 0;
-            for (int i = 0; i < 256; ++i) {
-                peers.push_back(std::make_unique<LineClient>());
-                peers.back()->send({{"type", "hello"}, {"client", "cli"}, {"protocol", 2}});
-                welcomed += peers.back()->next("welcome").empty() ? 0 : 1;
+            // Local, app and direct connections each have their own count.
+            const TestDevice device = newDevice("caps-device");
+            const Link link = parseLink(run("pair --link"));
+            {
+                Client client(device, 209);
+                check(typeOf(client.pair(link.code, "Caps")) == "paired", "caps: a paired device");
             }
-            check(welcomed == 256, "caps: 256 local peers are all served: " + std::to_string(welcomed));
-            RawClient over(209);
-            check(over.closed(700), "caps: with 256 peers a connection from the network is closed at once");
-            peers.clear();
+            std::string token = run("token");
+            token.erase(token.find_last_not_of("\r\n") + 1);
+            auto hello = [&](LineClient &client) {
+                client.send({{"type", "hello"}, {"client", "test-app"}, {"protocol", 2}, {"token", token}});
+                return !client.next("welcome").empty();
+            };
+            {
+                std::vector<std::unique_ptr<LineClient>> local, apps;
+                int welcomed = 0;
+                for (int i = 0; i < 256; ++i) {
+                    local.push_back(std::make_unique<LineClient>());
+                    welcomed += hello(*local.back()) ? 1 : 0;
+                }
+                check(welcomed == 256, "caps: 256 local peers are all served: " + std::to_string(welcomed));
+                welcomed = 0;
+                for (int i = 0; i < 192; ++i) {
+                    apps.push_back(std::make_unique<LineClient>(appSocket()));
+                    welcomed += hello(*apps.back()) ? 1 : 0;
+                }
+                check(welcomed == 192, "caps: 192 apps, beside the local peers: " + std::to_string(welcomed));
+                LineClient over(appSocket());
+                check(over.atEnd(), "caps: the next app is closed at once");
+                Client client(device, 210);
+                check(client.login(), "caps: a device logs in over direct access while the app budget is full");
+            }
+            std::vector<std::unique_ptr<Client>> direct;
+            int logins = 0;
+            for (int i = 0; i < 192; ++i) {
+                direct.push_back(std::make_unique<Client>(device, 210));
+                logins += direct.back()->login() ? 1 : 0;
+            }
+            check(logins == 192, "caps: 192 direct logins: " + std::to_string(logins));
+            RawClient over(211);
+            check(over.closed(700), "caps: with them a connection from the network is closed at once");
+            LineClient app(appSocket());
+            check(hello(app), "caps: and an app is still served");
+            direct.clear();
             std::this_thread::sleep_for(std::chrono::milliseconds(200)); // no condition to see: a probe would be one more handshake
-            RawClient again(211);
-            check(!again.closed(300), "caps: and taken once they are gone");
+            RawClient again(212);
+            check(!again.closed(300), "caps: taken again once they are gone");
         }
         {
             LineClient app;

@@ -187,6 +187,39 @@ int main(int argc, char **argv)
     answer = app.next("dismissed");
     check(!answer.empty() && answer.value("proposal", "") == "pnothere0", "an unknown proposal is dismissed too");
 
+    // Ten a minute per connection too: `from` is the sender's choice.
+    {
+        LineClient raw, other;
+        for (LineClient *client : {&raw, &other}) {
+            client->send({{"type", "hello"}, {"client", "pvai"}, {"version", "0"}});
+            client->next("welcome");
+        }
+        std::vector<std::string> made;
+        auto propose = [&](LineClient &client, const std::string &from) {
+            client.send({{"type", "propose"}, {"ref", from}, {"to", "taifun/w1"}, {"text", "t"}, {"from", from}});
+            for (;;) {
+                const json answer = client.next();
+                const std::string type = answer.empty() ? "" : answer.value("type", "");
+                if (type == "proposed")
+                    made.push_back(answer.value("id", ""));
+                if (type == "proposed" || type == "rejected" || answer.empty())
+                    return type == "rejected" ? answer.value("reason", "") : type;
+            }
+        };
+        int taken = 0;
+        for (int i = 0; i < 10; ++i)
+            taken += propose(raw, "wmany" + std::to_string(i)) == "proposed" ? 1 : 0;
+        check(taken == 10, "ten from one connection under ten names (" + std::to_string(taken) + ")");
+        check(propose(raw, "wmany10") == "too-many", "the eleventh is too-many under another name");
+        check(propose(other, "wmany11") == "proposed", "another connection is not affected");
+        for (const std::string &id : made) {
+            app.send({{"type", "dismiss"}, {"ref", 90}, {"proposal", id}});
+            app.next("dismissed");
+        }
+        while (!app.next(300).empty()) {
+        }
+    }
+
     // Ten a minute per session, sixteen open in all.
     int ok = 0;
     for (int i = 0; i < 12; ++i)

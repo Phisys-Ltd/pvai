@@ -145,11 +145,16 @@ std::string formatListenSetting(const ListenSetting &setting);
 ListenSetting readListenSetting(const std::string &path);
 bool writeListenSetting(const std::string &path, const ListenSetting &setting);
 
+// What a source address is counted as: an IPv4 address as it is, an IPv6 one
+// by its /64 (a host holds a whole /64 of addresses to rotate through).
+// Anything that is no address stays as it is.
+std::string sourceKey(const std::string &address);
+
 // Failed handshakes and proofs per source address: after kFailures within
 // a minute the address is blocked for 60 s, doubling up to an hour. The daemon
 // then admits only paired devices from it (several devices may share one
 // address) and says nothing about its refusals. An IPv6 source counts as its
-// /64.
+// /64. (The daemon also keeps one for certificates, see directFailure.)
 class Lockout {
 public:
     using Clock = std::chrono::steady_clock;
