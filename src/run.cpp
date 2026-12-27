@@ -1437,10 +1437,15 @@ int runWrapper(const WrapperOptions &options)
         }
         if (submitCheck && Clock::now() >= submitCheck->at && !returnAt && dialogStands()) {
             trace.mark("Return check dropped: a dialog stands");
+            // The Return went in when no dialog stood: a slash command that
+            // left the box was taken and opened this one ("Switch model?").
+            const bool taken = submitCheck->text.rfind('/', 0) == 0 && !promptHolds(screen, submitCheck->text);
             submitCheck.reset();
-            leftover = true;
+            leftover = !taken;
             screenCheckAt = Clock::now();
-            if (daemon)
+            if (daemon && taken)
+                daemon->send({{"type", "submitted"}, {"ok", true}, {"why", "dialog"}});
+            else if (daemon)
                 daemon->send({{"type", "submitted"}, {"ok", false}, {"screen", screenSnapshot(screen)}});
         }
         if (submitCheck && Clock::now() >= submitCheck->at && !returnAt) {

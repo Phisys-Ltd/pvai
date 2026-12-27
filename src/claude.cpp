@@ -1195,6 +1195,11 @@ void ClaudeSession::onHook(const json &event, long long claudePid)
         const bool idleNudge = kind == "idle_prompt" || (kind.empty() && text.find("waiting for your input") != std::string::npos);
         if (idleNudge || state_ == "idle")
             return;
+        // A screen dialog that opened at a free prompt (the limit dialog) has
+        // no turn under it: as a "question" its answer would leave the
+        // session busy for good.
+        if (state_ == "waiting" && dialog_ == "screen" && screenFrom_ == "idle" && !blocked_)
+            return;
         // PermissionRequest came first: only its words are new.
         if (state_ == "waiting" && !dialog_.empty() && dialog_ != "screen" && dialog_ != "undelivered" && dialogInfo_.is_object()) {
             dialogInfo_["message"] = text.empty() ? json() : json(cut(text, kDialogTextMax));
@@ -2103,6 +2108,21 @@ void ClaudeSession::dropStuck(const std::string &why, bool fromQueue)
     changed();
 }
 
+// Whether a failed Return check shows the dialog the slash command itself
+// opened: a select with the pointer on an option (a numbered list in the
+// conversation has none) and no command left in the box. Not within a second
+// of `typed`: the wrapper's check comes 1.75 s after it, an earlier ok:false
+// is a Return that was never pressed (a dialog stood first).
+bool ClaudeSession::slashOpenedDialog(const std::string &screen) const
+{
+    if (slashText_.rfind('/', 0) != 0 || !slashSince_ || Clock::now() - *slashSince_ < std::chrono::seconds(1))
+        return false;
+    const json info = screenInfo(screen);
+    const json &options = member(info, "options");
+    return options.is_array() && std::any_of(options.begin(), options.end(), [](const json &o) { return o.value("cursor", false); })
+        && boxAndFooter(screen).find(cut(slashText_.substr(0, slashText_.find('\n')), 40)) == std::string::npos;
+}
+
 // The wrapper pressed Return three times and the box still held the text:
 // Claude Code never took it, and the wrapper has emptied the box (its
 // `draft` message, which came first, keeps the next prompt waiting for it).
@@ -2117,6 +2137,13 @@ void ClaudeSession::onSubmitted(bool ok, const std::string &why, const std::stri
     if (ok || !submitCheck_)
         return;
     if (slashPending_) {
+        // An older wrapper says ok:false also when the command was taken and
+        // opened a dialog of its own ("Switch model?").
+        if (slashOpenedDialog(screen)) {
+            host_.log(id_ + ": submitted (dialog)");
+            slashSince_ = Clock::now();
+            return;
+        }
         host_.log(id_ + ": " + cut(slashText_, 40) + " stayed in the prompt box, cleared" + boxAndFooter(screen));
         slashPending_ = false;
         const bool retype = slashPrompt_ && !slashModel_ && !slashEffort_ && !slashPrompt_->modelSwitch;
@@ -2305,6 +2332,8 @@ void ClaudeSession::tick(Clock::time_point now)
         deliver();
         changed();
     }
+    if (modelAt_ && now >= *modelAt_ && state_ == "waiting" && !dialog_.empty())
+        modelAt_ = now + kModelTimeout; // its own dialog waits for the owner
     if (modelAt_ && now >= *modelAt_) {
         // The /model shows no output and no dialog the daemon knows of (an
         // old wrapper cannot say): it has failed, and the session is free.

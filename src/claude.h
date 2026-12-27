@@ -168,6 +168,7 @@ private:
     json modelRef_;
     std::optional<Clock::time_point> modelAt_; // the /model in Claude Code is due its output by then
     void modelDone(const std::string &state, const std::string &error = {});
+    bool slashOpenedDialog(const std::string &screen) const; // a failed Return check that is its dialog
     void markSlash(const Prompt &prompt);
     bool typedUnchecked_ = false; // the wrapper answers `typed` also for a prompt sent anyway (0.5.71)
     bool uncheckedInFlight_ = false; // the prompt in flight was sent anyway

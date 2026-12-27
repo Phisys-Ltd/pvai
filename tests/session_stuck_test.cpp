@@ -320,6 +320,115 @@ int main(int argc, char **argv)
     }
 
 
+    // A slash command that opens a dialog of its own ("Switch model?") was
+    // taken: it is no failed Return, whether the wrapper says so or not.
+    {
+        LineClient dw;
+        dw.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wdlg"}, {"cwd", project}, {"label", "dlg"}, {"restart", true}, {"verify", true}, {"clear", true}, {"submitCheck", true}});
+        const std::string tr = home + "/dlg-tr/dlg-1.jsonl";
+        writeFile(tr, userLine("start"));
+        hook("wdlg", {{"hook_event_name", "SessionStart"}, {"session_id", "dlg-1"}, {"source", "startup"}, {"transcript_path", tr}});
+        const auto idle = [&] { return !waitSession(a, "wdlg", [](const json &s) { return s.value("state", "") == "idle" && s.value("dialog", json()).is_null(); }).empty(); };
+        check(idle(), "a dialog test session");
+        const std::string dialog = "Switch model?\n\nThis conversation is cached for the current model.\n\n"
+                                   "\xE2\x9D\xAF 1. Yes, switch to Opus 5.6\n  2. No, go back\n\nEnter to confirm \xC2\xB7 Esc to cancel";
+        const std::string snapshot = "\xE2\x9D\xAF /model opus\n\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80\n" + dialog;
+        const auto twoOptions = [&](const std::string &what) {
+            json w = waitSession(a, "wdlg", [](const json &s) { return s.value("state", "") == "waiting" && s.value("dialog", json()) == "screen"; });
+            check(!w.empty() && sub(w, "dialogInfo").value("options", json::array()).size() == 2, what + ": waiting on the dialog: " + w.dump());
+        };
+        const auto confirm = [&](int ref) {
+            a.send({{"type", "answer"}, {"ref", ref}, {"session", "wdlg"}, {"choice", "key:1"}});
+            check(dw.next("keys").value("data", "") == "1", "key:1 goes to Claude Code");
+            std::ofstream(tr, std::ios::app) << userLine("<command-name>/model</command-name>") + userLine("<local-command-stdout>Set model to Opus 5.6</local-command-stdout>");
+        };
+        // (1) the app's switch, this wrapper's word; the dialog waits longer than the 30 s of a silent /model
+        a.send({{"type", "model"}, {"ref", 200}, {"session", "wdlg"}, {"model", "opus"}});
+        check(dw.next("type").value("text", "") == "/model opus", "the switch is typed");
+        dw.send({{"type", "typed"}, {"ok", true}});
+        dw.send({{"type", "submitted"}, {"ok", true}, {"why", "dialog"}});
+        dw.send({{"type", "screen"}, {"dialog", dialog}, {"prompt", false}});
+        twoOptions("new wrapper");
+        check(a.next("model", [](const json &m) { return m.value("ref", 0) == 200; }, 32000).empty(), "no answer while the dialog waits for the owner");
+        confirm(201);
+        const json done = a.next("model", [](const json &m) { return m.value("ref", 0) == 200; }, 3000);
+        check(done.value("state", "") == "done", "the switch is done: " + done.dump());
+        dw.send({{"type", "screen"}, {"dialog", nullptr}, {"prompt", true}});
+        check(idle(), "idle after the switch");
+        check(dw.next("type", {}, 1000).empty(), "typed once only");
+        // (2) an older wrapper's ok:false with the dialog on the screen
+        for (const bool typedPrompt : {false, true}) {
+            const std::string what = typedPrompt ? "old wrapper, typed /model" : "old wrapper, app switch";
+            const int ref = typedPrompt ? 220 : 210;
+            if (typedPrompt)
+                a.send({{"type", "prompt"}, {"ref", ref}, {"session", "wdlg"}, {"text", "/model opus"}});
+            else
+                a.send({{"type", "model"}, {"ref", ref}, {"session", "wdlg"}, {"model", "opus"}});
+            check(dw.next("type").value("text", "") == "/model opus", what + ": typed");
+            dw.send({{"type", "typed"}, {"ok", true}});
+            std::this_thread::sleep_for(std::chrono::milliseconds(1700)); // the wrapper's check
+            dw.send({{"type", "submitted"}, {"ok", false}, {"screen", snapshot}});
+            dw.send({{"type", "screen"}, {"dialog", dialog}, {"prompt", false}});
+            twoOptions(what);
+            // (the log: the wait above reads past `model` and `attention` messages)
+            check(readFile(daemonLog).find("wdlg: /model opus stayed in the prompt box") == std::string::npos, what + ": taken, not stuck");
+            confirm(ref + 1);
+            if (!typedPrompt) {
+                const json set = a.next("model", [&](const json &m) { return m.value("ref", 0) == ref; }, 3000);
+                check(set.value("state", "") == "done", what + ": done: " + set.dump());
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1500)); // the output is read
+            dw.send({{"type", "screen"}, {"dialog", nullptr}, {"prompt", true}});
+            check(idle(), what + ": idle after it");
+            check(dw.next("type", {}, 1000).empty(), what + ": not typed again");
+        }
+        // (3) ok:false right after `typed`: the Return was never pressed
+        a.send({{"type", "model"}, {"ref", 230}, {"session", "wdlg"}, {"model", "opus"}});
+        check(dw.next("type").value("text", "") == "/model opus", "typed again for the skipped Return");
+        dw.send({{"type", "typed"}, {"ok", true}});
+        dw.send({{"type", "submitted"}, {"ok", false}, {"screen", snapshot}});
+        const json skipped = a.next("model", [](const json &m) { return m.value("ref", 0) == 230; }, 3000);
+        check(skipped.value("state", "") == "failed" && skipped.value("error", "") == "did not run", "a Return never pressed: did not run: " + skipped.dump());
+    }
+
+    // A Notification over a screen dialog. One that opened at a free prompt
+    // (the limit dialog) has no turn: it stays a screen dialog.
+    {
+        LineClient lw;
+        lw.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wlim"}, {"cwd", project}, {"label", "lim"}, {"restart", true}, {"verify", true}});
+        hook("wlim", {{"hook_event_name", "SessionStart"}, {"session_id", "lim-1"}, {"source", "startup"}});
+        const auto state = [&](const std::string &st, const json &dialog) {
+            return waitSession(a, "wlim", [&](const json &s) { return s.value("state", "") == st && s.value("dialog", json()) == dialog; });
+        };
+        check(!state("idle", nullptr).empty(), "a limit test session");
+        auto turn = [&](int ref, const std::string &text) {
+            a.send({{"type", "prompt"}, {"ref", ref}, {"session", "wlim"}, {"text", text}});
+            check(lw.next("type").value("text", "") == text, "a prompt is typed");
+            lw.send({{"type", "typed"}, {"ok", true}});
+            hook("wlim", {{"hook_event_name", "UserPromptSubmit"}, {"session_id", "lim-1"}, {"prompt", text}});
+        };
+        turn(240, "eins");
+        hook("wlim", {{"hook_event_name", "StopFailure"}, {"session_id", "lim-1"}, {"error", "rate_limit"}, {"last_assistant_message", "limit"}});
+        check(!state("idle", nullptr).empty(), "the turn ended in the limit");
+        lw.send({{"type", "screen"}, {"dialog", "What do you want to do?\n\xE2\x9D\xAF 1. Stop and wait\n  2. Upgrade\n  3. Switch to usage credits\nEnter to confirm"}, {"prompt", false}});
+        check(!state("waiting", "screen").empty(), "the limit dialog");
+        a.send({{"type", "answer"}, {"ref", 241}, {"session", "wlim"}, {"choice", "key:3"}});
+        check(lw.next("keys").value("data", "") == "3", "key:3");
+        lw.send({{"type", "screen"}, {"dialog", "Browser opened to manage usage credits.\nEsc to close"}, {"prompt", false}});
+        hook("wlim", {{"hook_event_name", "Notification"}, {"session_id", "lim-1"}, {"notification_type", "agent_needs_input"}, {"message", "Claude Code needs your attention"}});
+        check(waitSession(a, "wlim", [](const json &s) { return s.value("dialog", json()) != "screen"; }, 1000).empty(), "a Notification leaves the screen dialog");
+        a.send({{"type", "answer"}, {"ref", 242}, {"session", "wlim"}, {"choice", "deny"}});
+        check(lw.next("keys").value("data", "") == "\x1b", "deny is Esc");
+        lw.send({{"type", "screen"}, {"dialog", nullptr}, {"prompt", true}});
+        check(!state("idle", nullptr).empty(), "idle after the dialog, no turn");
+        // Out of a running turn it is the permission dialog whose hook came late.
+        turn(243, "zwei");
+        lw.send({{"type", "screen"}, {"dialog", "Do it?\n\xE2\x9D\xAF 1. Yes\n  2. No\nEnter to confirm"}, {"prompt", false}});
+        check(!state("waiting", "screen").empty(), "a screen dialog in a turn");
+        hook("wlim", {{"hook_event_name", "Notification"}, {"session_id", "lim-1"}, {"notification_type", "permission_prompt"}, {"message", "Claude needs your permission"}});
+        check(!state("waiting", "permission").empty(), "it becomes the permission dialog");
+    }
+
     daemon.stop();
     return finish();
 }

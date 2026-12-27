@@ -245,6 +245,58 @@ int main(int argc, char **argv)
         }
     }
 
+    // A slash command that opens a select of its own on Return: the box is
+    // gone, a dialog stands, and the wrapper says the Return took.
+    {
+        const std::string tui = bin + "/fake-tui-select.py";
+        writeFile(tui,
+                  "import os, tty\n"
+                  "tty.setraw(0)\n"
+                  "box = ''\n"
+                  "open_ = False\n"
+                  "def draw():\n"
+                  "    rule = '\u2500' * 40\n"
+                  "    if open_:\n"
+                  "        rows = ['\u276f /model opus', '', rule, '  Switch model?', '', '  \u276f 1. Yes, switch', '    2. No, go back', '', '  Enter to confirm \u00b7 Esc to cancel']\n"
+                  "        os.write(1, ('\\x1b[2J\\x1b[15;1H' + '\\r\\n'.join(rows)).encode())\n"
+                  "    else:\n"
+                  "        os.write(1, ('\\x1b[2J\\x1b[28;1H' + rule + '\\r\\n\u276f ' + box + '\\r\\n' + rule + '\\r\\n  ? for shortcuts').encode())\n"
+                  "os.write(1, b'\\x1b[?2004h')\n"
+                  "draw()\n"
+                  "buf = b''\n"
+                  "while True:\n"
+                  "    data = os.read(0, 4096)\n"
+                  "    if not data: break\n"
+                  "    buf += data\n"
+                  "    while buf:\n"
+                  "        if buf.startswith(b'\\x1b[200~'):\n"
+                  "            end = buf.find(b'\\x1b[201~')\n"
+                  "            if end < 0: break\n"
+                  "            box += buf[6:end].decode()\n"
+                  "            buf = buf[end + 6:]\n"
+                  "        elif buf[:1] == b'\\x1b':\n"
+                  "            if len(buf) < 6: break\n"
+                  "            buf = buf[6:]\n"
+                  "        else:\n"
+                  "            c = buf[:1]; buf = buf[1:]\n"
+                  "            if c == b'\\r' and box: open_ = True; box = ''\n"
+                  "        draw()\n",
+                  false);
+        const std::string pidFile = home + "/wsel.pid";
+        (void)!std::system(("cd '" + project + "' && " + g_pvai + " run --detached --id wsel -- python3 '" + tui + "' >/dev/null 2>&1 & echo $! > '" + pidFile + "'").c_str());
+        check(!waitSession(a, "wsel", [](const json &) { return true; }, 15000).empty(), "wsel: the wrapper registers");
+        hook("wsel", {{"hook_event_name", "SessionStart"}, {"session_id", "wsel-1"}, {"source", "startup"}});
+        check(!waitSession(a, "wsel", [](const json &s) { return s.value("state", "") == "idle"; }, 15000).empty(), "wsel: idle");
+        a.send({{"type", "prompt"}, {"ref", 96}, {"session", "wsel"}, {"text", "/model opus"}});
+        for (int i = 0; i < 100 && readFile(daemonLog).find("wsel: submitted (dialog)") == std::string::npos; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        const std::string log = readFile(daemonLog);
+        check(log.find("wsel: submitted (dialog)") != std::string::npos && log.find("wsel: /model opus stayed") == std::string::npos,
+              "a slash command's own select: the Return took");
+        check(!waitSession(a, "wsel", [](const json &s) { return s.value("dialog", json()) == "screen"; }).empty(), "wsel: the select waits");
+        (void)!std::system(("kill $(cat '" + pidFile + "') 2>/dev/null").c_str());
+    }
+
     // 0.5.76: an Esc before any reply makes Claude Code put the unanswered
     // prompt back into its box (a real 2.1.319 does); the next paste would be
     // glued to it. After the app's interrupt the wrapper empties the box when

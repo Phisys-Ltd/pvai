@@ -998,7 +998,10 @@ daemon knows every live one on its host.
   overlay stands instead of the box: the question line, "Answering..." or the
   answer, and an "esc to close" footer; the Return took, nothing is cleared or
   typed again, the session waits on the overlay as a screen dialog and an Esc
-  or deny from the app only closes it); `ok: false`
+  or deny from the app only closes it. Since 0.16.0 the wrapper also sends
+  `"ok": true` with `"why": "dialog"` when a slash command left the box and
+  opened a dialog of its own, such as `Switch model?`, and the daemon takes an
+  older wrapper's `ok: false` that shows such a dialog the same way); `ok: false`
   also carries `screen`, the wrapper's snapshot of the screen as the box
   showed it, from which the daemon logs the prompt box and footer
   (about 300 characters, for a slash or shell command only). On `ok: false`
