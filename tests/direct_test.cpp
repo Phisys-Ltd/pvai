@@ -573,11 +573,14 @@ void tls12Cases()
     {
         const int before = logCount("known device over TLS 1.2 without the mark");
         check(refusedWith(*tls12(modern, 238), SSL_AD_UNKNOWN_CA), "a device without the mark over TLS 1.2: unknown_ca");
+        std::this_thread::sleep_for(std::chrono::milliseconds(300)); // the line comes after the alert
         check(logCount("known device over TLS 1.2 without the mark") == before + 1, "counted as an unknown device");
         const TestDevice stranger = newDevice("stranger12", KeyType::P256);
         const std::string source = g_aliases ? "239" : "1";
         const int rejected = logCount("127.0.0." + source + ": rejected: unknown device");
-        check(refusedWith(*tls12(stranger, 239), SSL_AD_UNKNOWN_CA) && logCount("127.0.0." + source + ": rejected: unknown device") == rejected + 1,
+        const bool refused = refusedWith(*tls12(stranger, 239), SSL_AD_UNKNOWN_CA);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        check(refused && logCount("127.0.0." + source + ": rejected: unknown device") == rejected + 1,
               "a stranger over TLS 1.2 without a window: unknown_ca, counted");
     }
     // With a window open the device without the mark may pair again, and has it then.

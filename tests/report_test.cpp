@@ -372,7 +372,19 @@ int main(int argc, char **argv)
               "access: the devices and what is open: " + access);
         const std::string log = textOf(report, "log");
 #ifdef _WIN32
-        check(has(log, "windows ~\\PROJ and projects\\~-proj"), "log: backslashes, upper case and the project's folder name");
+        // Where the test's home lies in the real profile (as on GitHub's runner), the
+        // profile is what becomes ~ in the upper case path.
+        std::string upperHome = home.path, profile = ::getenv("USERPROFILE") ? ::getenv("USERPROFILE") : "";
+        for (std::string *path : {&upperHome, &profile}) {
+            std::replace(path->begin(), path->end(), '/', '\\');
+            for (char &c : *path)
+                c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        }
+        const std::string below = !profile.empty() && upperHome.rfind(profile + "\\", 0) == 0 ? upperHome.substr(profile.size()) : "";
+        const auto logged = log.find("windows ");
+        check(has(log, "windows ~" + below + "\\PROJ and projects\\~-proj"),
+              "log: backslashes, upper case and the project's folder name: "
+                  + (logged == std::string::npos ? std::string("no such line") : log.substr(logged, log.find('\n', logged) - logged)));
         check(has(service, "started: not by a service that can be told"), "service: not started by the task, no terminal: " + service);
 #endif
         check(log.rfind("(the last 500 lines)\n", 0) == 0 && std::count(log.begin(), log.end(), '\n') == 500 && has(log, "old line 399")
