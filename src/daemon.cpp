@@ -2059,7 +2059,11 @@ private:
         versionsRead_ = Clock::now();
         for (auto &backend : backends_)
             if (backend->installedHere()) {
-                backend->refreshVersion();
+                // A version that comes after a `welcome` went out is sent when it is news.
+                backend->refreshVersion([this, probed = backend.get(), version = backend->installed(), here = backend->installedHere()] {
+                    if (probed->installed() != version || probed->installedHere() != here)
+                        broadcast(assistantsMessage());
+                });
                 backend->refreshLogin([this](bool changed) {
                     if (changed)
                         broadcast(assistantsMessage());

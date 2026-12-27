@@ -42,8 +42,13 @@ int main(int argc, char **argv)
     check(welcome.value("effort", false) && assistants[0].value("efforts", json()) == json({"low", "medium", "high", "xhigh", "max"})
               && assistants[1].value("efforts", json()) == json({"minimal", "low", "medium", "high", "xhigh"}) && !assistants[2].contains("efforts"),
           "welcome announces effort and lists the levels of Claude Code and Codex: " + welcome.dump());
-    check(welcome.value("installed", json()) == json({{"claude", "1.0.0"}, {"codex", "5.5.5"}, {"kimi", "2.4.1"}}),
-          "welcome.installed: " + welcome.value("installed", json()).dump());
+    // A version the probe had not read by then comes with an `assistants` message.
+    const json versions = {{"claude", "1.0.0"}, {"codex", "5.5.5"}, {"kimi", "2.4.1"}};
+    json installed = welcome.value("installed", json::object());
+    if (installed.size() < versions.size())
+        installed = a.next("assistants", [&](const json &m) { return m.value("installed", json()) == versions; }, 15000)
+                        .value("installed", installed);
+    check(installed == versions, "welcome.installed: " + installed.dump());
     const json skill = welcome.value("skill", json());
     check(skill.value("name", "") == "pvai" && skill.value("summary", "").rfind("pvai skill: ", 0) == 0 && skill["targets"].size() == 2
               && skill["targets"][0].contains("path") && skill["targets"][0].value("status", "") != "",
