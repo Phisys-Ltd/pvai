@@ -165,7 +165,11 @@ step check
 // and %LOCALAPPDATA%, as cmd.exe reads a batch file in the OEM code page, and
 // spawnChild() (process_win.cpp) knows it by these lines and starts Node
 // itself. Keep the two in step. curl.exe is System32's; PVAI_INSTALL_TOOLS_DIR
-// in the daemon's environment names another folder (the tests only). ASCII only: 5.1 reads the file as such.
+// in the daemon's environment names another folder (the tests only).
+// Kimi Code on Windows needs Git for Windows: without its bash.exe the script
+// stops before it loads anything. PVAI_INSTALL_GIT_ROOTS (';' between them)
+// replaces the two Git folders under Program Files (the tests only).
+// ASCII only: 5.1 reads the file as such.
 const char *const kInstallPs = R"PS(param([string]$Assistant)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -186,6 +190,51 @@ function New-Temp() {
     $null = [IO.Directory]::CreateDirectory($tmp)
     # Relative names in there: curl.exe and tar.exe take no character outside the ANSI code page.
     Set-Location -LiteralPath $tmp
+}
+
+# Kimi Code on Windows runs its commands in Git Bash and does not start without it. True when bash.exe is
+# where Kimi Code (2.11.1) looks: KIMI_SHELL_PATH, beside each git.exe on the PATH and where that one's
+# --exec-path points, then the usual folders.
+function Find-GitBash {
+    function Under($root) {
+        foreach ($sub in 'bin\bash.exe', 'usr\bin\bash.exe') {
+            if ([IO.File]::Exists($root.TrimEnd('\') + '\' + $sub)) { return $true }
+        }
+        return $false
+    }
+    $own = "$env:KIMI_SHELL_PATH".Trim()
+    if ($own -and [IO.File]::Exists($own)) { return $true }
+    foreach ($entry in "$env:PATH".Split(';')) {
+        $dir = $entry.Trim().Replace('/', '\')
+        if ($dir -notmatch '^(\\|[A-Za-z]:\\)') { continue }
+        $dir = $dir.TrimEnd('\')
+        $git = "$dir\git.exe"
+        if (-not [IO.File]::Exists($git)) { continue }
+        try {
+            if (([IO.Path]::GetFileName($dir) -in 'cmd', 'bin') -and (Under ([IO.Path]::GetDirectoryName($dir)))) { return $true }
+            $exec = "$(@(& $git --exec-path) | Where-Object { "$_".Trim() } | Select-Object -First 1)".Trim().Replace('/', '\')
+            if ($LASTEXITCODE -ne 0 -or -not $exec) { continue }
+            $parts = $exec.Split('\')
+            $root = $null
+            for ($i = $parts.Length - 1; $i -gt 0; $i--) {
+                if ($parts[$i] -in 'mingw32', 'mingw64', 'ucrt64', 'clang64', 'clangarm64') {
+                    $root = $parts[0..($i - 1)] -join '\'
+                    break
+                }
+            }
+            if (-not $root) { $root = [IO.Path]::GetFullPath("$exec\..\..") }
+            if (Under $root) { return $true }
+        } catch {
+            continue
+        }
+    }
+    $roots = @('C:\Program Files\Git', 'C:\Program Files (x86)\Git')
+    if ($env:PVAI_INSTALL_GIT_ROOTS) { $roots = @($env:PVAI_INSTALL_GIT_ROOTS.Split(';')) }
+    if ("$env:LOCALAPPDATA".Trim()) { $roots += "$env:LOCALAPPDATA".Trim().TrimEnd('\') + '\Programs\Git' }
+    foreach ($root in $roots) {
+        if ($root -and (Under $root)) { return $true }
+    }
+    return $false
 }
 
 switch ($Assistant) {
@@ -217,6 +266,11 @@ exit $LASTEXITCODE
     }
     { $_ -eq 'codex' -or $_ -eq 'kimi' } {
         if ($Assistant -eq 'kimi') {
+            # Before anything is loaded: there is no use in an install that cannot start.
+            if (-not (Find-GitBash)) {
+                Say 'Kimi Code needs Git for Windows (Git Bash), which is not installed: https://git-scm.com/downloads/win'
+                exit 1
+            }
             $need = [version]'22.19.0'
             $package = '@moonshot-ai/kimi-code'
         } else {

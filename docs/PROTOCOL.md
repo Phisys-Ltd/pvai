@@ -2734,7 +2734,9 @@ one task per assistant at a time.
   `%USERPROFILE%\.local\bin\codex.cmd` or `kimi.cmd`; pvai knows it by
   its lines and starts its Node with the package's program itself, without
   cmd.exe, also for `--version`. pvai looks in that folder whatever its
-  `PATH` is, and does not change the `PATH`. A group policy that forbids
+  `PATH` is, and does not change the `PATH`. Kimi Code on Windows needs
+  Git for Windows (Git Bash): without it the install says so and stops,
+  before it loads anything. A group policy that forbids
   PowerShell scripts fails the install with a message that says so. A
   timeout or the daemon stopping ends the whole process tree (a job
   object).

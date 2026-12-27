@@ -185,6 +185,10 @@ int fake(int argc, char **argv)
         std::puts("1.2.3 (Claude Code)");
         return 0;
     }
+    if (name == L"git.exe" && argc == 2 && std::string(argv[1]) == "--exec-path") {
+        std::printf("%s\n", readBytes(program.parent_path() / "exec-path").c_str());
+        return 0;
+    }
     if (name == L"node.exe")
         return fakeNode(program.parent_path(), argc, argv);
     if (name != L"curl.exe")
@@ -273,6 +277,7 @@ void nodeTests(const std::string &home, const std::string &fakes, const std::wst
 {
     const std::string data = home + "/data/pvai";
     const std::string bin = home + "/.local/bin";
+    const std::string local = home + "/AppData/Local";
     const char *cpu = std::getenv("PROCESSOR_ARCHITECTURE");
     const std::string folder = std::string("node-v22.99.0-win-") + (cpu && std::string(cpu) == "ARM64" ? "arm64" : "x64");
     auto file = [](const std::string &path, const std::string &text) {
@@ -310,6 +315,12 @@ void nodeTests(const std::string &home, const std::string &fakes, const std::wst
     auto downloaded = [&] { return fs::exists(widePath(data + "/" + folder + "/node.exe")); };
     const std::string own = "%USERPROFILE%\\data\\pvai\\" + folder + "\\node.exe";
 
+    // Kimi Code asks for Git Bash. KIMI_SHELL_PATH names a fake one, so that the cases below do not depend on
+    // this machine's Git; those of Git Bash take it away.
+    file(fakes + "/bash/bash.exe", "");
+    ::setenv("KIMI_SHELL_PATH", (fakes + "/bash/bash.exe").c_str(), 1);
+    ::setenv("PVAI_INSTALL_GIT_ROOTS", (home + "/no-git").c_str(), 1); // instead of those under Program Files
+
     // The system's Node is too old: Node 22 is downloaded, with percent.
     systemNode("v1.0.0");
     for (const std::string &name : {std::string("codex"), std::string("kimi")}) {
@@ -346,6 +357,73 @@ void nodeTests(const std::string &home, const std::string &fakes, const std::wst
         const std::vector<json> events = install("kimi");
         checkPlan(events, {{"node", 20}, {"npm", 40}, {"check", 3}}, "node");
         check(endsWith(events, "done") && installed("kimi", own), "Node 22.0 is too old for kimi" + dump(events));
+    }
+
+    // Kimi Code and Git Bash. The PATH without the folders that have a git.exe.
+    {
+        const std::string before = std::getenv("PATH");
+        std::string without;
+        std::istringstream entries(before);
+        for (std::string entry; std::getline(entries, entry, ';');)
+            if (!entry.empty() && !fs::exists(widePath(entry + "/git.exe")))
+                without += entry + ";";
+        ::setenv("PATH", without.c_str(), 1);
+        ::setenv("KIMI_SHELL_PATH", (home + "/none/bash.exe").c_str(), 1); // set, but not there
+        const std::string needs =
+            "Kimi Code needs Git for Windows (Git Bash), which is not installed: https://git-scm.com/downloads/win";
+        systemNode("v1.0.0");
+        reset();
+        {
+            const std::vector<json> events = install("kimi");
+            check(endsWith(events, "failed") && events.back().value("error", "") == needs,
+                  "without Git Bash kimi fails and says what is missing" + dump(events));
+            check(std::all_of(events.begin(), events.end(), [](const json &e) { return noNumbers(e) && stepOf(e).empty(); }),
+                  "at once: no plan and no step" + dump(events));
+            check(!fs::exists(widePath(fakes + "/curl.calls")) && !downloaded() && !fs::exists(widePath(bin + "/kimi.cmd")),
+                  "and nothing is loaded or installed");
+        }
+        systemNode("v22.99.0"); // from here on no download is needed
+        check(endsWith(install("codex"), "done"), "codex does not ask for Git Bash");
+        auto proceeds = [&](const std::string &how) {
+            reset();
+            const std::vector<json> events = install("kimi");
+            checkPlan(events, {{"npm", 40}, {"check", 3}}, "");
+            check(endsWith(events, "done") && installed("kimi", "%USERPROFILE%\\fake\\node.exe"),
+                  "kimi installs: " + how + dump(events));
+        };
+        ::setenv("KIMI_SHELL_PATH", (fakes + "/bash/bash.exe").c_str(), 1);
+        proceeds("KIMI_SHELL_PATH");
+        ::unsetenv("KIMI_SHELL_PATH");
+
+        // git.exe on the PATH, in cmd beside bin\bash.exe.
+        const std::string git = home + "/portable";
+        file(git + "/bin/bash.exe", "");
+        fs::create_directories(widePath(git + "/cmd"));
+        fs::copy_file(fs::path(self), widePath(git + "/cmd/git.exe"));
+        ::setenv("PATH", (git + "/cmd;" + without).c_str(), 1);
+        proceeds("git.exe on the PATH");
+
+        // A git.exe elsewhere (a shim): its --exec-path says where Git is.
+        const std::string shim = home + "/shim";
+        const std::string other = home + "/other-git";
+        fs::create_directories(widePath(shim));
+        fs::copy_file(fs::path(self), widePath(shim + "/git.exe"));
+        file(shim + "/exec-path", other + "/mingw64/libexec/git-core");
+        ::setenv("PATH", (shim + ";" + without).c_str(), 1);
+        reset();
+        {
+            const std::vector<json> events = install("kimi");
+            check(endsWith(events, "failed") && events.back().value("error", "") == needs, "a git.exe without a bash.exe" + dump(events));
+        }
+        file(other + "/usr/bin/bash.exe", "");
+        proceeds("where git --exec-path points");
+
+        ::setenv("PATH", without.c_str(), 1);
+        file(local + "/Programs/Git/bin/bash.exe", "");
+        proceeds("Git for one user");
+        fs::remove_all(widePath(local + "/Programs"));
+        ::setenv("PATH", before.c_str(), 1);
+        ::setenv("KIMI_SHELL_PATH", (fakes + "/bash/bash.exe").c_str(), 1);
     }
 
     // The size cannot be learned: no percent.
