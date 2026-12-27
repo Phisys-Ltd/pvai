@@ -4,5 +4,5 @@ contact_links:
     url: https://github.com/Phisys-Ltd/pvai/security/advisories/new
     about: Report it privately, not as an issue.
   - name: PhiVoice AI app (not pvai itself)
-    url: https://phisys.com/app/support
+    url: https://phisys.com/support
     about: Questions and problems with the app.
