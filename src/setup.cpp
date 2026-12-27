@@ -152,12 +152,20 @@ step check
 "$HOME/.local/bin/$a" --version
 )SH";
 #else
-// Windows: the same marker lines from a PowerShell script (Windows PowerShell
-// 5.1, which every Windows has). Written to <data>/install/<assistant>.ps1 and
-// run from there, so $PSScriptRoot is the install folder. For claude: the
-// official installer, to a file first, then run by a PowerShell of its own;
-// it installs %USERPROFILE%\.local\bin\claude.exe. Codex and Kimi Code cannot
-// be installed on Windows yet. ASCII only: 5.1 reads the file as such.
+// Windows: the same steps and marker lines from a PowerShell script (Windows
+// PowerShell 5.1, which every Windows has). Written to
+// <data>/install/<assistant>.ps1, fresh each time, run from there and removed
+// with its folder <data>/t/<assistant> when the task ends. For claude: the
+// official installer, to a file first, then run by a PowerShell of its own
+// with TLS 1.2 switched on (the installer loads with Invoke-WebRequest); it
+// installs %USERPROFILE%\.local\bin\claude.exe. For codex and kimi: npm into a prefix
+// of their own, <data>/n/<name> (short, for the 260 character limit), with a Node as above (a zip, unpacked by
+// the system's tar.exe); the launcher %USERPROFILE%\.local\bin\<name>.cmd starts
+// the package's program with that Node. It names the folders by %USERPROFILE%
+// and %LOCALAPPDATA%, as cmd.exe reads a batch file in the OEM code page, and
+// spawnChild() (process_win.cpp) knows it by these lines and starts Node
+// itself. Keep the two in step. curl.exe is System32's; PVAI_INSTALL_TOOLS_DIR
+// in the daemon's environment names another folder (the tests only). ASCII only: 5.1 reads the file as such.
 const char *const kInstallPs = R"PS(param([string]$Assistant)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -166,35 +174,192 @@ $env:PSModulePath = "$PSHOME\Modules"
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 function Say($text) { [Console]::Out.WriteLine($text) }
 trap { Say $_.Exception.Message; exit 1 }
+# pvai's data folder: this script is in its install folder.
+$data = Split-Path -Parent $PSScriptRoot
+$tools = $env:PVAI_INSTALL_TOOLS_DIR
+if (-not $tools) { $tools = "$env:SystemRoot\System32" }
+$curl = Join-Path $tools 'curl.exe'
+$tmp = Join-Path $data "t\$Assistant"
+function New-Temp() {
+    # Emptied first: a run that was ended may have left something.
+    if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force }
+    $null = [IO.Directory]::CreateDirectory($tmp)
+    # Relative names in there: curl.exe and tar.exe take no character outside the ANSI code page.
+    Set-Location -LiteralPath $tmp
+}
 
 switch ($Assistant) {
     'claude' {
         Say 'pvai-steps: download check'
         Say 'pvai-step: download'
-        # A folder of its own, emptied first: a cancelled run leaves it behind.
-        $tmp = Join-Path $PSScriptRoot "$Assistant-tmp"
-        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force }
-        $null = [IO.Directory]::CreateDirectory($tmp)
-        # Relative names in there: curl.exe takes no character outside the ANSI code page.
-        Set-Location -LiteralPath $tmp
+        New-Temp
         # To a file first, then run: never half a script.
-        & curl.exe -fsSL https://claude.ai/install.ps1 -o install.ps1
+        & $curl -fsSL https://claude.ai/install.ps1 -o install.ps1
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         $script = Join-Path $tmp 'install.ps1'
         if (-not (Test-Path -LiteralPath $script) -or (Get-Item -LiteralPath $script).Length -eq 0) {
             Say 'the installer download is empty'
             exit 1
         }
-        & "$PSHOME\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script
+        # Windows PowerShell 5.1 may not offer TLS 1.2 by itself: set it in the process that runs the installer.
+        $run = @'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+$global:LASTEXITCODE = 0
+try { & "$PSScriptRoot\install.ps1" } catch { [Console]::Out.WriteLine($_.Exception.Message); exit 1 }
+exit $LASTEXITCODE
+'@
+        [IO.File]::WriteAllText((Join-Path $tmp 'run.ps1'), $run, [Text.Encoding]::ASCII)
+        & "$PSHOME\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $tmp 'run.ps1')
         $code = $LASTEXITCODE
-        Set-Location -LiteralPath $PSScriptRoot
-        Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
         if ($code -ne 0) { exit $code }
         $program = Join-Path $env:USERPROFILE '.local\bin\claude.exe'
     }
     { $_ -eq 'codex' -or $_ -eq 'kimi' } {
-        Say "installing $Assistant from the app is not supported on Windows yet"
-        exit 1
+        if ($Assistant -eq 'kimi') {
+            $need = [version]'22.19.0'
+            $package = '@moonshot-ai/kimi-code'
+        } else {
+            $need = [version]'20.0.0'
+            $package = '@openai/codex'
+        }
+        # A path as the launcher writes it, or nothing when a batch file cannot name it.
+        function Batch($path) {
+            $path = [IO.Path]::GetFullPath($path)
+            foreach ($name in 'LOCALAPPDATA', 'USERPROFILE') {
+                $root = [Environment]::GetEnvironmentVariable($name)
+                if (-not $root) { continue }
+                $root = [IO.Path]::GetFullPath($root).TrimEnd('\') + '\'
+                if ($path.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) {
+                    $rest = $path.Substring($root.Length)
+                    if ($rest -match '[^\x20-\x7E]|%') { return $null }
+                    return "%$name%\$rest"
+                }
+            }
+            if ($path -match '[^\x20-\x7E]|%') { return $null }
+            return $path
+        }
+        function Fits($exe) {
+            if (-not (Batch $exe)) { return $false }
+            try {
+                $v = (& $exe -v) -replace '^v', '' -replace '-.*$', ''
+                return ($LASTEXITCODE -eq 0 -and [version]$v -ge $need)
+            } catch {
+                return $false
+            }
+        }
+        function Invoke-Curl {
+            & $curl @args
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+        $node = $null
+        $candidates = @()
+        if (Test-Path -LiteralPath $data) {
+            $candidates += @(Get-ChildItem -LiteralPath $data -Directory -Filter 'node-v22*' | Sort-Object Name -Descending |
+                ForEach-Object { Join-Path $_.FullName 'node.exe' })
+        }
+        $found = Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($found) { $candidates += $found.Source }
+        foreach ($c in $candidates) {
+            if ((Test-Path -LiteralPath $c) -and (Fits $c)) { $node = $c; break }
+        }
+        if ($node) {
+            Say 'pvai-steps: npm check'
+        } else {
+            Say 'pvai-steps: node npm check'
+            Say 'pvai-step: node'
+            # The machine's own architecture, also when this process is an emulated one.
+            $cpu = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' -ErrorAction SilentlyContinue).PROCESSOR_ARCHITECTURE
+            if (-not $cpu) { $cpu = $env:PROCESSOR_ARCHITEW6432 }
+            if (-not $cpu) { $cpu = $env:PROCESSOR_ARCHITECTURE }
+            if ($cpu -eq 'AMD64') { $arch = 'x64' } elseif ($cpu -eq 'ARM64') { $arch = 'arm64' } else { Say "no Node for $cpu"; exit 1 }
+            $base = 'https://nodejs.org/dist/latest-v22.x'
+            New-Temp
+            Invoke-Curl -fsSL "$base/SHASUMS256.txt" -o SHASUMS256.txt
+            $sum = $null
+            foreach ($line in Get-Content -LiteralPath (Join-Path $tmp 'SHASUMS256.txt')) {
+                if ($line -cmatch "^([0-9a-f]{64})  (node-v22\.[0-9.]+-win-$arch\.zip)$") {
+                    $sum = $Matches[1]
+                    $file = $Matches[2]
+                    break
+                }
+            }
+            if (-not $sum) { Say "no Node 22 for win-$arch"; exit 1 }
+            Say "downloading $file"
+            $size = [long]0
+            foreach ($line in @(& $curl -fsLI --max-time 20 "$base/$file")) {
+                if ($line -match '^HTTP/') { $size = [long]0 }
+                elseif ($line -match '^content-length:\s*([1-9][0-9]{0,11})\s*$') { $size = [long]$Matches[1] }
+            }
+            $zip = Join-Path $tmp $file
+            if ($size -eq 0) {
+                Invoke-Curl -fsSL "$base/$file" -o $file
+            } else {
+                $info = New-Object System.Diagnostics.ProcessStartInfo
+                $info.FileName = $curl
+                $info.Arguments = "-fsSL `"$base/$file`" -o `"$file`""
+                $info.WorkingDirectory = $tmp
+                $info.UseShellExecute = $false
+                $process = [System.Diagnostics.Process]::Start($info)
+                $last = -1
+                while (-not $process.WaitForExit(500)) {
+                    # Opened to read the length: the folder's entry of a growing file is behind.
+                    try {
+                        $stream = [IO.File]::Open($zip, 'Open', 'Read', 'ReadWrite, Delete')
+                        $length = $stream.Length
+                        $stream.Close()
+                    } catch {
+                        continue
+                    }
+                    $percent = [int][Math]::Min(100, [Math]::Floor($length * 100 / $size))
+                    if ($percent -ne $last) { Say "pvai-percent: $percent"; $last = $percent }
+                }
+                if ($process.ExitCode -ne 0) { exit $process.ExitCode }
+                if ($last -ne 100) { Say 'pvai-percent: 100' }
+            }
+            if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLower() -cne $sum) {
+                Say "checksum mismatch for $file"
+                exit 1
+            }
+            & "$env:SystemRoot\System32\tar.exe" -xf $file
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            # Unpacked beside, then moved: never half a Node under the name that is looked for.
+            $name = $file -replace '\.zip$', ''
+            $dir = Join-Path $data $name
+            if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+            Move-Item -LiteralPath (Join-Path $tmp $name) -Destination $dir
+            $node = Join-Path $dir 'node.exe'
+        }
+        $node = [IO.Path]::GetFullPath($node)
+        $nodeDir = Split-Path -Parent $node
+        Say 'pvai-step: npm'
+        Set-Location -LiteralPath $PSScriptRoot
+        $env:PATH = "$nodeDir;$env:PATH"
+        $prefix = [IO.Path]::GetFullPath((Join-Path $data "n\$Assistant"))
+        $npm = Join-Path $nodeDir 'node_modules\npm\bin\npm-cli.js'
+        if (Test-Path -LiteralPath $npm) {
+            & $node $npm install -g --prefix $prefix $package
+        } else {
+            $found = Get-Command npm.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $found) { Say "the Node in $nodeDir has no npm"; exit 1 }
+            & $found.Source install -g --prefix $prefix $package
+        }
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        # The launcher: what the package's package.json names as its program.
+        $root = Join-Path $prefix ('node_modules\' + $package.Replace('/', '\'))
+        $bin = (Get-Content -LiteralPath (Join-Path $root 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json).bin
+        if ($bin -isnot [string]) { $bin = $bin.$Assistant }
+        if (-not $bin) { Say "$package has no program $Assistant"; exit 1 }
+        $entry = [IO.Path]::GetFullPath((Join-Path $root $bin))
+        if (-not (Test-Path -LiteralPath $entry)) { Say "$package has no $bin"; exit 1 }
+        $from = Batch $nodeDir
+        $to = Batch $entry
+        if (-not $from -or -not $to) { Say "a batch file cannot name $entry"; exit 1 }
+        $binDir = Join-Path $env:USERPROFILE '.local\bin'
+        $null = [IO.Directory]::CreateDirectory($binDir)
+        $program = Join-Path $binDir "$Assistant.cmd"
+        $text = "@echo off`r`nrem pvai-launcher`r`nsetlocal`r`nset `"PATH=$from;%PATH%`"`r`n`"$from\node.exe`" `"$to`" %*`r`n"
+        [IO.File]::WriteAllText($program, $text, [Text.Encoding]::ASCII)
     }
     default {
         Say "unknown assistant $Assistant"
@@ -225,8 +390,8 @@ std::string dataDir()
 }
 
 // The command that runs `script` (written to a file first) for `assistant`;
-// empty when the file cannot be written.
-std::vector<std::string> installCommand(const std::string &assistant, const std::string &script)
+// empty when the file cannot be written. `scratch`: what to remove afterwards.
+std::vector<std::string> installCommand(const std::string &assistant, const std::string &script, std::vector<std::string> &scratch)
 {
     const std::string data = dataDir();
     wchar_t system[MAX_PATH];
@@ -238,8 +403,28 @@ std::vector<std::string> installCommand(const std::string &assistant, const std:
     // With a byte order mark: without one 5.1 reads UTF-8 as the ANSI code page.
     if (ec || writeAtomically(file, "\xEF\xBB\xBF" + script) != Written::Ok)
         return {};
+    scratch = {file, data + "/t/" + assistant};
     return {sys::slashes(sys::narrow(system)) + "/WindowsPowerShell/v1.0/powershell.exe",
             "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file, assistant};
+}
+
+// PowerShell reports what keeps it from running a script in the console's OEM
+// code page: such a line as UTF-8.
+std::string fromOem(const std::string &line)
+{
+    if (line.empty() || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, line.data(), static_cast<int>(line.size()), nullptr, 0) > 0)
+        return line;
+    std::wstring wide(line.size(), L'\0');
+    wide.resize(MultiByteToWideChar(CP_OEMCP, 0, line.data(), static_cast<int>(line.size()), wide.data(), static_cast<int>(wide.size())));
+    return sys::narrow(wide);
+}
+
+void removeAll(const std::vector<std::string> &paths)
+{
+    for (const std::string &path : paths) {
+        std::error_code ec;
+        std::filesystem::remove_all(std::filesystem::path(sys::widen(path)), ec);
+    }
 }
 #endif
 
@@ -388,6 +573,9 @@ Setup::~Setup()
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
+#ifdef _WIN32
+        removeAll(task.scratch);
+#endif
     }
 }
 
@@ -403,10 +591,14 @@ std::string Setup::install(const std::string &assistant, const json &ref)
     task.ref = ref;
     task.until = Clock::now() + kInstallTime;
 #ifdef _WIN32
-    const std::vector<std::string> argv = installCommand(assistant, script);
+    std::vector<std::string> scratch;
+    const std::vector<std::string> argv = installCommand(assistant, script, scratch);
     if (argv.empty())
         return "cannot-start";
+    task.scratch = scratch;
     spawn(assistant, std::move(task), argv, false);
+    if (!tasks_.count(assistant))
+        removeAll(scratch);
 #else
     spawn(assistant, std::move(task), {"/bin/sh", "-c", script, "pvai-install", assistant}, false);
 #endif
@@ -623,12 +815,21 @@ void Setup::finishNatural(const std::string &assistant, int status)
         why = "setup-token failed";
     }
     task.output.clear();
+#ifdef _WIN32
+    // Blocked before the script's first step: say that instead of PowerShell's last line.
+    if (task.blocked && task.step.empty() && status != 0)
+        why = "a group policy forbids running PowerShell scripts (execution policy)";
+#endif
     end(assistant, status, why);
 }
 
 void Setup::line(const std::string &assistant, Task &task, const std::string &text)
 {
+#ifdef _WIN32
+    const std::string clean = fromOem(trim(text));
+#else
     const std::string clean = trim(text);
+#endif
     if (clean.empty())
         return;
     if (clean.rfind(kSteps, 0) == 0) {
@@ -654,6 +855,12 @@ void Setup::line(const std::string &assistant, Task &task, const std::string &te
         event(assistant, task, "running");
         return;
     }
+#ifdef _WIN32
+    // What PowerShell says when a policy lets it run no script file (-ExecutionPolicy
+    // does not beat a group policy). The message is translated, these words are not.
+    if (clean.find("FullyQualifiedErrorId : UnauthorizedAccess") != std::string::npos || clean.find("about_Execution_Policies") != std::string::npos)
+        task.blocked = true;
+#endif
     task.last = cut(clean, 300);
     event(assistant, task, "running");
 }
@@ -711,6 +918,9 @@ void Setup::end(const std::string &assistant, int status, const std::string &why
     Task task = std::move(it->second);
     tasks_.erase(it);
     sys::close(task.fd);
+#ifdef _WIN32
+    removeAll(task.scratch);
+#endif
     const bool ok = status == 0;
     std::string error;
     if (!ok)

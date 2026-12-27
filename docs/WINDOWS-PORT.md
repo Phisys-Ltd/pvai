@@ -6,8 +6,8 @@ must not change.
 
 First scope: Claude Code (`pvai run`, hooks, daemon sessions, `pvai attach`)
 and the app connections (local TCP 7470, direct TLS 7471, pairing, mDNS).
-Codex and Kimi come later; on Windows they are compiled but report
-"not supported on this platform" until then.
+Codex and Kimi: installing them from the app is supported (PROTOCOL.md,
+"Install and login"); sessions: see the measurement on Windows, still open.
 
 ## Build (Windows)
 

@@ -10,6 +10,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwctype>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -135,6 +137,63 @@ std::wstring commandLine(const std::string &program, const std::vector<std::stri
         appendQuoted(line, sys::widen(argv[i]));
     }
     return line;
+}
+
+// A launcher that pvai's install wrote for Codex or Kimi Code (setup.cpp): Node
+// is started itself, so that no cmd.exe stands between (an argument may then
+// hold a line break, and ending the process ends Node). Taken only when the
+// file is exactly these five lines and both Node and the program are there;
+// anything else runs through cmd.exe like every batch file. Its lines:
+//   @echo off / rem pvai-launcher / setlocal / set "PATH=<node's folder>;%PATH%"
+//   / "<node.exe>" "<program.js>" %*
+void unwrapLauncher(std::string &program, ChildOptions &options)
+{
+    if (!endsWithNoCase(program, ".cmd"))
+        return;
+    std::ifstream in(std::filesystem::path(sys::widen(program)), std::ios::binary);
+    std::string lines[5];
+    for (auto &line : lines) {
+        std::getline(in, line);
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+    }
+    if (!in || lines[0] != "@echo off" || lines[1] != "rem pvai-launcher" || lines[2] != "setlocal" || in.peek() != EOF)
+        return;
+    auto expanded = [](const std::string &text) {
+        const std::wstring wide = sys::widen(text);
+        std::wstring out(32768, L'\0');
+        const DWORD n = ExpandEnvironmentStringsW(wide.c_str(), out.data(), static_cast<DWORD>(out.size()));
+        out.resize(n > 0 && n <= out.size() ? n - 1 : 0);
+        return sys::narrow(out);
+    };
+    const std::string set = "set \"PATH=", rest = ";%PATH%\"", &last = lines[4];
+    const auto middle = last.find("\" \"");
+    const auto end = last.rfind("\" %*");
+    if (lines[3].size() <= set.size() + rest.size() || lines[3].rfind(set, 0) != 0 || last.rfind('"', 0) != 0
+        || middle == std::string::npos || end == std::string::npos || end < middle + 3)
+        return;
+    const std::string folder = expanded(lines[3].substr(set.size(), lines[3].size() - set.size() - rest.size()));
+    const std::string node = expanded(last.substr(1, middle - 1));
+    const std::string script = expanded(last.substr(middle + 3, end - middle - 3));
+    if (end + 4 != last.size())
+        return;
+    for (const std::string &file : {node, script}) {
+        const DWORD found = GetFileAttributesW(sys::widen(file).c_str());
+        if (found == INVALID_FILE_ATTRIBUTES || (found & FILE_ATTRIBUTE_DIRECTORY))
+            return;
+    }
+    std::string path;
+    for (const auto &[name, value] : options.env)
+        if (_stricmp(name.c_str(), "PATH") == 0)
+            path = value;
+    if (path.empty())
+        if (const wchar_t *ours = _wgetenv(L"PATH"))
+            path = sys::narrow(ours);
+    std::erase_if(options.env, [](const auto &entry) { return _stricmp(entry.first.c_str(), "PATH") == 0; });
+    options.env.emplace_back("PATH", folder + ";" + path);
+    program = node;
+    options.argv.erase(options.argv.begin());
+    options.argv.insert(options.argv.begin(), {node, script});
 }
 
 bool dropped(const std::wstring &name)
@@ -475,13 +534,15 @@ pid_t spawnPty(const ChildOptions &options, const std::string &program, std::wst
 
 } // namespace
 
-pid_t spawnChild(const ChildOptions &options)
+pid_t spawnChild(const ChildOptions &given)
 {
-    if (options.argv.empty()) {
+    if (given.argv.empty()) {
         errno = EINVAL;
         return -1;
     }
-    const std::string program = resolveProgram(options.exe.empty() ? options.argv.at(0) : options.exe, options.search);
+    ChildOptions options = given;
+    std::string program = resolveProgram(options.exe.empty() ? options.argv.at(0) : options.exe, options.search);
+    unwrapLauncher(program, options);
     std::wstring application;
     // A line break ends cmd's command line: what follows it cannot be passed
     // to a batch file.

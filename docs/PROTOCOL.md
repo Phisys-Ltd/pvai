@@ -2718,6 +2718,22 @@ one task per assistant at a time.
   then `done` or `failed`), at most 15 minutes. Then `assistants` with the
   new `installed`. Since 0.16.0 they also say how far the install is, see
   "Install progress".
+  On Windows (since 0.16.0) the same events come from a PowerShell script
+  (Windows PowerShell 5.1), everything in the user's profile and without
+  administrator rights. Claude Code comes from
+  `https://claude.ai/install.ps1` (downloaded to a file, then run with
+  TLS 1.2), into `%USERPROFILE%\.local\bin\claude.exe`. Codex and Kimi
+  Code come from npm into `%LOCALAPPDATA%\pvai\n\<name>`, with the
+  system's Node when it is new enough, else the Node 22 zip from
+  nodejs.org for x64 or ARM64, checked and unpacked into
+  `%LOCALAPPDATA%\pvai\`. Their launcher is
+  `%USERPROFILE%\.local\bin\codex.cmd` or `kimi.cmd`; pvai knows it by
+  its lines and starts its Node with the package's program itself, without
+  cmd.exe, also for `--version`. pvai looks in that folder whatever its
+  `PATH` is, and does not change the `PATH`. A group policy that forbids
+  PowerShell scripts fails the install with a message that says so. A
+  timeout or the daemon stopping ends the whole process tree (a job
+  object).
 - `{"type": "login", "ref", "assistant"}` (`rejected`: `unknown-assistant`,
   `not-installed`, `busy`) runs the assistant's own login in a
   pseudo-terminal, without a browser on the host, and reads link and code

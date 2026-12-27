@@ -1,6 +1,7 @@
 // The progress of an install: the plan, step, percent and expected time on the `install` events, and the real
 // install script with a fake curl, node and npm (no network). On Windows the PowerShell script with a fake
-// curl.exe and installer: this program, copied under the fakes' names.
+// curl.exe, installer and node.exe: this program, copied under the fakes' names. The launcher of codex and kimi
+// is started by spawnChild and through cmd.exe.
 //
 // usage: pvai-setup-test
 #include "setup.h"
@@ -125,6 +126,50 @@ fs::path widePath(const std::string &path)
     return fs::path(sys::widen(path));
 }
 
+
+std::string readBytes(const fs::path &path)
+{
+    std::ifstream in(path, std::ios::binary);
+    return std::string{std::istreambuf_iterator<char>(in), {}};
+}
+
+// node.exe: its version from the file beside it; npm-cli.js writes a package whose program it runs itself.
+int fakeNode(const fs::path &dir, int argc, char **argv)
+{
+    if (argc == 2 && std::string(argv[1]) == "-v") {
+        std::printf("%s\n", readBytes(dir / "version").c_str());
+        return 0;
+    }
+    if (argc < 2)
+        return 2;
+    if (fs::path(argv[1]).filename() == "npm-cli.js") {
+        if (argc != 7 || std::string(argv[2]) != "install")
+            return 2;
+        const std::string package = argv[6];
+        const std::string name = package == "@openai/codex" ? "codex" : "kimi";
+        const fs::path root = widePath(argv[5]) / "node_modules" / package;
+        fs::create_directories(root / "bin");
+        std::ofstream(root / "package.json") << json{{"name", package}, {"bin", {{name, "bin/" + name + ".js"}}}}.dump();
+        std::ofstream(root / "bin" / (name + ".js")) << "";
+        std::puts("added 1 package");
+        return 0;
+    }
+    // A program of a package.
+    const std::string name = fs::path(argv[1]).stem().string();
+    if (argc == 3 && std::string(argv[2]) == "--version") {
+        std::printf("%s 9.9.9\n", name.c_str());
+        return 0;
+    }
+    if (argc >= 4 && std::string(argv[2]) == "--dump") {
+        json seen = {{"args", json::array()}, {"path", std::getenv("PATH")}};
+        for (int i = 4; i < argc; ++i)
+            seen["args"].push_back(argv[i]);
+        std::ofstream(widePath(argv[3]), std::ios::binary) << seen.dump();
+        return 0;
+    }
+    return 2;
+}
+
 // What this program does under a fake's name; -1: it is the test.
 int fake(int argc, char **argv)
 {
@@ -140,18 +185,50 @@ int fake(int argc, char **argv)
         std::puts("1.2.3 (Claude Code)");
         return 0;
     }
+    if (name == L"node.exe")
+        return fakeNode(program.parent_path(), argc, argv);
     if (name != L"curl.exe")
         return -1;
     const fs::path dir = program.parent_path();
     std::string url, out;
+    bool head = false;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "-o" && i + 1 < argc)
             out = argv[++i];
+        else if (arg == "--max-time")
+            ++i;
         else if (arg.rfind("-", 0) != 0)
             url = arg;
+        else if (arg.find('I') != std::string::npos)
+            head = true;
     }
-    std::ofstream(dir / "curl.calls", std::ios::app) << url << "\n";
+    std::ofstream(dir / "curl.calls", std::ios::app) << url << (head ? " HEAD" : "") << "\n";
+    const std::string base = "https://nodejs.org/dist/latest-v22.x/";
+    if (url == base + "SHASUMS256.txt" && !out.empty()) {
+        std::ofstream(widePath(out), std::ios::binary) << readBytes(dir / "SHASUMS256.txt");
+        return 0;
+    }
+    if (url.rfind(base + "node-v22.99.0-win-", 0) == 0) {
+        const std::string zip = readBytes(dir / "node.zip");
+        if (head) {
+            if (fs::exists(dir / "head.fail"))
+                return 22;
+            std::printf("HTTP/2 302\ncontent-length: 0\n\nHTTP/2 200\nContent-Length: %zu\n\n", zip.size());
+            return 0;
+        }
+        // In four pieces, slower than the script looks.
+        std::ofstream to(widePath(out), std::ios::binary);
+        for (std::size_t i = 0, piece = zip.size() / 4 + 1; i < 4; ++i) {
+            to << zip.substr(std::min(i * piece, zip.size()), piece) << std::flush;
+            if (fs::exists(dir / "get.fail")) {
+                std::fputs("curl: (56) Recv failure: Connection was reset\n", stderr);
+                return 56;
+            }
+            Sleep(800);
+        }
+        return 0;
+    }
     if (url != "https://claude.ai/install.ps1" || out.empty())
         return 22;
     std::ifstream in(dir / "install.ps1", std::ios::binary);
@@ -164,6 +241,181 @@ int fake(int argc, char **argv)
     }
     to << script;
     return 0;
+}
+
+std::string sha256(const std::string &data)
+{
+    unsigned char digest[EVP_MAX_MD_SIZE];
+    unsigned int size = 0;
+    EVP_Digest(data.data(), data.size(), digest, &size, EVP_sha256(), nullptr);
+    std::string hex;
+    for (unsigned int i = 0; i < size; ++i)
+        hex += {"0123456789abcdef"[digest[i] >> 4], "0123456789abcdef"[digest[i] & 15]};
+    return hex;
+}
+
+// Runs a program to its end; its exit status, -1 when it did not start.
+int run(const std::vector<std::string> &argv, const std::string &cwd)
+{
+    ChildOptions options;
+    options.argv = argv;
+    options.search = true;
+    options.cwd = cwd;
+    const pid_t pid = spawnChild(options);
+    int status = -1;
+    if (pid <= 0 || sys::waitpid(pid, &status, 0) != pid)
+        return -1;
+    return status;
+}
+
+// Codex and Kimi Code: the real script with the fake curl and node.
+void nodeTests(const std::string &home, const std::string &fakes, const std::wstring &self)
+{
+    const std::string data = home + "/data/pvai";
+    const std::string bin = home + "/.local/bin";
+    const char *cpu = std::getenv("PROCESSOR_ARCHITECTURE");
+    const std::string folder = std::string("node-v22.99.0-win-") + (cpu && std::string(cpu) == "ARM64" ? "arm64" : "x64");
+    auto file = [](const std::string &path, const std::string &text) {
+        fs::create_directories(widePath(path).parent_path());
+        std::ofstream(widePath(path), std::ios::binary) << text;
+    };
+
+    // The system's Node, and the zip of the one to download.
+    fs::copy_file(fs::path(self), widePath(fakes + "/node.exe"));
+    file(fakes + "/node_modules/npm/bin/npm-cli.js", "");
+    const std::string pack = fakes + "/pack/" + folder;
+    file(pack + "/node_modules/npm/bin/npm-cli.js", "");
+    fs::copy_file(fs::path(self), widePath(pack + "/node.exe"));
+    file(pack + "/version", "v22.99.0");
+    std::string padding(200000, '\0');
+    randomBytes(padding.data(), padding.size());
+    file(pack + "/padding", padding);
+    const std::string tar = sys::slashes(std::getenv("SystemRoot")) + "/System32/tar.exe";
+    check(run({tar, "-a", "-cf", "../node.zip", folder}, fakes + "/pack") == 0, "the fake Node zip is made");
+    const std::string sums = std::string(64, '1') + "  node-v22.99.0.tar.gz\n" + sha256(readBytes(widePath(fakes + "/node.zip"))) + "  " + folder + ".zip\n";
+    file(fakes + "/SHASUMS256.txt", sums);
+
+    auto systemNode = [&](const std::string &version) { file(fakes + "/version", version); };
+    auto reset = [&] {
+        std::error_code ec;
+        fs::remove_all(widePath(data), ec);
+        fs::remove_all(widePath(home + "/.local"), ec);
+        fs::remove(widePath(fakes + "/curl.calls"), ec);
+    };
+    auto installed = [&](const std::string &name, const std::string &node) {
+        const std::string text = readBytes(widePath(bin + "/" + name + ".cmd"));
+        return text.rfind("@echo off\r\nrem pvai-launcher\r\n", 0) == 0 && text.find(node) != std::string::npos
+               && std::all_of(text.begin(), text.end(), [](unsigned char c) { return c < 128; });
+    };
+    auto downloaded = [&] { return fs::exists(widePath(data + "/" + folder + "/node.exe")); };
+    const std::string own = "%USERPROFILE%\\data\\pvai\\" + folder + "\\node.exe";
+
+    // The system's Node is too old: Node 22 is downloaded, with percent.
+    systemNode("v1.0.0");
+    for (const std::string &name : {std::string("codex"), std::string("kimi")}) {
+        reset();
+        const std::vector<json> events = install(name);
+        checkPlan(events, {{"node", 20}, {"npm", 40}, {"check", 3}}, "node");
+        const std::vector<int> seen = percents(events);
+        check(seen.size() >= 3 && seen.back() == 100, "the download reports its progress up to 100" + dump(events));
+        check(endsWith(events, "done") && installed(name, own) && downloaded(), name + " is installed with the downloaded Node" + dump(events));
+        check(!fs::exists(widePath(data + "/t/" + name)) && !fs::exists(widePath(data + "/install/" + name + ".ps1")),
+              "the script and its folder are gone");
+    }
+
+    // The downloaded Node is there: it is taken again.
+    {
+        fs::remove(widePath(fakes + "/curl.calls"));
+        const std::vector<json> events = install("codex");
+        checkPlan(events, {{"npm", 40}, {"check", 3}}, "");
+        check(endsWith(events, "done") && installed("codex", own) && !fs::exists(widePath(fakes + "/curl.calls")),
+              "the downloaded Node serves the next one" + dump(events));
+    }
+
+    // A system Node that is new enough; kimi asks for more than codex.
+    systemNode("v22.0.0");
+    reset();
+    {
+        const std::vector<json> events = install("codex");
+        checkPlan(events, {{"npm", 40}, {"check", 3}}, "");
+        check(endsWith(events, "done") && installed("codex", "%USERPROFILE%\\fake\\node.exe")
+                  && !fs::exists(widePath(fakes + "/curl.calls")),
+              "installed with the system's Node, without a download" + dump(events));
+    }
+    {
+        const std::vector<json> events = install("kimi");
+        checkPlan(events, {{"node", 20}, {"npm", 40}, {"check", 3}}, "node");
+        check(endsWith(events, "done") && installed("kimi", own), "Node 22.0 is too old for kimi" + dump(events));
+    }
+
+    // The size cannot be learned: no percent.
+    systemNode("v1.0.0");
+    reset();
+    file(fakes + "/head.fail", "");
+    {
+        const std::vector<json> events = install("codex");
+        checkPlan(events, {{"node", 20}, {"npm", 40}, {"check", 3}}, "");
+        check(endsWith(events, "done") && installed("codex", own) && percents(events).empty(), "no size: installed without percent" + dump(events));
+    }
+    fs::remove(widePath(fakes + "/head.fail"));
+
+    reset();
+    file(fakes + "/get.fail", "");
+    {
+        const std::vector<json> events = install("codex");
+        check(endsWith(events, "failed") && events.back().value("error", "").rfind("curl: (56)", 0) == 0 && !downloaded()
+                  && !fs::exists(widePath(bin + "/codex.cmd")),
+              "a broken Node download fails the install" + dump(events));
+    }
+    fs::remove(widePath(fakes + "/get.fail"));
+
+    reset();
+    file(fakes + "/SHASUMS256.txt", std::string(64, '0') + "  " + folder + ".zip\n");
+    {
+        const std::vector<json> events = install("codex");
+        check(endsWith(events, "failed") && events.back().value("error", "") == "checksum mismatch for " + folder + ".zip" && !downloaded(),
+              "a wrong checksum: not unpacked" + dump(events));
+    }
+    file(fakes + "/SHASUMS256.txt", sums);
+
+    // The launcher: found as the program, started by pvai without cmd.exe, and by cmd.exe for the user.
+    reset();
+    check(endsWith(install("codex"), "done"), "installed for the launcher cases");
+    const std::string launcher = bin + "/codex.cmd";
+    ::unsetenv("PVAI_CODEX");
+    check(binaryFromEnv("PVAI_CODEX", "codex") == launcher, "pvai finds the launcher: " + binaryFromEnv("PVAI_CODEX", "codex"));
+    const std::string out = home + "/dump.json";
+    auto seen = [&]() {
+        const json got = json::parse(readBytes(widePath(out)), nullptr, false);
+        fs::remove(widePath(out));
+        return got.is_object() ? got : json{{"args", json::array()}, {"path", ""}};
+    };
+    auto nodeFirst = [&](const json &got) {
+        return sys::slashes(got.value("path", "")).rfind(data + "/" + folder + ";", 0) == 0;
+    };
+    {
+        const std::vector<std::string> args = {"two words", "line\nbreak", "100% %PATH% & \"q\"", "J\xc3\xb6rg", ""};
+        std::vector<std::string> argv = {launcher, "--dump", out};
+        argv.insert(argv.end(), args.begin(), args.end());
+        check(run(argv, home) == 0, "the launcher starts directly, with a line break in an argument");
+        const json got = seen();
+        check(got["args"] == json(args), "the arguments arrive as given: " + got.dump());
+        check(nodeFirst(got), "Node's folder is first on the PATH");
+    }
+    {
+        check(run({"cmd.exe", "/d", "/c", "call", launcher, "--dump", out, "two words"}, home) == 0, "the launcher runs in cmd.exe");
+        const json got = seen();
+        check(got["args"] == json({"two words"}) && nodeFirst(got), "with its arguments and Node on the PATH: " + got.dump());
+    }
+    check(run({launcher, "--version"}, home) == 0, "--version the same way");
+    // Anything but our lines, or a program that is gone: cmd.exe, which takes no line break.
+    const std::string ours = readBytes(widePath(launcher));
+    file(launcher, ours + "rem changed\r\n");
+    check(run({launcher, "--dump", out, "line\nbreak"}, home) < 0, "a changed launcher is not taken apart");
+    check(run({launcher, "--dump", out, "one"}, home) == 0 && seen()["args"] == json({"one"}), "it runs through cmd.exe");
+    file(launcher, ours);
+    fs::remove(widePath(data + "/n/codex/node_modules/@openai/codex/bin/codex.js"));
+    check(run({launcher, "--dump", out, "line\nbreak"}, home) < 0, "nor one whose program is gone");
 }
 
 // A handle to the process whose pid `file` holds; null when it is not there.
@@ -222,25 +474,21 @@ int windowsTests()
     }
     ::unsetenv("PVAI_INSTALL_CODEX");
 
-    // Codex and Kimi Code cannot be installed on Windows yet.
-    for (const std::string &name : {std::string("codex"), std::string("kimi")}) {
-        const std::vector<json> events = install(name);
-        check(endsWith(events, "failed") && events.back().value("error", "").find("not supported on Windows") != std::string::npos,
-              name + " says it is not supported" + dump(events));
-    }
-
-    // The real script. curl.exe is this program, first on the PATH; a real curl would meet a proxy that is not there.
+    // The real script. curl.exe is this program, node.exe too (first on the PATH); a real curl would meet a proxy
+    // that is not there.
     const std::string fakes = home + "/fake";
     fs::create_directories(widePath(fakes));
     std::wstring self(32768, L'\0');
     self.resize(GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size())));
     fs::copy_file(fs::path(self), widePath(fakes + "/curl.exe"));
     ::setenv("PVAI_TEST_FAKE", (fakes + "/curl.exe").c_str(), 1);
+    ::setenv("PVAI_INSTALL_TOOLS_DIR", fakes.c_str(), 1); // the fake curl instead of System32's
     ::setenv("PATH", (fakes + ";" + std::getenv("PATH")).c_str(), 1);
     for (const char *proxy : {"HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"})
         ::setenv(proxy, "http://127.0.0.1:9", 1);
     const std::string claude = home + "/.local/bin/claude.exe";
-    const std::string tmp = home + "/data/pvai/install/claude-tmp";
+    const std::string tmp = home + "/data/pvai/t/claude";
+    const std::string scriptFile = home + "/data/pvai/install/claude.ps1";
     auto installer = [&](const std::string &text) {
         std::ofstream(widePath(fakes + "/install.ps1"), std::ios::binary) << text;
         std::error_code ec;
@@ -248,12 +496,15 @@ int windowsTests()
         fs::remove(widePath(fakes + "/curl.calls"), ec);
     };
     const std::string good = "[Console]::Out.WriteLine('installing')\r\n"
+                             "if ([Net.ServicePointManager]::SecurityProtocol -band [Net.SecurityProtocolType]::Tls12) { [Console]::Out.WriteLine('tls12') }\r\n"
                              "$bin = Join-Path $env:USERPROFILE '.local\\bin'\r\n"
                              "$null = [IO.Directory]::CreateDirectory($bin)\r\n"
                              "Copy-Item -LiteralPath $env:PVAI_TEST_FAKE -Destination (Join-Path $bin 'claude.exe')\r\n";
     auto says = [](const std::vector<json> &events, const std::string &text) {
         return std::any_of(events.begin(), events.end(), [&](const json &e) { return e["text"].is_string() && e["text"] == text; });
     };
+
+    nodeTests(home, fakes, self);
 
     installer(good);
     // What a cancelled run left is gone before the next one.
@@ -265,9 +516,28 @@ int windowsTests()
         check(endsWith(events, "done") && says(events, "installing") && says(events, "1.2.3 (Claude Code)"),
               "claude is installed and answers --version" + dump(events));
         check(fs::exists(widePath(claude)) && fs::exists(widePath(fakes + "/curl.calls")), "from the fake download, into the profile");
-        check(!fs::exists(widePath(tmp)), "the temporary folder is gone");
-        check(fs::exists(widePath(home + "/data/pvai/install/claude.ps1")), "the script is in pvai's data folder");
+        check(says(events, "tls12"), "the installer runs with TLS 1.2 switched on");
+        check(!fs::exists(widePath(tmp)) && !fs::exists(widePath(scriptFile)), "the script and its folder are gone");
+        check(sys::slashes(findBinary("claude")) == claude, "pvai finds claude.exe, though it is not on the PATH: " + findBinary("claude"));
     }
+
+    // HOME is not the profile (a Git user's HOME): what the installers put there is found all the same.
+    ::setenv("HOME", testHome.path.c_str(), 1);
+    check(sys::slashes(findBinary("claude")) == claude, "found by %USERPROFILE% when HOME is elsewhere: " + findBinary("claude"));
+    ::setenv("HOME", home.c_str(), 1);
+
+    // A group policy that lets PowerShell run no script file: PowerShell's own output, from a policy set on a child.
+    ::setenv("PVAI_INSTALL_CLAUDE",
+             "[IO.File]::WriteAllText(\"$PSScriptRoot\\inner.ps1\", 'exit 0')\n"
+             "& \"$PSHOME\\powershell.exe\" -NoProfile -NonInteractive -ExecutionPolicy Restricted -File \"$PSScriptRoot\\inner.ps1\"\n"
+             "exit $LASTEXITCODE",
+             1);
+    {
+        const std::vector<json> events = install("claude");
+        check(endsWith(events, "failed") && events.back().value("error", "").rfind("a group policy forbids", 0) == 0,
+              "a blocked script says so" + dump(events));
+    }
+    ::unsetenv("PVAI_INSTALL_CLAUDE");
 
     installer(good);
     std::ofstream(widePath(fakes + "/get.fail")) << "";

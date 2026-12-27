@@ -77,6 +77,10 @@ private:
         std::string forced;
         std::optional<Clock::time_point> killAt; // SIGTERM sent: SIGKILL after this
         bool killed = false;
+        // Windows only: the install script's file and folder, removed with the
+        // task; and whether PowerShell said a policy blocks scripts.
+        std::vector<std::string> scratch;
+        bool blocked = false;
     };
 
     static const char *kindOf(const Task &task) { return task.install ? "install" : task.logout ? "logout" : "login"; }

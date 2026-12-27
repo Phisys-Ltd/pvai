@@ -517,9 +517,13 @@ std::string findBinary(const std::string &name)
 {
     // PATH is split on ';'; a name without an extension is tried with each
     // of PATHEXT (.COM;.EXE;.BAT;.CMD...), as cmd.exe does. ~/.local/bin is
-    // where Claude Code's installer puts claude.exe.
+    // where Claude Code's installer puts claude.exe and pvai's install its
+    // launchers; both take %USERPROFILE%, which HOME need not be. So a program
+    // installed while the daemon runs is found though its PATH is older.
     std::string path = std::getenv("PATH") ? std::getenv("PATH") : "";
     path += ";" + homeDir() + "/.local/bin";
+    if (const char *profile = std::getenv("USERPROFILE"); profile && *profile)
+        path += ";" + std::string(profile) + "/.local/bin";
     std::vector<std::string> extensions;
     const auto dot = name.find_last_of("./\\");
     if (dot == std::string::npos || name[dot] != '.') {
