@@ -230,11 +230,13 @@ jobs:
 
   # Only shows that the tag builds and packages on macOS. The result is unsigned and never goes into
   # the release: the Developer ID certificate and the notary credentials stay on the owner's host.
-  # The release does not wait for this job.
+  # The release does not wait for this job, and its failure does not fail the run: GitHub
+  # sometimes has no macOS runner for a long while.
   macos-check:
     needs: prepare
     runs-on: macos-15
     timeout-minutes: 60
+    continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
