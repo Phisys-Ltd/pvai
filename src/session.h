@@ -148,6 +148,9 @@ public:
     // What the app sent and the assistant has not taken: a prompt typed
     // and not confirmed yet, then the queue. Not the daemon's own commands.
     virtual std::vector<Prompt> unsent() const;
+    // Every prompt the daemon holds that has still to go in; its files stay in
+    // the inbox when room is made.
+    virtual std::vector<Prompt> pending() const { return unsent(); }
     // The assistant's own id of the conversation, once known; the daemon
     // keeps what this session did not take under it when the session ends.
     virtual std::string conversationId() const { return {}; }

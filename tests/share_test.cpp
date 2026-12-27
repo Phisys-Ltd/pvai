@@ -396,7 +396,9 @@ int main(int argc, char **argv)
         writeFile(t, "");
 
     DaemonProcess daemon;
-    auto startDaemon = [&] { daemon.start(g_pvai, g_port + 1, 500, true, {{"PVAI_CODEX", ""}, {"PVAI_SHARE_GRACE", "4"}}); };
+    auto startDaemon = [&] { // a small inbox, for the guest's upload into a full one
+        daemon.start(g_pvai, g_port + 1, 500, true, {{"PVAI_CODEX", ""}, {"PVAI_SHARE_GRACE", "4"}, {"PVAI_INBOX_LIMITS", "50000,50000"}});
+    };
     startDaemon();
 
     // The owner's app, on the unix socket (an owner).
@@ -647,6 +649,23 @@ int main(int argc, char **argv)
         hook("wa", {{"hook_event_name", "UserPromptSubmit"}, {"session_id", "c-wa"}, {"prompt", quoted.value("text", "")}});
         hook("wa", {{"hook_event_name", "Stop"}, {"session_id", "c-wa"}, {"last_assistant_message", "ok"}});
         guestA.drain();
+
+        // A guest makes no room: with the inbox full of old files its upload is quota; the owner's makes room.
+        const std::string mine = done.value("path", ""), extra = fs::path(mine).parent_path().string() + "/owners.bin";
+        writeFile(extra, std::string(25000, 'o'));
+        for (const auto &path : {mine, extra})
+            fs::last_write_time(path, fs::file_time_type::clock::now() - std::chrono::hours(1));
+        const json line = {{"type", "upload"}, {"ref", "u3"}, {"session", "wa"}, {"name", "y.txt"}, {"size", body.size()}, {"sha256", bytesSha256(body)}};
+        Tls up3(devA, 6);
+        up3.hello();
+        up3.send(line);
+        check(reasonOf(up3.next("rejected")) == "quota", "a guest's upload into a full inbox: quota");
+        check(fs::exists(mine) && fs::exists(extra), "and every file is still there");
+        LineClient own;
+        own.send({{"type", "hello"}, {"client", "share-test-owner"}, {"version", "0"}});
+        own.send(line);
+        own.sendRaw(body);
+        check(!own.next("uploaded").empty() && !(fs::exists(mine) && fs::exists(extra)), "the owner's same upload makes room");
     }
     // fetch: its session's reach, not another session's.
     {
@@ -1032,8 +1051,11 @@ int main(int argc, char **argv)
         LineClient owner;
         owner.send({{"type", "hello"}, {"client", "demo-owner"}, {"version", "0"}});
         const json w = owner.next("welcome");
+        json installed = w.value("installed", json::object());
+        if (installed.empty()) // the version is read after the start
+            installed = owner.next("assistants", {}, 15000).value("installed", installed);
         check(w.value("demo", false) && w["assistants"].size() == 1 && w["assistants"][0].value("name", "") == "demo"
-                  && w.value("installed", json::object()).size() == 1,
+                  && installed.size() == 1,
               "demo mode: welcome.demo and the one assistant demo: " + w.value("assistants", json()).dump());
         owner.send({{"type", "start"}, {"ref", 1}, {"assistant", "claude"}, {"cwd", proj}});
         check(reasonOf(owner.next("rejected")) == "unknown-assistant", "start claude is refused on the demo host");

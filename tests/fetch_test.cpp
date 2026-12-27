@@ -89,7 +89,7 @@ int main(int argc, char **argv)
     writeFile(realHome + "/.config/phi-secrets/api.env", "KEY=1");
     writeFile(realHome + "/.config/pvai/devices.json", "[]");
     writeFile(realHome + "/homefile.txt", "in the home directory");
-    writeFile(proj + "/big.bin", std::string(50 * 1024 * 1024 + 1, 'b'));
+    writeFile(proj + "/big.bin", std::string(10 * 1024 * 1024 + 1, 'b')); // over the limit this daemon gets
     const bool links = makeSymlink(outside + "/secret.txt", proj + "/escape.txt");
 #ifdef _WIN32
     if (!links)
@@ -109,12 +109,12 @@ int main(int argc, char **argv)
 
     const int port = freePortPair();
     DaemonProcess daemon;
-    daemon.start(pvai, port, 500, false, {{"PVAI_CODEX", ""}});
+    daemon.start(pvai, port, 500, false, {{"PVAI_CODEX", ""}, {"PVAI_INBOX_LIMITS", "10485760,1073741824"}});
 
     LineClient app;
     app.send(hello());
     const json welcome = app.next("welcome");
-    check(welcome.value("fetch", json()) == json({{"maxFile", 52428800}}), "welcome.fetch: " + welcome.dump());
+    check(welcome.value("fetch", json()) == json({{"maxFile", 10485760}}), "welcome.fetch: " + welcome.dump());
 
     startSession("wf", proj);
     startSession("wroot", "/", realHome + "/t.jsonl");
@@ -145,7 +145,7 @@ int main(int argc, char **argv)
     check(reason(fetch(req("wf", "src/manifest.ts"))) == "bad-request", "relative path");
     check(reason(fetch(req("wf", proj + "/nope.ts"))) == "not-found", "not-found");
     check(reason(fetch(req("wf", proj + "/dir"))) == "not-a-file", "a directory: not-a-file");
-    check(reason(fetch(req("wf", proj + "/big.bin"))) == "too-large", "over 50 MiB: too-large");
+    check(reason(fetch(req("wf", proj + "/big.bin"))) == "too-large", "over the file limit: too-large");
     // The reply carries ref and session.
     h = fetch(req("wf", proj + "/nope.ts", "zz"));
     check(h.value("ref", "") == "zz" && h.value("session", "") == "wf", "rejected carries ref and session: " + h.dump());
@@ -260,6 +260,54 @@ int main(int argc, char **argv)
             if (m.value("code", "") == "bad-message")
                 ++errors;
         check(errors == 32 && c.atEnd(), "32 bad-message answers, then the connection closes: " + std::to_string(errors));
+    }
+
+    // ---- `wait` lines while a long hash runs: a daemon that says so every 200 ms and takes 60 ms a slice.
+    {
+        daemon.stop();
+        daemon.start(pvai, freePortPair(), 500, false,
+                     {{"PVAI_CODEX", ""}, {"PVAI_TEST_FETCH_WAIT_MS", "200"}, {"PVAI_TEST_HASH_DELAY_MS", "60"}});
+        startSession("wslow", proj);
+        check(waitListed({"wslow"}, "idle"), "the session of the slow daemon started");
+        std::string large(20u * 1024 * 1024, 'h');
+        for (std::size_t i = 0; i < large.size(); i += 4099)
+            large[i] = static_cast<char>(i >> 8);
+        writeFile(proj + "/large.bin", large);
+        auto run = [&](const std::string &path, std::vector<json> &waits, std::string &bytes) {
+            LineClient c;
+            c.send(hello());
+            c.send(req("wslow", path));
+            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+            while (std::chrono::steady_clock::now() < until) {
+                const json m = c.next(500);
+                const std::string type = m.is_object() ? m.value("type", "") : "";
+                if (type == "wait")
+                    waits.push_back(m);
+                if (type == "fetch") {
+                    bytes = c.readRaw(m.value("size", 0ull));
+                    return m;
+                }
+                if (type == "rejected")
+                    return m;
+            }
+            return json::object();
+        };
+        std::vector<json> waits;
+        std::string bytes;
+        json answered = run(proj + "/large.bin", waits, bytes);
+        check(answered.value("type", "") == "fetch" && bytes == large && answered.value("sha256", "") == sha256(large),
+              "the header and the bytes come after the wait lines: " + answered.dump());
+        check(!waits.empty(), "at least one wait line");
+        unsigned long long before = 0;
+        for (const auto &w : waits) {
+            const unsigned long long hashed = w.value("hashed", 0ull);
+            check(!w.contains("ref") && w.value("size", 0ull) == large.size() && hashed > before && hashed < large.size(),
+                  "a wait line: no ref, hashed grows: " + w.dump());
+            before = hashed;
+        }
+        waits.clear();
+        answered = run(proj + "/src/manifest.ts", waits, bytes);
+        check(answered.value("type", "") == "fetch" && bytes == body && waits.empty(), "a fast fetch has no wait line: " + answered.dump());
     }
 
     return finish();

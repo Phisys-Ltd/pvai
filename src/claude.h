@@ -47,6 +47,7 @@ public:
     std::string armUndelivered(const std::string &reason, bool inBox) override;
     json history(int limit) override;
     std::vector<Prompt> unsent() const override;
+    std::vector<Prompt> pending() const override;
     std::string conversationId() const override { return claudeSession_; }
     bool wrapperTooOld() const override;
     const std::string &wrapperVersion() const { return wrapperVersion_; }

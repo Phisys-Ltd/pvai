@@ -59,6 +59,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <thread>
 
 namespace pvai {
 
@@ -90,6 +91,7 @@ struct DownloadState {
     json header;                     // the `fetch` header, without sha256 until the hash is done
     struct stat before {};           // the file as it was when the hashing began
     std::chrono::steady_clock::time_point progress = std::chrono::steady_clock::now(); // the last time bytes left
+    std::chrono::steady_clock::time_point nextWait {};  // a `fetch` still hashing: when the next `wait` line is due
     DownloadState() = default;
     DownloadState(const DownloadState &) = delete;
     DownloadState &operator=(const DownloadState &) = delete;
@@ -592,6 +594,50 @@ std::chrono::seconds downloadIdle() { return uploadIdle(); }
 struct ProposalLimits {
     unsigned long long file = kMaxUploadFile, proposal = kMaxProposalBytes, outbox = kMaxOutboxBytes;
 };
+
+// The inbox limits (PROTOCOL.md, "Files"); PVAI_INBOX_LIMITS "FILE,SESSION" in
+// bytes overrides them, for tests.
+struct InboxLimits {
+    unsigned long long file = kMaxUploadFile, session = kMaxUploadSession;
+};
+
+const InboxLimits &inboxLimits()
+{
+    static const InboxLimits limits = [] {
+        InboxLimits l;
+        if (const char *text = std::getenv("PVAI_INBOX_LIMITS")) {
+            unsigned long long a = 0, b = 0;
+            if (std::sscanf(text, "%llu,%llu", &a, &b) == 2) {
+                l.file = a;
+                l.session = b;
+            }
+        }
+        return l;
+    }();
+    return limits;
+}
+
+// A `fetch` that is still hashing says so this often (PVAI_TEST_FETCH_WAIT_MS
+// overrides it, for tests).
+std::chrono::milliseconds fetchWaitEvery()
+{
+    static const std::chrono::milliseconds every = [] {
+        const char *text = std::getenv("PVAI_TEST_FETCH_WAIT_MS");
+        const long ms = text ? std::atol(text) : 0;
+        return ms > 0 ? std::chrono::milliseconds(ms) : std::chrono::milliseconds(10000);
+    }();
+    return every;
+}
+
+// PVAI_TEST_HASH_DELAY_MS (tests): a pause before each slice of a fetch's hash.
+std::chrono::milliseconds hashDelay()
+{
+    static const std::chrono::milliseconds delay = [] {
+        const char *text = std::getenv("PVAI_TEST_HASH_DELAY_MS");
+        return std::chrono::milliseconds(text ? std::atol(text) : 0);
+    }();
+    return delay;
+}
 
 const ProposalLimits &proposalLimits()
 {
@@ -1405,6 +1451,9 @@ private:
     {
         UploadState &up = *peer->upload;
         const std::string reason = up.file->finish();
+        if (up.file->removedFiles() > 0)
+            logLine("inbox of " + up.session + ": made room, removed " + std::to_string(up.file->removedFiles()) + " file(s), "
+                    + std::to_string(up.file->removedBytes()) + " bytes");
         if (!reason.empty())
             return uploadFail(peer, reason, 0);
         const json done = {{"type", "uploaded"}, {"ref", up.ref}, {"session", up.session}, {"path", up.file->path()},
@@ -1608,17 +1657,18 @@ private:
             allowed = jsonHasPath(fetchHistory(peer, *target), path, real);
         if (!allowed)
             return fail("not-allowed");
-        if (static_cast<unsigned long long>(st.st_size) > kMaxUploadFile)
+        if (static_cast<unsigned long long>(st.st_size) > inboxLimits().file)
             return fail("too-large");
         // The file is opened now and hashed in slices by hashTick(); the header
         // follows with the digest, then the bytes stream from the same descriptor.
         down.fd = sys::openRead(real);
         if (down.fd < 0 || ::fstat(down.fd, &down.before) != 0 || !S_ISREG(down.before.st_mode)
-            || static_cast<unsigned long long>(down.before.st_size) > kMaxUploadFile)
+            || static_cast<unsigned long long>(down.before.st_size) > inboxLimits().file)
             return fail("read-failed");
         down.toHash = static_cast<unsigned long long>(down.before.st_size);
         down.hash = std::make_unique<Sha256>();
         down.progress = Clock::now();
+        down.nextWait = down.progress + fetchWaitEvery();
         down.header = {{"type", "fetch"}, {"ref", ref}, {"session", target->id()}, {"path", real},
                        {"name", fs::path(real).filename().string()}, {"size", down.toHash},
                        {"mtime", static_cast<long long>(down.before.st_mtime)}};
@@ -1651,6 +1701,8 @@ private:
         DownloadState &down = *peer.download;
         bool failed = false;
         char chunk[65536];
+        if (hashDelay().count() > 0)
+            std::this_thread::sleep_for(hashDelay());
         for (std::size_t slice = 0; down.toHash > 0 && slice < kHashSlice && !failed;) {
             const ssize_t n = sys::read(down.fd, chunk, static_cast<std::size_t>(std::min<unsigned long long>(sizeof chunk, down.toHash)));
             if (n < 0 && errno == EINTR)
@@ -1680,6 +1732,11 @@ private:
             down.remaining = down.header["size"].get<unsigned long long>();
             peer.conn->send(down.header);
             pumpDownload(&peer);
+        } else if (Clock::now() >= down.nextWait) {
+            // No `ref`: an app takes a line with its request's `ref` and another type for a refusal.
+            const unsigned long long size = down.header["size"].get<unsigned long long>();
+            peer.conn->send({{"type", "wait"}, {"hashed", size - down.toHash}, {"size", size}});
+            down.nextWait += fetchWaitEvery();
         }
         if (!peer.conn->flush() || (peer.conn->closing() && !peer.conn->wantsWrite()))
             dead_.push_back(&peer);
@@ -1717,13 +1774,37 @@ private:
         const unsigned long long drain = up.size;
         if (!session(up.session))
             return uploadFail(peer, "unknown-session", drain);
-        if (up.size > kMaxUploadFile)
+        if (up.size > inboxLimits().file)
             return uploadFail(peer, "too-large", drain);
-        up.file = std::make_unique<InboxUpload>(up.session, name, up.size, sha);
+        // A guest makes no room: nothing of the owner's inbox goes for it.
+        up.file = std::make_unique<InboxUpload>(up.session, name, up.size, sha, inboxLimits().session,
+                                                [this, id = up.session, guest = peer->guest](const std::string &file) {
+                                                    return guest || awaited(id, file);
+                                                });
         if (const std::string reason = up.file->open(); !reason.empty())
             return uploadFail(peer, reason, drain);
         if (up.size == 0)
             uploadDone(peer);
+    }
+
+    // Whether a prompt for the session that has not gone in yet names this file
+    // of its inbox: in `files`, or in its text, where a prompt that was typed
+    // once carries the paths (stored names start with a time).
+    bool awaited(const std::string &id, const std::string &file)
+    {
+        std::string escaped; // as withFiles() quotes it
+        for (const char c : file)
+            escaped += c == '"' ? std::string("\\\"") : std::string(1, c);
+        auto names = [&](const Prompt &prompt) {
+            return prompt.text.find(file) != std::string::npos || prompt.text.find(escaped) != std::string::npos
+                || std::any_of(prompt.files.begin(), prompt.files.end(),
+                               [&](const std::string &path) { return path.find(file) != std::string::npos; });
+        };
+        if (Session *target = session(id))
+            for (const Prompt &prompt : target->pending())
+                if (names(prompt))
+                    return true;
+        return std::any_of(kept_.begin(), kept_.end(), [&](const KeptPrompt &k) { return k.session == id && names(k.prompt); });
     }
 
     // The hourly pass (and one at the start): old files and empty directories
@@ -2207,9 +2288,9 @@ private:
         return {{"type", "welcome"}, {"host", hostName()}, {"user", userName()}, {"version", kVersion}, {"protocol", kProtocol},
                 {"assistants", assistants}, {"installed", installed}, {"conversations", true},
                 {"peers", true}, {"forget", true}, {"model", true}, {"effort", true}, {"usageReset", true}, {"logout", true}, {"rename", true}, {"tokenLogin", true}, {"restore", true}, {"unqueue", true},
-                {"upload", {{"maxFile", kMaxUploadFile}, {"maxSession", kMaxUploadSession},
+                {"upload", {{"maxFile", inboxLimits().file}, {"maxSession", inboxLimits().session},
                             {"maxProposal", proposalLimits().proposal}, {"maxOutbox", proposalLimits().outbox}}},
-                {"proposalFiles", true}, {"fetch", {{"maxFile", kMaxUploadFile}}}, {"skill", skill_}};
+                {"proposalFiles", true}, {"fetch", {{"maxFile", inboxLimits().file}}}, {"skill", skill_}};
     }
 
     // welcomeMessage() on the demo host: the daemon says so, and has no skill of the owner's to offer.
@@ -3435,7 +3516,7 @@ private:
                           now + kProposalLife, {}};
         if (sources.empty())
             return proposalReady(peer->serial, ref, std::move(proposal));
-        // The copies (up to 100 MiB read, written and hashed) run in a helper process; the
+        // The copies (up to 500 MiB read, written and hashed) run in a helper process; the
         // answer comes when it is done. Until then the files count against the limits.
         // A failure takes the whole proposal directory with it.
         copying_.insert(proposal.id);

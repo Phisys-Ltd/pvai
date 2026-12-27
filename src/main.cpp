@@ -573,7 +573,9 @@ int runPropose(const std::string &to, std::string text, bool fromStdin, const st
     if (!replyTo.empty())
         propose["replyTo"] = replyTo;
     int status = 1;
-    const Talk talk = talkToDaemon(false, true, propose, 3000, [&](Conn &, const json &message) {
+    // With files the answer comes when the daemon has copied them, which it gives up after 5 minutes.
+    const int waitMs = files.empty() ? 3000 : 330000;
+    const Talk talk = talkToDaemon(false, true, propose, waitMs, [&](Conn &, const json &message) {
         const std::string type = message.is_object() ? message.value("type", "") : "";
         if (type == "proposed") {
             const int apps = message.value("apps", 0);
@@ -604,7 +606,7 @@ int runPropose(const std::string &to, std::string text, bool fromStdin, const st
                          : reason == "no-session"     ? " (the target needs HOST/SESSION, not a host alone; see pvai peers)"
                          : reason == "bad-file"       ? " (a file is missing, no regular file, unreadable, or there are over 32)"
                          : reason == "not-allowed"    ? " (a file is protected, such as keys or credentials, and is never sent)"
-                         : reason == "too-large"      ? " (a file is over 50 MiB or the files together over 100 MiB)"
+                         : reason == "too-large"      ? " (a file is over 500 MiB or the files together are)"
                          : reason == "quota"          ? " (the open proposals hold too many files; wait for the owner to release them)"
                                                       : "");
             return true;

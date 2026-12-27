@@ -14,6 +14,7 @@
 #include <ctime>
 #include <cstdio>
 #include <filesystem>
+#include <tuple>
 #include <vector>
 
 namespace pvai {
@@ -146,6 +147,13 @@ unsigned long long dirUsage(const std::string &dir, const std::string &except)
     return total;
 }
 
+// The .part files of the uploads that are running.
+std::set<std::string> &running()
+{
+    static std::set<std::string> parts;
+    return parts;
+}
+
 std::string stamp()
 {
     const std::time_t now = std::time(nullptr);
@@ -208,11 +216,14 @@ std::string bytesSha256(const std::string &data)
     return hexEncode(digest, length);
 }
 
-InboxUpload::InboxUpload(std::string session, std::string name, unsigned long long size, std::string sha256)
+InboxUpload::InboxUpload(std::string session, std::string name, unsigned long long size, std::string sha256,
+                         unsigned long long limit, InboxKeep keep)
     : session_(std::move(session))
     , name_(std::move(name))
     , sha_(std::move(sha256))
     , size_(size)
+    , limit_(limit)
+    , keep_(std::move(keep))
 {
 }
 
@@ -231,7 +242,9 @@ std::string InboxUpload::open()
         return "bad-name";
     makePrivateDir(inboxRoot());
     makePrivateDir(dir_);
-    if (dirUsage(dir_, "") + size_ > kMaxUploadSession)
+    // Known before the bytes come; what has to go goes when they are all here.
+    std::vector<std::pair<std::string, unsigned long long>> doomed;
+    if (!makeRoom("", doomed))
         return "quota";
     // NAME.part first; a counter before the extension when the name is taken.
     const auto dot = clean.rfind('.');
@@ -248,12 +261,47 @@ std::string InboxUpload::open()
     }
     if (fd_ < 0)
         return "write-failed";
+    running().insert(part_);
     md_ = EVP_MD_CTX_new();
     if (!md_ || EVP_DigestInit_ex(md_, EVP_sha256(), nullptr) != 1) {
         abort();
         return "write-failed";
     }
     return {};
+}
+
+bool InboxUpload::makeRoom(const std::string &except, std::vector<std::pair<std::string, unsigned long long>> &doomed) const
+{
+    doomed.clear();
+    if (size_ > limit_)
+        return false;
+    const unsigned long long used = dirUsage(dir_, except);
+    if (used + size_ <= limit_)
+        return true;
+    // Regular files only (a link is none), oldest first, the name (it starts with a time) on a tie.
+    std::vector<std::tuple<fs::file_time_type, std::string, std::string, unsigned long long>> old;
+    std::error_code ec;
+    const auto now = fs::file_time_type::clock::now();
+    for (fs::directory_iterator it(dir_, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code e1, e2, e3;
+        if (it->symlink_status(e1).type() != fs::file_type::regular || running().count(dir_ + "/" + it->path().filename().string()))
+            continue;
+        const std::string name = it->path().filename().string();
+        const auto written = it->last_write_time(e2);
+        const auto size = it->file_size(e3);
+        if (e1 || e2 || e3 || now - written < kInboxFresh || (keep_ && keep_(name)))
+            continue;
+        old.emplace_back(written, name, it->path().string(), size);
+    }
+    std::sort(old.begin(), old.end());
+    unsigned long long freed = 0;
+    for (const auto &[written, name, path, size] : old) {
+        if (used - freed + size_ <= limit_)
+            break;
+        doomed.emplace_back(path, size);
+        freed += size;
+    }
+    return used - freed + size_ <= limit_;
 }
 
 bool InboxUpload::write(const char *data, std::size_t size)
@@ -279,7 +327,20 @@ std::string InboxUpload::finish()
         return "checksum";
     }
     // Other uploads of the session may have finished meanwhile.
-    if (dirUsage(dir_, part_) + size_ > kMaxUploadSession) {
+    std::vector<std::pair<std::string, unsigned long long>> doomed;
+    if (!makeRoom(part_, doomed)) {
+        abort();
+        return "quota";
+    }
+    for (const auto &[path, size] : doomed) {
+        std::error_code ec;
+        if (fs::remove(path, ec)) {
+            ++removedFiles_;
+            removedBytes_ += size;
+        }
+    }
+    // One that would not go (held open on Windows) leaves too little room.
+    if (!doomed.empty() && dirUsage(dir_, part_) + size_ > limit_) {
         abort();
         return "quota";
     }
@@ -290,6 +351,7 @@ std::string InboxUpload::finish()
         abort();
         return "write-failed";
     }
+    running().erase(part_);
     part_.clear();
     return {};
 }
@@ -299,8 +361,10 @@ void InboxUpload::abort()
     if (fd_ >= 0)
         sys::close(fd_);
     fd_ = -1;
-    if (!part_.empty())
+    if (!part_.empty()) {
         ::unlink(part_.c_str());
+        running().erase(part_);
+    }
     part_.clear();
 }
 

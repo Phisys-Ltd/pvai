@@ -365,6 +365,14 @@ std::vector<Prompt> ClaudeSession::unsent() const
     return out;
 }
 
+std::vector<Prompt> ClaudeSession::pending() const
+{
+    std::vector<Prompt> out = unsent();
+    if (loginPrompt_) // offered again once a login went through
+        out.push_back(*loginPrompt_);
+    return out;
+}
+
 // Prompts kept from an ended session of this conversation go in front of
 // the queue, in their order, and are delivered as usual.
 void ClaudeSession::claimKept()

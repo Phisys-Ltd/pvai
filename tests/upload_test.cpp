@@ -11,7 +11,6 @@
 
 #include <openssl/evp.h>
 #include <sys/stat.h>
-#include <sys/time.h>
 
 #include <fstream>
 
@@ -89,18 +88,14 @@ std::vector<std::string> listing(const std::string &dir)
     return names;
 }
 
+void ageMinutes(const std::string &path, int minutes)
+{
+    fs::last_write_time(path, fs::file_time_type::clock::now() - std::chrono::minutes(minutes));
+}
+
 void ageFile(const std::string &path, int hours)
 {
-#ifdef _WIN32
-    namespace fs = std::filesystem;
-    fs::last_write_time(path, fs::file_time_type::clock::now() - std::chrono::hours(hours));
-#else
-    timeval times[2];
-    ::gettimeofday(&times[0], nullptr);
-    times[0].tv_sec -= hours * 3600;
-    times[1] = times[0];
-    ::utimes(path.c_str(), times);
-#endif
+    ageMinutes(path, hours * 60);
 }
 
 bool gone(const std::string &path, int ms = 6000)
@@ -112,6 +107,135 @@ bool gone(const std::string &path, int ms = 6000)
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     return false;
+}
+
+// A full inbox makes room: a daemon whose inbox holds 3000 bytes and takes files of up to 4000.
+void makingRoom(const std::string &pvai, const std::string &inbox, const std::string &logPath)
+{
+    DaemonProcess daemon;
+    const int saved = ::dup(STDERR_FILENO); // the daemon's log
+    const int logFd = ::open(logPath.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
+    ::dup2(logFd, STDERR_FILENO);
+    sys::close(logFd);
+    daemon.start(pvai, freePortPair(), 500, false, {{"PVAI_INBOX_LIMITS", "4000,3000"}, {"PVAI_CODEX", ""}});
+    ::dup2(saved, STDERR_FILENO);
+    sys::close(saved);
+
+    LineClient app;
+    app.send(hello());
+    const json welcome = app.next("welcome");
+    check(welcome.value("upload", json()).value("maxSession", 0) == 3000 && welcome.value("fetch", json()).value("maxFile", 0) == 4000,
+          "the lowered limits are announced: " + welcome.dump());
+    LineClient wrapper;
+    wrapper.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wr"}, {"cwd", "/x"}, {"label", "r"}, {"verify", true}});
+    hook("wr", {{"hook_event_name", "SessionStart"}, {"session_id", "c-r"}, {"source", "startup"}});
+    auto idle = [&](const std::string &state) {
+        return !app.next("sessions", [&](const json &m) {
+            for (const auto &s : m.value("sessions", json::array()))
+                if (s.value("id", "") == "wr" && s.value("state", "") == state)
+                    return true;
+            return false;
+        }).empty();
+    };
+    check(idle("idle"), "the session is idle");
+
+    const std::string dir = inbox + "/wr";
+    // Each file is made old at once, a later one less than an earlier one: fresh files never go.
+    int age = 600;
+    auto put = [&](const std::string &name, std::size_t size = 1000) {
+        const json r = upload("wr", name, std::string(size, name[0]));
+        check(r.value("type", "") == "uploaded", name + " is stored: " + r.dump());
+        const std::string path = r.value("path", "");
+        if (!path.empty())
+            ageMinutes(path, age -= 10);
+        return path;
+    };
+    auto holds = [&](std::initializer_list<std::string> paths, const std::string &what) {
+        std::vector<std::string> want;
+        for (const auto &p : paths)
+            want.push_back(fs::path(p).filename().string());
+        std::sort(want.begin(), want.end());
+        std::string got;
+        for (const auto &n : listing(dir))
+            got += " " + n;
+        check(listing(dir) == want, what + ":" + got);
+    };
+
+    // The oldest goes.
+    const std::string a = put("a.txt"), b = put("b.txt"), c = put("c.txt");
+    holds({a, b, c}, "three files fill the inbox");
+    // A failed upload deletes nothing, and neither does one that can never fit.
+    {
+        LineClient bad;
+        bad.send(hello());
+        bad.sendRaw(uploadLine("wr", "bad.txt", std::string(1000, 'x')).dump() + "\n" + std::string(1000, 'y'));
+        check(answer(bad).value("reason", "") == "checksum", "a wrong checksum on a full inbox");
+    }
+    check(upload("wr", "huge.txt", std::string(3500, 'h')).value("reason", "") == "quota", "more than the whole inbox: quota");
+    check(upload("wr", "huger.txt", std::string(4500, 'h')).value("reason", "") == "too-large", "more than one file may have: too-large");
+    holds({a, b, c}, "nothing went for them");
+    const std::string d = put("d.txt");
+    holds({b, c, d}, "the oldest went");
+
+    // A queued prompt names b, the oldest: the next oldest goes.
+    hook("wr", {{"hook_event_name", "UserPromptSubmit"}, {"prompt", "work"}});
+    check(idle("busy"), "the session is busy");
+    app.send({{"type", "prompt"}, {"ref", 1}, {"session", "wr"}, {"text", "look"}, {"files", {b}}});
+    check(app.next("accepted").value("delivery", "") == "queued", "the prompt with b waits");
+    const std::string e = put("e.txt");
+    holds({b, d, e}, "b is kept for the queued prompt, c went");
+
+    // Typed and not confirmed yet: the path is in the text only.
+    wrapper.drain();
+    hook("wr", {{"hook_event_name", "Stop"}, {"last_assistant_message", "ok"}});
+    const std::string typed = wrapper.next("type").value("text", "");
+    check(typed.find(fs::path(b).filename().string()) != std::string::npos, "the prompt is typed with its path: " + typed);
+    const std::string f = put("f.txt");
+    holds({b, e, f}, "b is kept while the typed prompt is not confirmed, d went");
+
+    // Only protected files left: quota, and nothing goes.
+    app.send({{"type", "prompt"}, {"ref", 2}, {"session", "wr"}, {"text", "more"}, {"files", {e, f}}});
+    check(app.next("accepted").value("ref", 0) == 2, "a second prompt with e and f waits");
+    check(upload("wr", "g.txt", std::string(1000, 'g')).value("reason", "") == "quota", "only protected files: quota");
+    holds({b, e, f}, "and nothing was deleted");
+
+    // Confirmed: b is free, e and f are still waiting.
+    hook("wr", {{"hook_event_name", "UserPromptSubmit"}, {"prompt", typed}});
+    check(idle("busy"), "the first prompt went in");
+    const std::string g = put("g.txt");
+    holds({e, f, g}, "a delivered prompt's file may go");
+
+    // An upload still being received keeps its .part.
+    LineClient slow;
+    slow.send(hello());
+    const std::string half(1000, 's');
+    slow.sendRaw(uploadLine("wr", "s.txt", half).dump() + "\n" + half.substr(0, 400));
+    check(waitUntil([&] { return listing(dir).size() == 4; }), "the first bytes are in a .part");
+    const std::string i = put("i.txt", 600);
+    slow.sendRaw(half.substr(400));
+    check(answer(slow).value("type", "") == "uploaded", "the running upload is not disturbed");
+    check(listing(dir).size() == 3 && !fs::exists(g), "the unprotected file went, the queued prompt's stayed");
+
+    // Only fresh files in a full inbox: none of them goes, one of 9 minutes neither, one of 11 does.
+    LineClient other;
+    other.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wn"}, {"cwd", "/x"}, {"label", "n"}});
+    other.next(300);
+    std::vector<std::string> fresh;
+    for (const char *name : {"j.txt", "k.txt", "l.txt"})
+        fresh.push_back(upload("wn", name, std::string(1000, 'n')).value("path", ""));
+    check(upload("wn", "m.txt", std::string(1000, 'm')).value("reason", "") == "quota", "only fresh files: quota");
+    check(listing(inbox + "/wn").size() == 3, "and nothing was deleted");
+    ageMinutes(fresh[1], 9);
+    check(upload("wn", "m.txt", std::string(1000, 'm')).value("reason", "") == "quota", "9 minutes old is still fresh");
+    ageMinutes(fresh[1], 11);
+    check(upload("wn", "m.txt", std::string(1000, 'm')).value("type", "") == "uploaded" && !fs::exists(fresh[1])
+              && fs::exists(fresh[0]) && fs::exists(fresh[2]),
+          "11 minutes old goes");
+
+    daemon.stop();
+    const std::string log = readFile(logPath);
+    check(log.find("inbox of wr: made room, removed 1 file(s), 1000 bytes") != std::string::npos && log.find("a.txt") == std::string::npos,
+          "one log line per making of room, without names");
 }
 
 } // namespace
@@ -181,7 +305,8 @@ int main(int argc, char **argv)
     LineClient app;
     app.send(hello());
     const json welcome = app.next("welcome");
-    check(welcome.value("upload", json()) == json({{"maxFile", 52428800}, {"maxSession", 104857600}, {"maxProposal", 104857600}, {"maxOutbox", 209715200}}), "welcome.upload: " + welcome.dump());
+    check(welcome.value("upload", json()) == json({{"maxFile", 524288000}, {"maxSession", 1073741824}, {"maxProposal", 524288000}, {"maxOutbox", 1073741824}}), "welcome.upload: " + welcome.dump());
+    check(welcome.value("fetch", json()) == json({{"maxFile", 524288000}}), "welcome.fetch by default: " + welcome.dump());
 
     auto wrapper = std::make_unique<LineClient>();
     wrapper->send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wup"}, {"cwd", "/x"}, {"label", "up"}});
@@ -245,7 +370,7 @@ int main(int argc, char **argv)
         big.send(hello());
         big.send(line);
         r = answer(big);
-        check(r.value("reason", "") == "too-large", "more than 50 MiB: too-large: " + r.dump());
+        check(r.value("reason", "") == "too-large", "more than 500 MiB: too-large: " + r.dump());
 
         LineClient unknown;
         unknown.send(hello());
@@ -309,17 +434,13 @@ int main(int argc, char **argv)
               "a long name is cut");
     }
 
-    // ---- Quota: 100 MiB per session.
+    // ---- A second session with files of its own.
     LineClient quotaWrapper; // stays until the end: its session keeps its directory
     {
         quotaWrapper.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wq"}, {"cwd", "/x"}, {"label", "q"}});
         quotaWrapper.next(200);
-        const std::string big = content(49u * 1024 * 1024, 7);
-        check(upload("wq", "a.bin", big).value("type", "") == "uploaded", "49 MiB fit");
-        check(upload("wq", "b.bin", big).value("type", "") == "uploaded", "another 49 MiB fit: 98");
-        const json over = upload("wq", "c.bin", content(3u * 1024 * 1024, 8));
-        check(over.value("reason", "") == "quota", "the third pushes the inbox over 100 MiB: quota: " + over.dump());
-        check(listing(inbox + "/wq").size() == 2, "and left nothing");
+        check(upload("wq", "a.bin", "a").value("type", "") == "uploaded", "a file for the other session");
+        check(upload("wq", "b.bin", "b").value("type", "") == "uploaded", "and a second");
     }
 
     // ---- Files in a prompt.
@@ -402,6 +523,7 @@ int main(int argc, char **argv)
     check(fs::exists(inbox + "/wq"), "another session's directory stays");
 
     daemon.stop();
+    makingRoom(g_pvai, inbox, home.path + "/room.log");
     ::unlink(homeLink.c_str());
     return finish();
 }
