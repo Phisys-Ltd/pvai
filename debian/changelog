@@ -4,6 +4,7 @@ pvai (0.16.0-1) trixie; urgency=medium
   * Windows: Claude Code, Codex and Kimi Code can be installed from the app, without administrator rights. Kimi Code needs Git for Windows (Git Bash) and says so first when it is missing.
   * Windows: the daemon no longer hangs when Kimi Code is installed.
   * Windows: Claude Code also works on a computer without Git Bash, where it runs hooks in PowerShell; before, a session stayed at starting and its prompts were never sent. The hooks an older pvai wrote are replaced.
+  * Windows and macOS: pvai no longer reads an OpenSSL configuration file. It looked for one in the folder the package was built in, which on some Windows computers another local user could have created.
   * TLS 1.2 for devices that cannot do TLS 1.3 (the app on Windows 10): the host learns it at pairing and remembers it per device, there is nothing to switch on; pvai devices shows it. All other devices keep TLS 1.3.
   * Direct access: a client whose handshake is refused now receives the reason instead of a reset connection. An IPv6 source counts as its /64; direct access and the apps on this computer have connection limits of their own; on 127.0.0.1 refusals count per certificate, so that one program does not shut out the others.
   * Files: up to 500 MiB per file, 1 GiB per session's inbox and 1 GiB for files waiting with agent messages. A full inbox makes room by deleting its oldest files, never one that a waiting prompt names. While a large file is hashed for a fetch the app hears that it goes on.

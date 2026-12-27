@@ -15,6 +15,7 @@
 #include "text.h"
 #include "tls.h"
 
+#include <openssl/crypto.h>
 #include <qrcodegen.hpp>
 
 #include "sys.h"
@@ -2061,6 +2062,12 @@ int main(int argc, char **argv)
     sys::init(); // Winsock, UTF-8 console (Windows has no SIGPIPE)
 #else
     ::signal(SIGPIPE, SIG_IGN);
+#endif
+#if defined(_WIN32) || defined(__APPLE__)
+    // The OpenSSL in the packages looks for openssl.cnf in the folder it was
+    // built in, which another user of this computer may be able to create, and
+    // that file can name code to load. Linux keeps the distribution's file.
+    OPENSSL_init_crypto(OPENSSL_INIT_NO_LOAD_CONFIG, nullptr);
 #endif
     const std::vector<std::string> args(argv + 1, argv + argc);
     const std::string verb = args.empty() ? "" : args[0];
