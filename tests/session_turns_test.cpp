@@ -236,10 +236,12 @@ int main(int argc, char **argv)
         LineClient mid, done;
         mid.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wmid"}, {"cwd", project}, {"label", "mid"}, {"running", true}, {"restart", true}});
         done.send({{"type", "register"}, {"claudePid", 4242}, {"version", kVersion}, {"id", "wdone"}, {"cwd", project}, {"label", "done"}, {"running", true}, {"restart", true}});
-        check(!waitSession(a, "wmid", [](const json &s) { return s.value("state", "") == "busy"; }).empty(),
-              "mid-turn after a daemon restart: busy");
-        check(!waitSession(a, "wdone", [](const json &s) { return s.value("state", "") == "idle"; }).empty(),
-              "after the turn's end: idle");
+        // One list that has both: a wait for the first could read past the
+        // list that shows the second.
+        const json both = a.next("sessions", [](const json &m) {
+            return sessionIn(m, "wmid").value("state", "") == "busy" && sessionIn(m, "wdone").value("state", "") == "idle";
+        }, 10000);
+        check(!both.empty(), "after a daemon restart: busy in the middle of a turn, idle after its end");
         // A turn a task notification started, taken over while it runs.
         const std::string wakeFile = home + "/elsewhere/wake.jsonl";
         const std::string notice =
