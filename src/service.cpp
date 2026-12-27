@@ -485,8 +485,11 @@ int installService()
     }
     std::printf("wrote %s\n", path.c_str());
     // Lingering starts the user's systemd at boot, without a login.
-    if (runQuiet({"loginctl", "enable-linger"}, false) != 0)
-        std::fputs("pvai: loginctl enable-linger failed; the daemon then starts only at login\n", stderr);
+    // Without polkit (a minimal server) a user may not turn it on.
+    const bool lingers = runQuiet({"loginctl", "enable-linger"}, false) == 0;
+    if (!lingers)
+        std::fputs("pvai: loginctl enable-linger failed: the daemon runs only while you are logged in, until an "
+                   "administrator runs `loginctl enable-linger USER` for you once\n", stderr);
     if (runQuiet({"systemctl", "--user", "daemon-reload"}, false) != 0
         || runQuiet({"systemctl", "--user", "enable", kUnit}, false) != 0) {
         std::fputs("pvai install-service: systemctl --user failed (no user session bus?)\n", stderr);
@@ -502,7 +505,8 @@ int installService()
         std::fputs("pvai install-service: enabled, but systemctl --user start failed\n", stderr);
         return 1;
     }
-    std::puts("enabled and started; it starts again after every boot");
+    std::puts(lingers ? "enabled and started; it starts again after every boot"
+                      : "enabled and started; it starts again at every login and ends with the last logout");
     return 0;
 }
 
@@ -526,7 +530,7 @@ int uninstallService()
         return 1;
     }
     runQuiet({"systemctl", "--user", "daemon-reload"}, true);
-    std::printf("removed %s (lingering stays on: loginctl disable-linger turns it off)\n", path.c_str());
+    std::printf("removed %s (lingering, if on, stays on: loginctl disable-linger turns it off)\n", path.c_str());
     return 0;
 }
 

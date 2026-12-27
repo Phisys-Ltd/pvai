@@ -150,6 +150,41 @@ sudo install -m 755 pvai-X.Y.Z-linux-amd64/pvai /usr/local/bin/pvai
 pvai --version
 ```
 
+`sudo` is only for the installation, here and with the packages above and
+below. pvai itself needs no root: the daemon and the sessions run as the user
+who starts them, with that user's rights.
+
+#### Without sudo
+
+The same binary runs from your home directory (the hooks and the service name
+its full path):
+
+```
+tar -xzf pvai-X.Y.Z-linux-amd64.tar.gz
+mkdir -p ~/.local/bin
+install -m 755 pvai-X.Y.Z-linux-amd64/pvai ~/.local/bin/pvai
+```
+
+Then put this line at the very top of `~/.bashrc` (with zsh: into
+`~/.zshenv`) and log in again:
+
+```
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+At the top, because the `~/.bashrc` of Debian and Ubuntu ends early for a
+command over ssh, and the app over ssh runs `pvai token` that way. Without
+the line the app reports that pvai is not found, and an agent in a session
+cannot call `pvai`.
+
+`pvai install-service` works as well (see "The daemon after a reboot"). It
+turns on lingering, for which systemd asks polkit; most servers have it, a
+minimal Debian may not. Then pvai says so, and the daemon runs only while you
+are logged in, until an administrator has run `loginctl enable-linger USER`
+once.
+
+No package manager updates this binary: see "Update".
+
 ### Fedora, RHEL and openSUSE over dnf or zypper (since 0.15.0)
 
 One RPM per architecture (x86_64, aarch64), built on RHEL 9, serves RHEL,
@@ -558,7 +593,9 @@ Only a running daemon listens. After a reboot it starts with the first
 - macOS package: install the new `.pkg` over the old one.
 - Windows: install the new MSI over the old one; it restarts the daemon
   itself (see "Windows installer").
-- Static binary: unpack the new tarball and install it over the old one.
+- Static binary: unpack the new tarball and install it over the old one, by
+  hand and at the same place (`/usr/local/bin/pvai` or, without sudo,
+  `~/.local/bin/pvai`), then `pvai daemon restart`.
 - From source: `git pull`, build and install as above.
 
 Then restart the daemon with `pvai daemon restart`; running sessions
@@ -598,6 +635,7 @@ Then the program:
   and the logon task, never `%APPDATA%\pvai` (token, TLS key, paired
   devices); delete that folder yourself to remove those. With firewall
   rules: `pvai firewall --remove` first.
+- Static binary: `sudo rm /usr/local/bin/pvai` or `rm ~/.local/bin/pvai`.
 - From source: `sudo rm /usr/local/bin/pvai`.
 
 ## Troubleshooting

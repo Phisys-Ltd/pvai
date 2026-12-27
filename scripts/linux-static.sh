@@ -144,7 +144,9 @@ Built against musl libc and a statically linked OpenSSL; it needs no
 libraries and runs on any Linux distribution with a reasonably recent kernel (4.x or newer).
 
 Install:   sudo install -m 755 pvai /usr/local/bin/pvai
-           (or copy it to ~/.local/bin)
+           or without sudo:
+           mkdir -p ~/.local/bin && install -m 755 pvai ~/.local/bin/pvai
+           (INSTALL.md, "Without sudo", has the PATH line for that)
 Check:     pvai --version
 
 Setup, pairing and removal: https://github.com/Phisys-Ltd/pvai/blob/main/docs/INSTALL.md
