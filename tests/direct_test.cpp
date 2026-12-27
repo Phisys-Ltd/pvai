@@ -134,6 +134,22 @@ TestDevice newDevice(const std::string &name, KeyType type = KeyType::Ed25519)
 }
 
 
+// What a client offers where it is not today's app.
+struct Offer {
+    int min = TLS1_3_VERSION;
+    int max = 0; // no limit
+    std::uint64_t options = 0;
+    const char *ciphers = nullptr; // TLS 1.2 and below
+    const char *groups = nullptr;
+    int securityLevel = -1;
+    SSL_SESSION *session = nullptr; // offered for resumption
+    std::string ticket = {};        // sent in the session_ticket extension
+    bool leave = false;             // stops after the server's first flight
+};
+const Offer kTls12{TLS1_2_VERSION, TLS1_2_VERSION};
+
+const std::string kPlainName = std::string("\x06") + "pvai/1";
+
 // A TLS client connection from 127.0.0.<source>.
 struct Client {
     int fd = -1;
@@ -151,10 +167,19 @@ struct Client {
 
     // `sigalgs`: a signature_algorithms list to restrict the client to (a client that cannot do Ed25519).
     // A device without a certificate shows none (a probe). `alpn`: what is offered, in wire form.
-    Client(const TestDevice &device, int source, const char *sigalgs = nullptr, const std::string &alpn = "\x06pvai/1")
+    Client(const TestDevice &device, int source, const char *sigalgs = nullptr, const std::string &alpn = "\x06pvai/1",
+           const Offer &offer = {})
     {
         ctx = SSL_CTX_new(TLS_client_method());
-        SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION);
+        if (offer.securityLevel >= 0)
+            SSL_CTX_set_security_level(ctx, offer.securityLevel);
+        SSL_CTX_set_min_proto_version(ctx, offer.min);
+        SSL_CTX_set_max_proto_version(ctx, offer.max);
+        SSL_CTX_set_options(ctx, offer.options);
+        if (offer.ciphers)
+            SSL_CTX_set_cipher_list(ctx, offer.ciphers);
+        if (offer.groups)
+            SSL_CTX_set1_groups_list(ctx, offer.groups);
         SSL_CTX_set_alpn_protos(ctx, reinterpret_cast<const unsigned char *>(alpn.data()), static_cast<unsigned>(alpn.size()));
         BIO *kb = BIO_new_mem_buf(device.key.data(), static_cast<int>(device.key.size()));
         BIO *cb = BIO_new_mem_buf(device.cert.data(), static_cast<int>(device.cert.size()));
@@ -192,7 +217,15 @@ struct Client {
         SSL_set_info_callback(ssl, onAlert);
         if (sigalgs)
             SSL_set1_sigalgs_list(ssl, sigalgs);
-        handshake = SSL_connect(ssl) == 1;
+        if (offer.session)
+            SSL_set_session(ssl, offer.session);
+        std::string ticket = offer.ticket;
+        if (!ticket.empty())
+            SSL_set_session_ticket_ext(ssl, ticket.data(), static_cast<int>(ticket.size()));
+        if (offer.leave)
+            connectAndStop();
+        else
+            handshake = SSL_connect(ssl) == 1;
         if (handshake)
             serverFp = fingerprint(SSL_get0_peer_certificate(ssl));
         ERR_clear_error();
@@ -206,6 +239,40 @@ struct Client {
             SSL_CTX_free(ctx);
         if (fd >= 0)
             sys::close(fd);
+    }
+
+    // Sends the ClientHello, takes in what the server answers until there is
+    // something to send back (or nothing more to do), and does not send that.
+    void connectAndStop()
+    {
+        BIO *in = BIO_new(BIO_s_mem()), *out = BIO_new(BIO_s_mem());
+        SSL_set_bio(ssl, in, out);
+        bool sent = false;
+        for (;;) {
+            const int result = SSL_connect(ssl);
+            char *data = nullptr;
+            const long pending = BIO_get_mem_data(out, &data);
+            if (result == 1 || (sent && pending > 0) || SSL_get_error(ssl, result) != SSL_ERROR_WANT_READ)
+                break;
+            if (pending > 0) {
+                sent = sys::write(fd, data, static_cast<std::size_t>(pending)) == pending;
+                (void)BIO_reset(out);
+            }
+            char buffer[4096];
+            const auto n = sys::read(fd, buffer, sizeof buffer);
+            if (n <= 0)
+                break;
+            BIO_write(in, buffer, static_cast<int>(n));
+        }
+    }
+
+    // The ALPN name in the ServerHello, also of a handshake that then failed.
+    std::string chosen() const
+    {
+        const unsigned char *name = nullptr;
+        unsigned int length = 0;
+        SSL_get0_alpn_selected(ssl, &name, &length);
+        return name ? std::string(reinterpret_cast<const char *>(name), length) : std::string();
     }
 
     // The ALPN name the server chose.
@@ -297,6 +364,268 @@ std::string typeOf(const std::string &line)
     const json message = json::parse(line, nullptr, false);
     return message.is_object() ? message.value("type", "") + (message.contains("reason") ? ":" + message.value("reason", "") : "")
                                : "(none)";
+}
+
+// Since 0.16.0: TLS 1.2 for devices that cannot do 1.3, when a device here
+// uses it or one may pair.
+void tls12Cases()
+{
+    stopDaemon();
+    std::filesystem::remove(devicesPath()); // no device with the mark
+    startDaemon();
+    run("listen 127.0.0.1:" + std::to_string(g_port));
+    const TestDevice old = newDevice("win10", KeyType::P256), modern = newDevice("win11", KeyType::P256);
+    auto tls12 = [](const TestDevice &device, int source, const Offer &offer = kTls12, const std::string &alpn = kPlainName) {
+        return std::make_unique<Client>(device, source, nullptr, alpn, offer);
+    };
+    auto refusedWith = [](const Client &client, int alert) { return !client.handshake && client.alert == alert; };
+    auto marked = [](const TestDevice &device) {
+        const auto found = Devices(devicesPath()).find(device.fingerprint);
+        return found && found->tls12;
+    };
+    auto window = [] {
+        freshAddress();
+        return parseLink(run("pair --link --name testhost"));
+    };
+
+    // Nobody to serve: refused at the hello, one line in the log, nothing counted.
+    // From this computer itself the gate is open (the app probes it): without a
+    // certificate the TLS 1.2 handshake completes, so that the app can read the
+    // ALPN name, and the daemon closes; none of it counts.
+    freshAddress();
+    {
+        const std::string names = std::string("\x0d") + "pvai-screen/1" + "\x0f" + "pvai-noscreen/1" + kPlainName;
+        const TestDevice none{};
+        auto probes = [&](const std::string &expected) {
+            const int rejected = logCount("127.0.0.1: rejected");
+            int right = 0;
+            for (int i = 0; i < 10; ++i) {
+                Client probe(none, 1, nullptr, names, kTls12);
+                const bool speaks = i % 2; // every other one says hello: nothing answers it
+                if (speaks)
+                    probe.sendLine(R"({"type":"hello","client":"test","version":"0"})");
+                const auto start = std::chrono::steady_clock::now();
+                char byte;
+                std::size_t n = 0;
+                const bool nothing = probe.handshake && SSL_read_ex(probe.ssl, &byte, 1, &n) != 1
+                    && SSL_get_error(probe.ssl, 0) == SSL_ERROR_ZERO_RETURN && probe.alert == SSL_AD_CLOSE_NOTIFY
+                    && sys::read(probe.fd, &byte, 1) <= 0;
+                ERR_clear_error();
+                const bool soon = std::chrono::steady_clock::now() - start < std::chrono::milliseconds(800);
+                right += probe.handshake && probe.protocol() == expected && nothing && soon ? 1 : 0;
+            }
+            check(right == 10, "TLS 1.2 probe: the handshake completes with " + expected + ", then close_notify and no byte: "
+                      + std::to_string(right) + " of 10");
+            Client modernProbe(none, 1, nullptr, names);
+            modernProbe.readLine();
+            check(modernProbe.alert == SSL_AD_CERTIFICATE_REQUIRED, "TLS 1.3 without certificate: certificate_required, as before");
+            for (const Offer &version : {kTls12, Offer{}}) {
+                Offer leaving = version;
+                leaving.leave = true;
+                int seen = 0;
+                for (int i = 0; i < 10; ++i)
+                    seen += Client(none, 1, nullptr, names, leaving).chosen() == expected ? 1 : 0;
+                check(seen == 10, "a probe that leaves after the server's first flight reads " + expected + ": " + std::to_string(seen) + " of 10");
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(300)); // for the daemon to see them end
+            check(logCount("127.0.0.1: rejected") == rejected, "probes from this computer write no rejected line");
+        };
+        probes("pvai-noscreen/1"); // no window, no invitation, no marked device
+        if (g_aliases) {
+            // Not this computer: a certificate is insisted on as ever.
+            const Link open = parseLink(run("pair --link --name testhost"));
+            const int rejected = logCount("127.0.0.244: rejected: no client certificate");
+            Client far(none, 244, nullptr, names, kTls12);
+            check(!open.code.empty() && !far.handshake && far.alert == SSL_AD_HANDSHAKE_FAILURE,
+                  "TLS 1.2 without certificate from another address: handshake_failure, " + std::to_string(far.alert));
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            check(logCount("127.0.0.244: rejected: no client certificate") == rejected + 1, "and counted");
+            stopDaemon(); // forgets the window
+            startDaemon();
+        }
+#ifndef _WIN32
+        stopDaemon();
+        startDaemon({{"PVAI_TEST_CONFIRM", "/bin/sh"}}); // it could ask; nothing here makes it
+        probes("pvai-screen/1");
+        stopDaemon();
+        startDaemon();
+#endif
+        // Other failures without a certificate: said, not counted.
+        const int said = logCount("127.0.0.1: rejected: handshake failed");
+        for (int i = 0; i < 6; ++i)
+            Client(none, 1, nullptr, "\x02h2", kTls12);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        check(logCount("127.0.0.1: rejected: handshake failed") == said + 6, "a wrong ALPN name from this computer is said");
+        const Link link = parseLink(run("pair --link --name testhost"));
+        Client after(newDevice("after-probes"), 1);
+        check(typeOf(after.pair(link.code, "After probes")) == "paired", "and after all of it the address is not blocked");
+    }
+    std::filesystem::remove(devicesPath());
+
+    // Nobody to serve: refused at the hello, one line in the log, nothing counted.
+    // (Only an address that is not this computer: needs the aliases.)
+    freshAddress();
+    if (g_aliases) {
+        const int notes = logCount("TLS 1.2 refused");
+        int told = 0;
+        for (int i = 0; i < 6; ++i)
+            told += refusedWith(*tls12(old, 230), SSL_AD_UNKNOWN_CA) ? 1 : 0;
+        check(told == 6, "TLS 1.2, gate closed: unknown_ca to the hello: " + std::to_string(told) + " of 6");
+        check(logCount("TLS 1.2 refused") == notes + 1 && logCount("127.0.0.230: rejected") == 0,
+              "TLS 1.2, gate closed: one log line and no rejected line");
+        const Link link = parseLink(run("pair --link --name testhost"));
+        Client client(modern, 230);
+        check(typeOf(client.pair(link.code, "Win 11")) == "paired" && !marked(modern),
+              "TLS 1.2, gate closed: the address is not blocked, it pairs over 1.3 (no mark)");
+    } else {
+        std::printf("skip the closed TLS 1.2 gate (no second loopback address)\n");
+        const Link link = parseLink(run("pair --link --name testhost"));
+        Client client(modern, 230);
+        check(typeOf(client.pair(link.code, "Win 11")) == "paired", "a device pairs over 1.3");
+    }
+    // A window opens the gate. Below 1.2 nothing changes; what is not ours in 1.2 fails.
+    {
+        window();
+        Offer offer = kTls12;
+        offer.options = SSL_OP_NO_EXTENDED_MASTER_SECRET;
+        check(refusedWith(*tls12(old, 231, offer), SSL_AD_HANDSHAKE_FAILURE), "TLS 1.2 without extended master secret: handshake_failure");
+        check(logCount("127.0.0." + std::string(g_aliases ? "231" : "1") + ": rejected: handshake failed") >= 1, "and counted");
+        for (const char *suite : {"ECDHE-ECDSA-AES128-SHA256", "ECDHE-RSA-AES128-GCM-SHA256", "ECDHE-ECDSA-CHACHA20-POLY1305"}) {
+            window();
+            offer = kTls12;
+            offer.ciphers = suite;
+            check(refusedWith(*tls12(old, 232, offer), SSL_AD_HANDSHAKE_FAILURE), std::string("TLS 1.2 with only ") + suite + ": handshake_failure");
+        }
+        window();
+        offer = kTls12;
+        offer.groups = "P-384:X25519";
+        check(refusedWith(*tls12(old, 233, offer), SSL_AD_HANDSHAKE_FAILURE), "TLS 1.2 without the group P-256: handshake_failure");
+        window();
+        offer = Offer{TLS1_1_VERSION, TLS1_1_VERSION};
+        offer.securityLevel = 0;
+        offer.ciphers = "DEFAULT@SECLEVEL=0";
+        const auto ancient = tls12(old, 234, offer);
+        if (ancient->alert < 0)
+            std::printf("skip TLS 1.1 (this OpenSSL sends no such hello)\n");
+        else
+            check(refusedWith(*ancient, SSL_AD_PROTOCOL_VERSION), "TLS 1.1: protocol_version, " + std::to_string(ancient->alert));
+    }
+    // Pairing by code over 1.2: the P-256 certificate whatever is offered, and the mark.
+    {
+        const Link link = window();
+        Client offersEd(old, 235, "ed25519:ECDSA+SHA256", kPlainName, kTls12);
+        check(offersEd.handshake && offersEd.serverFp == link.fp2, "TLS 1.2: the P-256 certificate, also to a client that offers ed25519");
+        const auto client = tls12(old, 235);
+        check(client->handshake && SSL_version(client->ssl) == TLS1_2_VERSION && client->serverFp == link.fp2 && client->protocol() == "pvai/1",
+              "TLS 1.2 with a window open: the handshake, with ALPN pvai/1");
+        // The exporter has no context, which under 1.2 is not an empty one.
+        unsigned char empty[32] = {};
+        static const char label[] = "EXPORTER-pvai-pair";
+        check(client->handshake && SSL_export_keying_material(client->ssl, empty, sizeof empty, label, sizeof label - 1, nullptr, 0, 1) == 1
+                  && pairExporter(client->ssl) != std::string(reinterpret_cast<const char *>(empty), sizeof empty),
+              "TLS 1.2: no context differs from an empty context");
+        check(typeOf(client->pair(link.code, "Win 10")) == "paired" && marked(old), "pairing by code over TLS 1.2 stores tls12");
+        check(readWholeFile(devicesPath()).find("\"tls12\": true") != std::string::npos, "devices.json says tls12: true");
+        check(run("devices").find("TLS 1.2") != std::string::npos, "pvai devices shows TLS 1.2");
+    }
+    // The mark opens the gate without a window.
+    freshAddress();
+    {
+        const int logins = logCount("login of \"Win 10\" (TLS 1.2)");
+        for (int i = 0; i < 2; ++i) {
+            const auto client = tls12(old, 236);
+            check(client->login(), "the marked device logs in over TLS 1.2");
+        }
+        check(logCount("login of \"Win 10\" (TLS 1.2)") == logins + 2 && marked(old), "the login line says TLS 1.2, the mark stays");
+
+        // A session id, a ticket, secure renegotiation: ignored, a full handshake.
+        const auto first = tls12(old, 236);
+        SSL_SESSION *session = first->handshake ? SSL_get1_session(first->ssl) : nullptr;
+        unsigned char id[32];
+        std::memset(id, 7, sizeof id);
+        check(session && SSL_SESSION_set1_id(session, id, sizeof id) == 1, "a session to offer");
+        Offer offer = kTls12;
+        offer.session = session;
+        offer.ticket = std::string(64, 't');
+        const auto again = tls12(old, 236, offer);
+        unsigned int given = 1;
+        if (again->handshake)
+            SSL_SESSION_get_id(SSL_get0_session(again->ssl), &given);
+        check(again->handshake && !SSL_session_reused(again->ssl) && given == 0 && !SSL_SESSION_has_ticket(SSL_get0_session(again->ssl))
+                  && again->login(),
+              "an offered session and ticket: a full handshake, nothing to resume");
+        SSL_SESSION_free(session);
+
+        const auto renegotiating = tls12(old, 236);
+        check(renegotiating->login(), "logged in before the renegotiation");
+        SSL_renegotiate(renegotiating->ssl);
+        const bool renegotiated = SSL_do_handshake(renegotiating->ssl) == 1 && !SSL_renegotiate_pending(renegotiating->ssl);
+        ERR_clear_error();
+        check(!renegotiated && renegotiating->alert == SSL_AD_NO_RENEGOTIATION,
+              "no renegotiation: " + std::to_string(renegotiating->alert));
+
+        check(refusedWith(*tls12(old, 237, kTls12, "\x02h2"), SSL_AD_NO_APPLICATION_PROTOCOL), "TLS 1.2 with another ALPN name: no_application_protocol");
+
+        check(refusedWith(*tls12(old, 237, kTls12, ""), SSL_AD_NO_APPLICATION_PROTOCOL), "TLS 1.2 without ALPN: no_application_protocol");
+    }
+    // Paired over 1.3, no mark: refused over 1.2 although the gate is open; a stranger too.
+    freshAddress();
+    {
+        const int before = logCount("known device over TLS 1.2 without the mark");
+        check(refusedWith(*tls12(modern, 238), SSL_AD_UNKNOWN_CA), "a device without the mark over TLS 1.2: unknown_ca");
+        check(logCount("known device over TLS 1.2 without the mark") == before + 1, "counted as an unknown device");
+        const TestDevice stranger = newDevice("stranger12", KeyType::P256);
+        const std::string source = g_aliases ? "239" : "1";
+        const int rejected = logCount("127.0.0." + source + ": rejected: unknown device");
+        check(refusedWith(*tls12(stranger, 239), SSL_AD_UNKNOWN_CA) && logCount("127.0.0." + source + ": rejected: unknown device") == rejected + 1,
+              "a stranger over TLS 1.2 without a window: unknown_ca, counted");
+    }
+    // With a window open the device without the mark may pair again, and has it then.
+    {
+        const Link link = window();
+        {
+            const auto knocking = tls12(modern, 243);
+            knocking->sendLine(R"({"type":"hello","client":"test","version":"0"})");
+            check(typeOf(knocking->readLine()) == "rejected:unknown-device" && !marked(modern),
+                  "a device without the mark over TLS 1.2 is no login: unknown-device to its hello");
+        }
+        const auto client = tls12(modern, 243);
+        check(typeOf(client->pair(link.code, "Win 10 again")) == "paired" && marked(modern), "it pairs again over TLS 1.2 and has the mark");
+        check(tls12(modern, 243)->login(), "and logs in over TLS 1.2");
+        run("revoke \"Win 10 again\""); // the one marked device again for what follows
+    }
+    // One login over 1.3 takes the mark off for good.
+    freshAddress();
+    {
+        Client upgraded(old, 240);
+        check(upgraded.login(), "the marked device logs in over TLS 1.3");
+        check(!marked(old) && readWholeFile(devicesPath()).find("tls12") == std::string::npos, "and loses the mark");
+        check(run("devices").find("TLS 1.2") == std::string::npos, "pvai devices shows it no longer");
+        check(refusedWith(*tls12(old, 241), SSL_AD_UNKNOWN_CA), "the next TLS 1.2 attempt: unknown_ca");
+        const Link link = window();
+        const auto client = tls12(old, 241);
+        check(typeOf(client->pair(link.code, "Win 10")) == "paired" && marked(old), "with a window it pairs again over TLS 1.2: the mark is back");
+        check(tls12(old, 241)->login(), "and logs in over TLS 1.2 again");
+    }
+    // Pairing by comparison code over 1.2.
+    stopDaemon();
+    startDaemon({{"PVAI_TEST_LOOPBACK_LOCAL", "1"}, {"PVAI_PAIR_COMPARE_MS", "2500"}});
+    {
+        LineClient terminal;
+        terminal.send({{"type", "pair-open"}, {"wait", true}, {"ttl", 60}});
+        check(!terminal.next("pair-window").empty(), "TLS 1.2 comparison: a waiting window");
+        const TestDevice device = newDevice("win10-compare", KeyType::P256);
+        const auto client = tls12(device, 242);
+        client->sendLine(R"({"type":"pair-request","name":"Win 10 b"})");
+        const json compare = json::parse(client->readLine(), nullptr, false);
+        const std::string mine = clientCompareCode(client->ssl);
+        check(compare.is_object() && compare.value("code", "") == mine && mine.size() == 6, "TLS 1.2 comparison: the same code on both sides");
+        terminal.next("pair-request");
+        client->sendLine(R"({"type":"pair-confirm"})");
+        terminal.send({{"type", "pair-accept"}});
+        check(typeOf(client->readLine()) == "paired" && marked(device), "TLS 1.2 comparison: paired, with the mark");
+    }
+    stopDaemon();
 }
 
 } // namespace
@@ -1307,8 +1636,15 @@ int main(int argc, char **argv)
     // connections leave nothing open behind them.
     freshAddress();
     {
-        const std::size_t before = openDescriptors(g_daemon.pid());
         const TestDevice stranger = newDevice("stranger");
+        {
+            // The first refusal opens what stays open (the system log's socket).
+            Client first(stranger, 4);
+            first.readLine();
+        }
+        check(Client(a, 2).login(), "logged in once before counting descriptors");
+        std::this_thread::sleep_for(std::chrono::milliseconds(500)); // until both are gone
+        const std::size_t before = openDescriptors(g_daemon.pid());
         std::vector<std::unique_ptr<Client>> held;
         int told = 0;
         // More than the daemon keeps draining at once (64).
@@ -1779,6 +2115,8 @@ int main(int argc, char **argv)
                   "P-256 " + what + ": the daemon starts and says so");
             check(served.fp == fp && served.fp2.empty(), "P-256 " + what + ": the link has the first fingerprint only");
             const TestDevice device = newDevice("phone-" + std::to_string(source));
+            Client old(device, source, nullptr, kPlainName, kTls12);
+            check(!old.handshake && old.alert == SSL_AD_UNKNOWN_CA, "P-256 " + what + ": no TLS 1.2, also with a window open");
             Client client(device, source++);
             check(client.handshake && client.serverFp == fp && typeOf(client.pair(served.code, "Phone")) == "paired",
                   "P-256 " + what + ": the Ed25519 identity serves and pairs");
@@ -1812,6 +2150,9 @@ int main(int argc, char **argv)
         local.send({{"type", "hello"}, {"client", "cli"}, {"protocol", 2}});
         check(!local.next("welcome").empty(), "throwing handshake: the daemon still answers");
     }
+
+    tls12Cases();
+    startDaemon();
 
 #ifndef _WIN32
     defaultListenCases();

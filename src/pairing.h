@@ -73,6 +73,7 @@ struct Device {
     long long added = 0;    // Unix time
     long long lastSeen = 0; // Unix time, 0 before the first login
     std::optional<Guest> guest; // set: a guest's device, no owner device
+    bool tls12 = false; // paired over TLS 1.2, and may connect with it
 };
 
 // ~/.config/pvai/devices.json, read on every use so a `pvai revoke` from
@@ -92,6 +93,8 @@ public:
     // `saved` (if given) tells whether the file was written; false: nothing is revoked.
     std::vector<Device> remove(const std::string &nameOrFingerprint, bool *saved = nullptr);
     void seen(const std::string &fingerprint, long long when);
+    // Takes the TLS 1.2 mark off a device (it has shown TLS 1.3).
+    void dropTls12(const std::string &fingerprint);
     // Replaces the guest part of a device; false when there is no such
     // device or the file could not be written.
     bool setGuest(const std::string &fingerprint, const Guest &guest);

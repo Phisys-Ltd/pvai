@@ -389,6 +389,7 @@ struct Peer {
     std::string device;
     std::string deviceName;
     std::string pairing;
+    bool tls12 = false; // direct access: over TLS 1.2
     bool guest = false; // a device that has a share: see "Sharing a session" (its entry holds the rest)
     SSL *ssl = nullptr; // owned by conn's stream
     std::optional<std::chrono::steady_clock::time_point> deadline; // before login
@@ -4249,7 +4250,8 @@ private:
             return;
         }
         if (!tls_) {
-            tls_ = std::make_unique<TlsServer>([this](const std::string &print) { return admit(print); });
+            tls_ = std::make_unique<TlsServer>([this](const std::string &print, bool tls12) { return admit(print, tls12); },
+                                               [this] { return tls12Possible(); });
             if (!tls_->ready()) {
                 listenError_ = "no TLS identity in " + configDir();
                 logLine("direct access: no TLS identity in " + configDir());
@@ -4420,6 +4422,7 @@ private:
     // runs inside that step and gets only the certificate.
     bool admitBlocked_ = false;
     bool admitScreen_ = false; // the same: it may ask on the screen
+    bool admitLocal_ = false;  // the same: it is this computer (not on a demo host)
 
     // Whether a device at `address` may ask to pair without a window.
     bool mayAskOnScreen(const std::string &address) const
@@ -4427,15 +4430,41 @@ private:
         return !demo_ && isThisComputer(address) && confirmerAvailable();
     }
 
-    // In the handshake: a paired device, or, from an address that is not
-    // blocked, anyone while a window is open.
-    bool admit(const std::string &print)
+    // Whether the address of the handshake being stepped may pair now.
+    bool pairingPossible()
+    {
+        return !admitBlocked_ && ((window_ && Clock::now() < window_->until) || invitesOpen() || admitScreen_);
+    }
+
+    // A ClientHello without TLS 1.3 gets further only when somebody could use
+    // it: a device with the mark, one that may pair now, or an app on this
+    // computer, which looks which ALPN name is chosen (in the ServerHello).
+    bool tls12Possible()
+    {
+        if (admitLocal_ || pairingPossible())
+            return true;
+        const auto devices = Devices(devicesPath()).load();
+        return std::any_of(devices.begin(), devices.end(), [](const Device &d) { return d.tls12; });
+    }
+
+    // In the handshake: a paired device (over TLS 1.2 only with the mark), or,
+    // from an address that is not blocked, anyone while pairing is possible. A
+    // paired device without the mark that comes over TLS 1.2 counts as anyone.
+    bool admit(const std::string &print, bool tls12)
     {
         if (const auto device = Devices(devicesPath()).find(print)) {
+            if (tls12 && !device->tls12) {
+                admitted_.reset(); // no login
+                if (pairingPossible())
+                    return true; // to pair again, which sets the mark
+                refusedPrint_ = print;
+                refusedUnmarked_ = true;
+                return false;
+            }
             admitted_ = {print, *device, Clock::now()};
             return true;
         }
-        const bool admitted = !admitBlocked_ && ((window_ && Clock::now() < window_->until) || invitesOpen() || admitScreen_);
+        const bool admitted = pairingPossible();
         if (!admitted)
             refusedPrint_ = print;
         return admitted;
@@ -4469,6 +4498,8 @@ private:
         }
         keepAlive(fd);
         auto accept = std::make_unique<TlsAccept>(tls_->context(), fd);
+        if (!demo_ && isThisComputer(address))
+            accept->fromThisComputer();
         if (mayAskOnScreen(address))
             accept->offerScreen();
         else if (!demo_ && isThisComputer(address))
@@ -4559,27 +4590,50 @@ private:
     {
         admitBlocked_ = lockout_.blocked(h.address, Clock::now());
         admitScreen_ = mayAskOnScreen(h.address);
+        admitLocal_ = !demo_ && isThisComputer(h.address);
         refusedPrint_.clear();
+        refusedUnmarked_ = false;
         switch (h.accept->step()) {
         case TlsAccept::Step::Again:
+            return;
+        case TlsAccept::Step::Probe:
+            // No certificate, so no device and nobody to pair: it is told
+            // nothing, nothing it sends is read as protocol, and it counts not.
+            h.accept->closeNotify();
+            closeRefused(h);
+            h.done = true;
             return;
         case TlsAccept::Step::Failed: {
             // Our verify callback refused the certificate: not a paired
             // device (and no window open); none at all; else TLS itself.
             const std::string error = h.accept->error();
             closeRefused(h);
+            // TLS 1.2 where nobody here could use it: said, not counted, and at
+            // most once a minute, as an app may come back again and again.
+            if (h.accept->gated()) {
+                if (const auto now = Clock::now(); !lockout_.blocked(h.address, now) && now >= nextGateNote_) {
+                    nextGateNote_ = now + std::chrono::minutes(1);
+                    logLine(h.address + ": TLS 1.2 refused: no paired device uses it and none may pair now");
+                }
+                h.done = true;
+                return;
+            }
             const char *reason = error.find("certificate verify failed") != std::string::npos ? "unknown device"
                                : error.find("did not return a certificate") != std::string::npos || error.find("certificate required") != std::string::npos
                                    ? "no client certificate"
                                    : "handshake failed";
-            // A program on this computer that only looks whether pvai answers
-            // (no certificate, nothing sent) is no failure.
-            if (std::strcmp(reason, "no client certificate") == 0 && isThisComputer(h.address)) {
+            // From this computer nothing is counted before a certificate was
+            // shown. A program that only looks whether pvai answers (it shows
+            // none, or goes away) is not even a line in the log.
+            if (isThisComputer(h.address) && !h.accept->sawCertificate()) {
+                if (std::strcmp(reason, "no client certificate") != 0 && !h.accept->clientLeft() && !lockout_.blocked(h.address, Clock::now()))
+                    logLine(h.address + ": rejected: " + reason + " (" + error + ")");
                 h.done = true;
                 return;
             }
             if (std::strcmp(reason, "unknown device") == 0)
-                refuseUnknown(h.address, refusedPrint_, error);
+                refuseUnknown(h.address, refusedPrint_,
+                              refusedUnmarked_ ? "known device over TLS 1.2 without the mark" : error);
             else
                 directFailure(h.address, reason, error);
             h.done = true;
@@ -4594,6 +4648,7 @@ private:
         peer->serial = ++serial_;
         peer->tcp = true;
         peer->address = h.address;
+        peer->tls12 = h.accept->tls12();
         auto stream = h.accept->take();
         peer->ssl = stream->ssl();
         peer->conn = std::make_unique<Conn>(std::move(stream));
@@ -4605,6 +4660,10 @@ private:
         else
             device = Devices(devicesPath()).find(print);
         admitted_.reset();
+        // Over TLS 1.2 without the mark it is no login: it may only pair again.
+        const bool unmarked = device && peer->tls12 && !device->tls12;
+        if (unmarked)
+            device.reset();
         if (device) {
             peer->device = print;
             peer->deviceName = device->name;
@@ -4614,14 +4673,20 @@ private:
             if (unixNow() - device->lastSeen >= 60)
                 Devices(devicesPath()).seen(print, unixNow());
             logLine(h.address + ": login of \"" + device->name + "\""
-                    + (device->guest ? " (guest of " + device->guest->session + ")" : std::string()));
+                    + (device->guest ? " (guest of " + device->guest->session + ")" : std::string())
+                    + (peer->tls12 ? " (TLS 1.2)" : ""));
+            // It does TLS 1.3, so it needs 1.2 no longer (Schannel on Windows 10 cannot do 1.3).
+            if (!peer->tls12 && device->tls12) {
+                Devices(devicesPath()).dropTls12(print);
+                logLine(h.address + ": \"" + device->name + "\" came with TLS 1.3, TLS 1.2 is off for it");
+            }
         } else if ((window_ && Clock::now() < window_->until) || invitesOpen() || mayAskOnScreen(h.address)) {
             peer->pairing = print;
             peer->deadline = h.deadline;
             peer->conn->setMaxLine(kPairLineMax);
             logLine(h.address + ": pairing attempt");
         } else {
-            refuseUnknown(h.address, print, "the pairing window closed");
+            refuseUnknown(h.address, print, unmarked ? "known device over TLS 1.2 without the mark" : "the pairing window closed");
             return;
         }
         peers_.push_back(std::move(peer));
@@ -4690,7 +4755,7 @@ private:
         const unsigned long long waiter = window_->waiter;
         const std::string label = deviceLabel(request->name);
         closeWindow();
-        if (!Devices(devicesPath()).add({peer->pairing, label, unixNow(), 0, std::nullopt})) {
+        if (!Devices(devicesPath()).add({peer->pairing, label, unixNow(), 0, std::nullopt, peer->tls12})) {
             logLine(peer->address + ": pairing \"" + label + "\" failed: cannot write " + devicesPath());
             peer->conn->send({{"type", "error"}, {"code", "save-failed"}, {"text", "the device list could not be written"}});
             notifyWaiter(waiter, {{"type", "error"}, {"code", "save-failed"}, {"text", "the device list could not be written"}});
@@ -4869,7 +4934,7 @@ private:
             return;
         }
         const std::string label = done.screen ? done.name : deviceLabel(done.name);
-        if (!Devices(devicesPath()).add({app->pairing, label, unixNow(), 0, std::nullopt})) {
+        if (!Devices(devicesPath()).add({app->pairing, label, unixNow(), 0, std::nullopt, app->tls12})) {
             logLine(done.address + ": pairing \"" + label + "\" failed: cannot write " + devicesPath());
             const json failure = {{"type", "error"}, {"code", "save-failed"}, {"text", "the device list could not be written"}};
             app->conn->send(failure);
@@ -5572,6 +5637,7 @@ private:
         if (!now.empty() && now != invite.conversation)
             guest.state = "scope-moved"; // the conversation moved on since the invitation: the owner confirms
         device.guest = guest;
+        device.tls12 = peer->tls12;
         if (!Devices(devicesPath()).add(device)) {
             logLine("share: cannot write " + devicesPath());
             peer->conn->send({{"type", "error"}, {"code", "save-failed"}, {"text", "the device list could not be written"}});
@@ -6079,6 +6145,8 @@ private:
     Lockout lockout_;
     RevokedLately revoked_;
     std::string refusedPrint_; // the certificate admit() refused in the handshake step now running
+    bool refusedUnmarked_ = false; // and it was a paired device's, over TLS 1.2 without the mark
+    Clock::time_point nextGateNote_{}; // the next log line for a TLS 1.2 ClientHello refused
 
     // Sharing a session: open invitations, the guests (the devices that have
     // a share, as devices.json holds them, read again when it changes), what

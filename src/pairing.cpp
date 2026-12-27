@@ -177,6 +177,7 @@ std::vector<Device> Devices::load(bool *ok) const
             device.name = str(entry, "name");
             device.added = integer(entry, "added");
             device.lastSeen = integer(entry, "lastSeen");
+            device.tls12 = flag(entry, "tls12");
             if (entry.contains("guest") && !entry["guest"].is_null()) {
                 // A guest part that is no object is a damaged guest: no access, never an owner device.
                 const json g = entry["guest"].is_object() ? entry["guest"] : json({{"state", "ended"}});
@@ -206,6 +207,8 @@ bool Devices::save(const std::vector<Device> &devices) const
     json list = json::array();
     for (const auto &d : devices) {
         json entry = {{"fingerprint", d.fingerprint}, {"name", d.name}, {"added", d.added}, {"lastSeen", d.lastSeen}};
+        if (d.tls12)
+            entry["tls12"] = true;
         if (d.guest)
             entry["guest"] = {{"assistant", d.guest->assistant}, {"session", d.guest->session},
                               {"conversation", d.guest->conversation},
@@ -293,6 +296,20 @@ void Devices::seen(const std::string &fingerprint, long long when)
     for (auto &d : devices)
         if (d.fingerprint == fingerprint && d.lastSeen != when) {
             d.lastSeen = when;
+            changed = true;
+        }
+    if (readable && changed)
+        save(devices);
+}
+
+void Devices::dropTls12(const std::string &fingerprint)
+{
+    bool readable = true;
+    auto devices = load(&readable);
+    bool changed = false;
+    for (auto &d : devices)
+        if (d.fingerprint == fingerprint && d.tls12) {
+            d.tls12 = false;
             changed = true;
         }
     if (readable && changed)

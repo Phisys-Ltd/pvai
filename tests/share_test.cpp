@@ -139,10 +139,10 @@ struct TestDevice {
     std::string key, cert, fingerprint;
 };
 
-TestDevice newDevice(const std::string &name)
+TestDevice newDevice(const std::string &name, KeyType type = KeyType::Ed25519)
 {
     TestDevice d;
-    makeIdentity(name, d.key, d.cert);
+    makeIdentity(name, d.key, d.cert, type);
     BIO *bio = BIO_new_mem_buf(d.cert.data(), static_cast<int>(d.cert.size()));
     X509 *x = PEM_read_bio_X509(bio, nullptr, nullptr, nullptr);
     d.fingerprint = fingerprint(x);
@@ -161,10 +161,12 @@ struct Tls {
     std::string buffer;
     std::string serverFp;
 
-    Tls(const TestDevice &device, int source)
+    // `tls12`: a device that cannot do TLS 1.3 (its key is P-256).
+    Tls(const TestDevice &device, int source, bool tls12 = false)
     {
         ctx = SSL_CTX_new(TLS_client_method());
-        SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION);
+        SSL_CTX_set_min_proto_version(ctx, tls12 ? TLS1_2_VERSION : TLS1_3_VERSION);
+        SSL_CTX_set_max_proto_version(ctx, tls12 ? TLS1_2_VERSION : 0);
         static const unsigned char alpn[] = {6, 'p', 'v', 'a', 'i', '/', '1'};
         SSL_CTX_set_alpn_protos(ctx, alpn, sizeof alpn);
         BIO *kb = BIO_new_mem_buf(device.key.data(), static_cast<int>(device.key.size()));
@@ -469,7 +471,7 @@ int main(int argc, char **argv)
     // The three invitations above are all open; the one with the link parsed is used below.
 
     // ---- A guest pairs with its own certificate.
-    const TestDevice devA = newDevice("guest-a"), devB = newDevice("guest-b"), devC = newDevice("guest-c"), devD = newDevice("guest-d"),
+    const TestDevice devA = newDevice("guest-a"), devB = newDevice("guest-b"), devC = newDevice("guest-c", KeyType::P256), devD = newDevice("guest-d"),
                      devE = newDevice("guest-e"), devX = newDevice("passer-by");
     {
         Tls wrong(devX, 3);
@@ -855,11 +857,13 @@ int main(int argc, char **argv)
     // ---- Expiry: a timer closes the live connection; a later login is told.
     link = parseLink(pvaiRun("share wb --ttl 2s --link"));
     {
-        Tls guest(devC, 10);
+        // Over TLS 1.2: the open invitation lets it in, and the guest gets the mark.
+        Tls guest(devC, 10, true);
         check(guest.pair(link.code, "Cara") == "paired", "a short share pairs");
+        check(deviceNamed("Cara").value("tls12", false), "a guest that paired over TLS 1.2 has the mark");
     }
     {
-        Tls guestC(devC, 11);
+        Tls guestC(devC, 11, true);
         const json welcome = guestC.hello();
         check(welcome["guest"]["expires"].is_number() && welcome["guest"].value("session", "") == "wb", "its welcome carries expires");
         check(guestC.next("share-state", [](const json &m) { return m.value("state", "") == "expired"; }, 4500).value("session", "") == "wb",

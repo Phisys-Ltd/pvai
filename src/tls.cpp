@@ -30,10 +30,15 @@ const unsigned char kAlpnScreen[] = {13, 'p', 'v', 'a', 'i', '-', 's', 'c', 'r',
 // The same for a daemon that knows that path but cannot ask now.
 const unsigned char kAlpnNoScreen[] = {15, 'p', 'v', 'a', 'i', '-', 'n', 'o', 's', 'c', 'r', 'e', 'e', 'n', '/', '1',
                                        6,  'p', 'v', 'a', 'i', '/', '1'};
+} // namespace
+
 struct AlpnList {
     const unsigned char *names;
     unsigned int length;
 };
+
+namespace {
+
 AlpnList kOfferScreen{kAlpnScreen, sizeof kAlpnScreen};
 AlpnList kOfferNoScreen{kAlpnNoScreen, sizeof kAlpnNoScreen};
 const char *kPairLabel = "EXPORTER-pvai-pair";
@@ -68,7 +73,8 @@ int selectAlpn(SSL *ssl, const unsigned char **out, unsigned char *outLength, co
                unsigned int inLength, void *)
 {
     unsigned char *chosen = nullptr;
-    const auto *list = static_cast<const AlpnList *>(SSL_get_app_data(ssl)); // TlsAccept::offerScreen, offerNoScreen
+    const auto *state = static_cast<const HandshakeState *>(SSL_get_app_data(ssl));
+    const AlpnList *list = state ? state->alpn : nullptr; // TlsAccept::offerScreen, offerNoScreen
     // The first name of our list that the client offers too.
     if (SSL_select_next_proto(&chosen, outLength, list ? list->names : kAlpn, list ? list->length : sizeof kAlpn, in, inLength)
         != OPENSSL_NPN_NEGOTIATED)
@@ -222,8 +228,10 @@ TlsAccept::TlsAccept(SSL_CTX *context, int fd)
 {
     setNonBlocking(fd_);
     setCloseOnExec(fd_);
-    if (ssl_)
+    if (ssl_) {
         SSL_set_fd(ssl_, sys::sslFd(fd_));
+        SSL_set_app_data(ssl_, &state_);
+    }
 }
 
 TlsAccept::~TlsAccept()
@@ -236,14 +244,12 @@ TlsAccept::~TlsAccept()
 
 void TlsAccept::offerScreen()
 {
-    if (ssl_)
-        SSL_set_app_data(ssl_, &kOfferScreen);
+    state_.alpn = &kOfferScreen;
 }
 
 void TlsAccept::offerNoScreen()
 {
-    if (ssl_)
-        SSL_set_app_data(ssl_, &kOfferNoScreen);
+    state_.alpn = &kOfferNoScreen;
 }
 
 TlsAccept::Step TlsAccept::step()
@@ -254,6 +260,21 @@ TlsAccept::Step TlsAccept::step()
     }
     const int result = SSL_accept(ssl_);
     if (result == 1) {
+        // Below 1.3 only what clientHello let through. Under 1.2 the ALPN name is
+        // required, and the exporter is bound to this handshake only with the
+        // extended master secret.
+        if (SSL_version(ssl_) != TLS1_3_VERSION) {
+            const unsigned char *name = nullptr;
+            unsigned int length = 0;
+            SSL_get0_alpn_selected(ssl_, &name, &length);
+            if (!state_.tls12 || length == 0 || SSL_get_extms_support(ssl_) != 1) {
+                error_ = "TLS 1.2 without ALPN or extended master secret";
+                return Step::Failed;
+            }
+        }
+        // Only clientHello lets a client finish without a certificate.
+        if (!SSL_get0_peer_certificate(ssl_) && state_.tls12 && state_.local)
+            return Step::Probe;
         peer_ = fingerprint(SSL_get0_peer_certificate(ssl_));
         if (peer_.empty()) {
             error_ = "no client certificate";
@@ -261,7 +282,8 @@ TlsAccept::Step TlsAccept::step()
         }
         return Step::Done;
     }
-    switch (SSL_get_error(ssl_, result)) {
+    const int kind = SSL_get_error(ssl_, result);
+    switch (kind) {
     case SSL_ERROR_WANT_READ:
         events_ = POLLIN;
         return Step::Again;
@@ -269,9 +291,20 @@ TlsAccept::Step TlsAccept::step()
         events_ = POLLOUT;
         return Step::Again;
     default:
+        // Gone: close_notify, an error of the socket (a reset), or its end,
+        // which OpenSSL 3 reports as an error of its own.
+        left_ = kind == SSL_ERROR_ZERO_RETURN || kind == SSL_ERROR_SYSCALL
+            || (kind == SSL_ERROR_SSL && ERR_GET_REASON(ERR_peek_error()) == SSL_R_UNEXPECTED_EOF_WHILE_READING);
         error_ = lastError();
         return Step::Failed;
     }
+}
+
+void TlsAccept::closeNotify()
+{
+    if (ssl_)
+        SSL_shutdown(ssl_);
+    ERR_clear_error();
 }
 
 int TlsAccept::release()
@@ -284,23 +317,27 @@ int TlsAccept::release()
 
 std::unique_ptr<TlsStream> TlsAccept::take()
 {
+    SSL_set_app_data(ssl_, nullptr); // the stream outlives this object and its state
     auto stream = std::make_unique<TlsStream>(fd_, ssl_);
     fd_ = -1;
     ssl_ = nullptr;
     return stream;
 }
 
-TlsServer::TlsServer(std::function<bool(const std::string &)> admit)
+TlsServer::TlsServer(std::function<bool(const std::string &, bool)> admit, std::function<bool()> gate12)
     : identity_(serverIdentity())
     , admit_(std::move(admit))
+    , gate12_(std::move(gate12))
 {
     if (identity_.fingerprint.empty())
         return;
     SSL_CTX *context = SSL_CTX_new(TLS_server_method());
     if (!context)
         return;
-    const bool ok = SSL_CTX_set_min_proto_version(context, TLS1_3_VERSION)
+    // The cipher list is for TLS 1.2 only; the 1.3 suites stay OpenSSL's.
+    const bool ok = SSL_CTX_set_min_proto_version(context, TLS1_2_VERSION)
         && SSL_CTX_set_max_proto_version(context, TLS1_3_VERSION)
+        && SSL_CTX_set_cipher_list(context, "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES128-GCM-SHA256") == 1
         && SSL_CTX_use_certificate_chain_file(context, identity_.certPath.c_str()) == 1
         && SSL_CTX_use_PrivateKey_file(context, identity_.keyPath.c_str(), SSL_FILETYPE_PEM) == 1
         && SSL_CTX_check_private_key(context) == 1;
@@ -339,6 +376,7 @@ TlsServer::TlsServer(std::function<bool(const std::string &)> admit)
     SSL_CTX_set_mode(context, SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER | SSL_MODE_ENABLE_PARTIAL_WRITE);
     SSL_CTX_set_num_tickets(context, 0);
     SSL_CTX_set_session_cache_mode(context, SSL_SESS_CACHE_OFF);
+    SSL_CTX_set_client_hello_cb(context, clientHello, this);
     SSL_CTX_set_alpn_select_cb(context, selectAlpn, nullptr);
     SSL_CTX_set_verify(context, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, verify);
     SSL_CTX_set_app_data(context, this);
@@ -355,10 +393,63 @@ TlsServer::~TlsServer()
     EVP_PKEY_free(key2_);
 }
 
+// A ClientHello with TLS 1.3 goes on unchanged. One without it (TLS 1.2 at
+// most) is let through only when TLS 1.2 is possible here, and then with one
+// set of parameters; what a client offers beyond them (a session id, a ticket,
+// secure renegotiation) is ignored.
+int TlsServer::clientHello(SSL *ssl, int *alert, void *arg)
+{
+    const auto *server = static_cast<TlsServer *>(arg);
+    auto *state = static_cast<HandshakeState *>(SSL_get_app_data(ssl));
+    auto refuse = [&](int description) {
+        *alert = description;
+        return SSL_CLIENT_HELLO_ERROR;
+    };
+    if (!state)
+        return refuse(SSL_AD_INTERNAL_ERROR);
+    // The versions: supported_versions when sent, else the legacy field's.
+    bool offers13 = false, offers12 = false;
+    const unsigned char *data = nullptr;
+    std::size_t length = 0;
+    if (SSL_client_hello_get0_ext(ssl, TLSEXT_TYPE_supported_versions, &data, &length)) {
+        for (std::size_t i = 1; i + 1 < length; i += 2) {
+            const unsigned version = static_cast<unsigned>(data[i]) << 8 | data[i + 1];
+            offers13 = offers13 || version == TLS1_3_VERSION;
+            offers12 = offers12 || version == TLS1_2_VERSION;
+        }
+    } else {
+        offers12 = SSL_client_hello_get0_legacy_version(ssl) >= TLS1_2_VERSION;
+    }
+    if (offers13 || !offers12)
+        return SSL_CLIENT_HELLO_SUCCESS; // below 1.2: OpenSSL says protocol_version
+    if (!server->cert2_ || !server->gate12_()) {
+        state->gated = true;
+        return refuse(SSL_AD_UNKNOWN_CA);
+    }
+    if (!SSL_client_hello_get0_ext(ssl, TLSEXT_TYPE_extended_master_secret, &data, &length))
+        return refuse(SSL_AD_HANDSHAKE_FAILURE);
+    // selectAlpn is not called for a hello that offers no name at all.
+    if (!SSL_client_hello_get0_ext(ssl, TLSEXT_TYPE_application_layer_protocol_negotiation, &data, &length))
+        return refuse(SSL_AD_NO_APPLICATION_PROTOCOL);
+    state->tls12 = true;
+    // On this connection only: server preference would change the suite TLS 1.3 picks.
+    SSL_set_options(ssl, SSL_OP_NO_TICKET | SSL_OP_NO_RENEGOTIATION | SSL_OP_NO_COMPRESSION | SSL_OP_CIPHER_SERVER_PREFERENCE);
+    // The signature algorithms hold for both certificates: a device's key is P-256 too.
+    if (SSL_set1_groups_list(ssl, "P-256") != 1 || SSL_set1_sigalgs_list(ssl, "ECDSA+SHA256") != 1
+        || SSL_set1_client_sigalgs_list(ssl, "ECDSA+SHA256") != 1)
+        return refuse(SSL_AD_INTERNAL_ERROR);
+    // An app on this computer probes without a certificate and reads the ALPN
+    // name, which Schannel gives out of a finished handshake only: none is
+    // insisted on. One that is shown is checked as always.
+    if (state->local)
+        SSL_set_verify(ssl, SSL_VERIFY_PEER, verify);
+    return SSL_CLIENT_HELLO_SUCCESS;
+}
+
 // A client that offers Ed25519 in signature_algorithms gets the Ed25519
 // certificate (what every paired client pinned); one that does not (Apple's
 // Network.framework) gets P-256. OpenSSL alone would hand P-256 to anyone who
-// offers both.
+// offers both. Under TLS 1.2 it is always P-256.
 int TlsServer::chooseCertificate(SSL *ssl, void *arg)
 {
     const auto *server = static_cast<TlsServer *>(arg);
@@ -371,6 +462,9 @@ int TlsServer::chooseCertificate(SSL *ssl, void *arg)
         if (sign == NID_ED25519 || (rhash == 0x08 && rsig == 0x07))
             ed = true;
     }
+    const auto *state = static_cast<const HandshakeState *>(SSL_get_app_data(ssl));
+    if (state && state->tls12)
+        ed = false;
     X509 *cert = ed ? server->cert1_ : server->cert2_;
     EVP_PKEY *key = ed ? server->key1_ : server->key2_;
     return SSL_use_certificate(ssl, cert) == 1 && SSL_use_PrivateKey(ssl, key) == 1 ? 1 : 0;
@@ -385,7 +479,15 @@ int TlsServer::verify(int, X509_STORE_CTX *store)
     SSL *ssl = static_cast<SSL *>(X509_STORE_CTX_get_ex_data(store, SSL_get_ex_data_X509_STORE_CTX_idx()));
     const auto *server = ssl ? static_cast<TlsServer *>(SSL_CTX_get_app_data(SSL_get_SSL_CTX(ssl))) : nullptr;
     const std::string print = pvai::fingerprint(X509_STORE_CTX_get_current_cert(store));
-    return server && !print.empty() && server->admit_(print) ? 1 : 0;
+    auto *state = ssl ? static_cast<HandshakeState *>(SSL_get_app_data(ssl)) : nullptr;
+    if (state)
+        state->certificate = true;
+    const bool tls12 = state && state->tls12;
+    if (server && !print.empty() && server->admit_(print, tls12))
+        return 1;
+    if (tls12) // alert unknown_ca, whatever else the chain check found
+        X509_STORE_CTX_set_error(store, X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT);
+    return 0;
 }
 
 std::string pairExporter(SSL *ssl)

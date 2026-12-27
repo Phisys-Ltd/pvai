@@ -157,7 +157,16 @@ so this path must hold up like ssh.
   system log, nothing counted. An app may so look whether pvai answers: ALPN
   is chosen before the certificate is asked for. It must complete its side of
   the handshake; then it closes. From any other address this counts as before.
-- TLS 1.3 only, ALPN `pvai/1` (or `pvai-screen/1`, `pvai-noscreen/1`), client certificate required. The daemon
+  Since 0.16.0 nothing from `127.0.0.1` or `::1` is counted for the lockout when
+  the handshake fails before the client has shown a certificate, under TLS 1.2
+  and 1.3 alike: a probe (no certificate, or the client closes or resets the
+  connection) writes nothing at all; any other such failure (wrong ALPN, no
+  extended master secret, protocol version, no TLS) gets the daemon's log line
+  only. So an app may also probe with TLS 1.2 and close after the ServerHello
+  (see "TLS 1.2"). A handshake that runs out of the time before login counts as
+  before.
+- TLS 1.3 (since 0.16.0 also TLS 1.2 for devices that cannot do 1.3, see
+  "TLS 1.2"), ALPN `pvai/1` (or `pvai-screen/1`, `pvai-noscreen/1`), client certificate required. The daemon
   accepts a client whose fingerprint is in `~/.config/pvai/devices.json`
   (`[{"fingerprint", "name", "added", "lastSeen"}]`; since 0.7.0 an entry
   may also hold a `guest` object, see "Sharing a session") and, while a
@@ -172,6 +181,82 @@ so this path must hold up like ssh.
   no `token` here: the client certificate is the login.
 - The app pins the daemon's fingerprint from pairing and refuses any other,
   with a loud warning; a new server key means pairing every device again.
+
+### TLS 1.2 (since 0.16.0)
+
+For devices that cannot do TLS 1.3 (Schannel on Windows 10). There is no
+switch: the host learns at pairing that a device uses TLS 1.2 and remembers it
+per device (`"tls12": true` in `devices.json`, written only when true). The
+mark is set when a device is added over a TLS 1.2 connection: pairing by code,
+pairing by comparison code, and a guest by invitation. No field of any message
+says it; the handshake does. The mDNS record does not change.
+
+A ClientHello that lists TLS 1.3 in `supported_versions` is handled as before.
+One that offers TLS 1.2 at most:
+
+- Below TLS 1.2: alert `protocol_version` (70).
+- From `127.0.0.1` or `::1` (since 0.16.0; not on a demo host) the handshake
+  goes on as below, whether or not a device has the mark or pairing is
+  possible: an app on this computer reads which ALPN name is chosen, which
+  under TLS 1.2 is in the ServerHello. A client certificate that is shown is
+  judged as from any address (for none, see below).
+- Else: no paired device has the mark and pairing is not possible for this address
+  now (no pairing window, no open invitation, no question on the screen, or
+  the address is blocked); and, from any address, a host without a P-256
+  identity: alert
+  `unknown_ca` (48) as the answer to the ClientHello, without a ServerHello.
+  This is not counted and writes no `rejected` line to the system log; the
+  daemon's log gets at most one line a minute.
+- Without the `extended_master_secret` extension: alert `handshake_failure`
+  (40), counted as a failed handshake (not from this computer, see "Probe").
+- Else the handshake runs with these parameters only: the suites
+  `ECDHE-ECDSA-AES256-GCM-SHA384` and `ECDHE-ECDSA-AES128-GCM-SHA256`, the
+  group P-256, signatures `ecdsa_secp256r1_sha256` (so the device's own key is
+  P-256 too), the daemon's P-256 certificate (never Ed25519; the client pins
+  `fp2`), no session tickets, no resumption, no renegotiation, no compression.
+  A client without a shared suite or group gets `handshake_failure` (40). ALPN
+  is required: a ClientHello without the ALPN extension, or one that offers
+  none of the daemon's names, gets `no_application_protocol` (120), counted as
+  a failed handshake. A session id, a `session_ticket` extension (empty or with a
+  ticket) and `renegotiation_info` or its SCSV (RFC 5746) in the ClientHello
+  are no error and are ignored: the daemon does a full handshake, issues no
+  ticket and resumes nothing.
+- At the client certificate, a device with the mark is admitted. A paired
+  device without it is no login over TLS 1.2: while pairing is possible it is
+  treated as an unknown device, so it can pair again (a `hello` gets
+  `rejected`, `unknown-device`), and a successful pairing writes its entry
+  anew, with the mark; else it is refused with `unknown_ca` (48) and counted as
+  an unknown device. An unknown device is admitted to pair while pairing is
+  possible, and from there everything is as under TLS 1.3; else it is refused
+  with `unknown_ca` (48) as under TLS 1.3.
+
+From `127.0.0.1` or `::1` (not on a demo host) a TLS 1.2 handshake without a
+client certificate completes, so that the client can read the ALPN choice
+(Schannel gives it out of a finished handshake only). The daemon then accepts
+nothing on that connection: it sends `close_notify`, reads and drops what comes
+for at most 300 ms and closes. This is not counted and not logged. Under TLS
+1.3 such a client gets `certificate_required` (116) as before, and from any
+other address a TLS 1.2 handshake without certificate fails with
+`handshake_failure` (40).
+
+So a refused TLS 1.2 device sees `unknown_ca` (48) either at its ClientHello
+or after its certificate; both mean that it is not paired here (for TLS 1.2).
+
+A device with the mark that logs in over TLS 1.3 loses the mark (it has moved
+to a system that does 1.3): from then on it is refused over TLS 1.2 like any
+paired device without the mark, until it is paired again over TLS 1.2 (see
+above; no `pvai revoke` and no new key are needed). Pairing the same device
+again over TLS 1.3 leaves no mark either.
+
+The exporter values ("Pairing", "Pairing by comparison code") have the same
+labels. Under TLS 1.2 the exporter is computed per RFC 5705 WITHOUT a context,
+which is not the same as a context of length zero (without a context the
+length field is absent too); under TLS 1.3 there is no such difference. In
+OpenSSL terms `use_context = 0`.
+
+A host up to 0.15.1 answers a ClientHello without TLS 1.3 with
+`protocol_version` (70) and counts it as a failed handshake, so a client that
+gets this alert must not try again by itself (it would block its address).
 
 ### Pairing
 
@@ -210,7 +295,8 @@ so this path must hold up like ssh.
    `{"type": "pair", "name": "<device name>", "proof": "<hex>"}`, where
    `proof` is HMAC-SHA256, in lowercase hex, keyed with the 16 bytes the
    code encodes (base32-decoded), over 32 bytes of TLS exporter output
-   (RFC 8446 7.5, label `EXPORTER-pvai-pair`, empty context). `name` is
+   (RFC 8446 7.5, label `EXPORTER-pvai-pair`, empty context; over TLS 1.2 see
+   "TLS 1.2"). `name` is
    stored without control characters and cut to 64 bytes. A man in the
    middle has a different TLS connection, hence a different exporter value,
    and cannot make a valid proof.
@@ -265,7 +351,8 @@ computer reaches has `thisComputerOnly: true`.
    in `pair`: control characters removed, cut to 64 bytes).
 2. The daemon answers `{"type": "pair-compare", "code": "123456", "seconds": 60}`.
 3. The comparison code is derived by both sides: 32 bytes of TLS exporter
-   output (RFC 8446 7.5, label `EXPORTER-pvai-compare`, empty context); the
+   output (RFC 8446 7.5, label `EXPORTER-pvai-compare`, empty context; over
+   TLS 1.2 see "TLS 1.2"); the
    first 4 bytes as a big-endian unsigned integer, modulo 1000000, as 6 digits
    with leading zeros. The app computes it itself and shows its own value;
    it refuses (and closes) if the `code` of the daemon differs. The terminal
@@ -333,7 +420,8 @@ terminal on the host, after comparing the codes.
 
 ### Devices and limits
 
-- `pvai devices` lists paired devices with their last contact;
+- `pvai devices` lists paired devices with their last contact (since 0.16.0
+  with the words `TLS 1.2` for a device with that mark, see "TLS 1.2");
   `pvai revoke <name|fingerprint>` removes one and closes its connections.
   In `devices.json`, `added` and `lastSeen` are Unix time (`lastSeen` 0
   before the first login).

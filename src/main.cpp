@@ -1432,8 +1432,9 @@ int runDevices()
         return 0;
     }
     for (const auto &d : devices)
-        std::printf("%-24s  added %s  last seen %s%s\n  %s\n", d.name.c_str(), when(d.added).c_str(), when(d.lastSeen).c_str(),
-                    d.guest ? ("  guest of session " + d.guest->session + " (" + d.guest->state + ")").c_str() : "", d.fingerprint.c_str());
+        std::printf("%-24s  added %s  last seen %s%s%s\n  %s\n", d.name.c_str(), when(d.added).c_str(), when(d.lastSeen).c_str(),
+                    d.guest ? ("  guest of session " + d.guest->session + " (" + d.guest->state + ")").c_str() : "",
+                    d.tls12 ? "  TLS 1.2" : "", d.fingerprint.c_str());
     return 0;
 }
 
