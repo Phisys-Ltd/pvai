@@ -1,4 +1,4 @@
-# pvai: Claude Code and Codex sessions reachable by voice from the PhiVoice AI app.
+# pvai: Claude Code, Codex and Kimi Code sessions reachable by voice from the PhiVoice AI app.
 # One build on RHEL 9 (or Rocky/Alma 9) serves every RPM distribution; see
 # packaging/rpm/README.md for how to build it and where it was tested.
 # Mirrors debian/rules: Release build, tests off, and the firewalld service and
@@ -9,7 +9,7 @@ Name:           pvai
 %global upstream_version 0.15.1
 Version:        0.15.1
 Release:        1%{?dist}
-Summary:        Claude Code and Codex sessions reachable by voice (PhiVoice AI host side)
+Summary:        Claude Code, Codex and Kimi Code sessions by voice (PhiVoice AI host side)
 License:        Apache-2.0 AND MIT AND Unlicense
 URL:            https://github.com/Phisys-Ltd/pvai
 Source0:        https://github.com/Phisys-Ltd/pvai/archive/refs/tags/v%{upstream_version}.tar.gz#/%{name}-%{upstream_version}.tar.gz
@@ -34,7 +34,7 @@ Suggests:       openssh-server
 The host side of PhiVoice AI. "pvai run -- claude" runs Claude Code in a
 pseudo-terminal, "pvai codex" runs the Codex TUI on Codex's shared app
 server; the daemon (started on demand) knows the host's live sessions and
-lets the PhiVoice AI app on the Mac send prompts, answer dialogs, follow
+lets the PhiVoice AI app send prompts, answer dialogs, follow
 the conversation and hear the end of each turn, directly over TLS once it
 is paired (pvai listen, pvai pair) or over an ssh port forward.
 

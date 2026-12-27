@@ -18,11 +18,11 @@ Depends:
  ${misc:Depends},
  ${shlibs:Depends}
 Suggests: openssh-server
-Description: PhiVoice AI: Claude Code and Codex sessions reachable by voice
+Description: PhiVoice AI: Claude Code, Codex and Kimi Code sessions by voice
  The host side of PhiVoice AI. `pvai run -- claude` runs Claude Code in a
  pseudo-terminal, `pvai codex` runs the Codex TUI on Codex's shared app
  server; the daemon (started on demand) knows the host's live sessions and
- lets the PhiVoice AI app on the Mac send prompts, answer dialogs, follow
+ lets the PhiVoice AI app send prompts, answer dialogs, follow
  the conversation and hear the end of each turn, directly over TLS once it
  is paired (pvai listen, pvai pair) or over an ssh port forward.
  .

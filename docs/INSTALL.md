@@ -1,17 +1,20 @@
 # Installing pvai
 
 pvai is the host side of PhiVoice AI. Install it on every machine where
-Claude Code or Codex runs and that the PhiVoice AI app should reach; the
-app itself runs on the Mac.
+Claude Code, Codex or Kimi Code runs and that the PhiVoice AI app should
+reach; the app runs on the same computer or on another device.
 
 ## Requirements
 
 - **Systems**: Debian 13 (trixie) and Ubuntu 24.04 (noble) on amd64 or
-  arm64, from the apt repository below; other Linux systems from source;
-  macOS (Apple silicon or Intel) through Homebrew or from source.
-- **Claude Code** (`claude` on the PATH) and/or **Codex** (`codex` on the
-  PATH or in `~/.local/bin`). pvai is tested with Claude Code 2.1.314 and
-  Codex 0.166.0. It reads hook payloads, status line fields and app server
+  arm64, from the apt repository below; Fedora, RHEL, AlmaLinux, Rocky and
+  openSUSE from the RPM repository; other Linux systems with the static
+  binary or from source; macOS (Apple silicon or Intel) through Homebrew,
+  the installer package or from source; Windows 10 1809 or newer (x64)
+  with the MSI.
+- **Claude Code** (`claude` on the PATH), **Codex** (`codex` on the
+  PATH or in `~/.local/bin`) and/or **Kimi Code** (`kimi`). pvai is
+  tested with Claude Code 2.1.314 and Codex 0.166.0. It reads hook payloads, status line fields and app server
   methods that older versions may lack, so update those first if something
   is missing (`claude update`, `npm install -g @openai/codex` or however
   you installed Codex).
@@ -224,7 +227,17 @@ add `-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3)` to the first `cmake`.
 
 ## Set up per user
 
-Do this as the user that runs Claude Code or Codex.
+Do this as the user that runs Claude Code, Codex or Kimi Code.
+
+**Installing an assistant.** A missing assistant can be installed for this
+user from the app, or with `pvai install claude|codex|kimi`; `pvai login
+claude|codex|kimi` logs it in (it shows a link and a code). Claude Code
+comes from Anthropic's installer, Codex and Kimi Code from npm, with the
+system's Node when it is new enough, else with a Node that pvai downloads
+for itself. Everything goes into the user's own folders, without
+administrator rights. Since 0.16.0 this also works on Windows (Kimi Code
+needs Git for Windows there), and an installation reports its progress to
+the app: the steps, and a percentage while Node is downloaded.
 
 **Claude Code.** pvai learns where a turn stands from Claude Code's hooks
 and status line, configured in `~/.claude/settings.json`. Either run
@@ -318,6 +331,9 @@ alias codex='pvai codex'
 
 The daemon also finds Codex threads that the app starts itself.
 
+**Kimi Code** needs no hooks and no command of pvai's: the daemon runs one
+`kimi acp` for the sessions the app starts.
+
 ### The inbox folder (since 0.10.1)
 
 Files the app sends to a session land in `~/.cache/pvai/inbox`, and every
@@ -337,6 +353,12 @@ repository (the trust would then cover far more than the inbox).
 The trust covers everything below the inbox folder, so pvai stores uploads as
 `STAMP-NAME` files in a directory per session and never creates a dot entry
 (`.claude`, `.mcp.json`, `.git`) or a `CLAUDE.md` there.
+
+Size limits (since 0.16.0): one file up to 500 MiB, a session's inbox up to
+1 GiB. A full inbox makes room by deleting its oldest files; which files it
+keeps is in "Files" in `PROTOCOL.md`. The files of one message to another
+session may have 500 MiB together, those of all open messages 1 GiB, and
+the app can fetch a file of up to 500 MiB from a session.
 
 To undo it, remove the folder's entry from `projects` in `~/.claude.json`
 (the inbox folder's full path as the key) while no Claude Code runs. The daemon then sets it up again at its next start;
@@ -423,6 +445,10 @@ terminal, do not ask; their link is for this computer.
 Scan the code or open the link in the app. Only paired devices get past the
 TLS handshake; `pvai devices` lists them, `pvai revoke NAME` removes one,
 `pvai listen off` turns it off.
+
+A device that cannot do TLS 1.3, such as the PhiVoice AI app on Windows 10,
+pairs and connects with TLS 1.2 (since 0.16.0). There is nothing to switch
+on; `pvai devices` shows "TLS 1.2" for such a device.
 
 While it is on, the host announces itself on the local network (mDNS), so
 the app finds it again when its address changes. To stay invisible, switch the
@@ -529,6 +555,7 @@ Only a running daemon listens. After a reboot it starts with the first
 - Debian and Ubuntu: `sudo apt update && sudo apt upgrade`.
 - Fedora, RHEL: `sudo dnf upgrade --refresh pvai`; openSUSE: `sudo zypper refresh && sudo zypper update pvai`.
 - Homebrew: `brew upgrade pvai`.
+- macOS package: install the new `.pkg` over the old one.
 - Windows: install the new MSI over the old one; it restarts the daemon
   itself (see "Windows installer").
 - Static binary: unpack the new tarball and install it over the old one.
@@ -552,6 +579,7 @@ the file and are safe.
 As each user that set pvai up:
 
 ```
+pvai uninstall-service            # if you ran install-service
 pvai uninstall-hooks              # takes pvai's hooks and status line out of ~/.claude/settings.json
 pvai daemon stop --force         # stops this user's daemon
 rm -r ~/.config/pvai              # token, TLS key, paired devices, listen setting
@@ -607,7 +635,9 @@ Then the program:
 - **Restart the daemon**: `pvai daemon restart` (refused while prompts are
   queued; `--force` drops them). A daemon that no longer answers:
   `pkill -f '^pvai daemon'; pvai token >/dev/null`.
-  Its log is `daemon.log` in `$XDG_RUNTIME_DIR/pvai/` (without
+  `pvai log` prints the daemon's log (`-f` follows it). When the daemon runs
+  as a systemd unit the log is in the journal, which `pvai log` reads since
+  0.16.0; else it is `daemon.log` in `$XDG_RUNTIME_DIR/pvai/` (without
   `XDG_RUNTIME_DIR`: `/run/user/<uid>/pvai/` where that directory exists,
   else, as on macOS, `$TMPDIR/pvai-<uid>/`). Since 0.15.0 the daemon removes
   the `<id>.sock` and `<id>.claude` files that a `pvai run` which crashed or was
@@ -618,3 +648,9 @@ Then the program:
 - **Direct access does not answer.** `pvai listen` shows what the daemon
   listens on; check the firewall; a device that was revoked or a host
   whose key changed must pair again (`pvai pair`).
+- **Report a problem** (since 0.16.0): `pvai report` prints a support report
+  with the version and system, the service, the assistants, the paired
+  devices and the end of the daemon's log. Nothing is sent. It is not
+  anonymous, so read it before you share it. Problems with pvai go to
+  [GitHub issues](https://github.com/Phisys-Ltd/pvai/issues); report a
+  vulnerability privately, see [`SECURITY.md`](../SECURITY.md).

@@ -57,6 +57,7 @@ own, one per block, without the leading `!`.
 - `pvai peers` lists the sessions you can write to, also on other hosts.
 - `pvai propose HOST/SESSION "TEXT"` sends a message (`-` reads TEXT from
   stdin). The owner releases each message in the app, so it arrives later.
+  `--file PATH` (repeatable) sends files with it, up to 500 MiB per message.
 - An incoming message names the command to answer it in its first line,
   usually `pvai propose --reply ID HOST/SESSION "..."`. Use exactly that.
 - The answer comes back as a new prompt in this session; do not wait or poll.

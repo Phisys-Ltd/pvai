@@ -2,8 +2,8 @@
 
 The daemon behind PhiVoice AI: it makes Claude Code, Codex and Kimi Code
 sessions on a host reachable for an app, so prompts can be spoken instead of typed and the
-end of each turn can be read aloud. One C++20 binary for Linux and macOS,
-without Qt; the app talks to it over the JSON protocol in
+end of each turn can be read aloud. One C++20 binary for Linux, macOS and
+Windows, without Qt; the app talks to it over the JSON protocol in
 `docs/PROTOCOL.md`.
 
 ## Shape
@@ -54,7 +54,8 @@ yourself is never overwritten.
 
 ## Build and use
 
-Installation (apt, Homebrew, source), setting up a user, connecting the
+Installation (apt, dnf or zypper, Homebrew, macOS package, Windows
+installer, static Linux binary, source), setting up a user, connecting the
 app, updating and removing: see [`docs/INSTALL.md`](docs/INSTALL.md).
 
 The commands:
@@ -63,18 +64,26 @@ The commands:
 pvai run -- claude                   # instead of plain `claude` (writes the hooks when needed)
 pvai run --new -- claude             # a new session even where a restored one could be continued
 pvai install-hooks / uninstall-hooks # the hooks and status line in ~/.claude/settings.json
-pvai install-service                 # the daemon as a systemd user service / macOS LaunchAgent, up after every boot
+pvai install-service                 # the daemon as a systemd user service / macOS LaunchAgent / Windows logon task, up after every boot
+pvai uninstall-service               # remove that service again
+pvai daemon stop|restart [--force]   # stop or restart the daemon; refused while prompts are queued
+pvai install claude|codex|kimi       # install an assistant for this user, as the app can (on Windows since 0.16.0)
+pvai login claude|codex|kimi         # log it in: shows a link and a code
 pvai codex [--new]                   # instead of plain `codex`
 pvai start [--name L] DIR            # Claude Code without a terminal (as the app's +)
 pvai attach <session>                # look at / type into it; Ctrl+\ leaves it running
-pvai listen 192.168.1.10            # direct access without ssh (TLS, port 7471)
-pvai pair                           # a link and QR code for one device, 10 minutes
-pvai devices / pvai revoke <name>   # paired devices
+pvai stop <session>                  # end a session started with start
+pvai listen 192.168.1.10             # direct access without ssh (TLS, port 7471)
+pvai announce [on|off]               # announce the host on the local network (mDNS), or not
+pvai firewall [--remove]             # Windows: let other devices in the private network reach pvai
+pvai pair                            # a link and QR code for one device, 10 minutes
+pvai devices / pvai revoke <name>    # paired devices ("TLS 1.2" marks one that cannot do TLS 1.3)
+pvai share <session>                 # invite a guest to one session; share list / share revoke <name>
 pvai answer <session> allow|deny     # the dialog it waits on
 pvai clear-input <session>           # empty its prompt box (a draft, a command left in shell mode)
 pvai interrupt <session>             # cancel the running turn or a hung request, the session stays (Esc; since 0.5.81)
 pvai effort <session> <level>        # Claude Code low|medium|high|xhigh|max, Codex minimal..xhigh (since 0.5.82)
-pvai upload <session> <file>         # put a file into the session's inbox, as the app does (since 0.5.83)
+pvai upload <session> <file>         # put a file into the session's inbox, as the app does (since 0.5.83; up to 500 MiB)
 pvai forget <dir> <id>               # delete an ended Claude Code conversation for good
 pvai sessions                        # what runs on this host
 pvai watch                           # what an app would see, for checks
@@ -85,7 +94,21 @@ pvai propose <host>/<session> "text" # a message to another session, released by
 pvai propose <host>/<session> --file /abs/or/relative/path [--file ...] ["text"]  # the same with files (since 0.6.0)
 pvai download <proposal> <file> <outpath>  # fetch a proposal's file from the daemon's outbox (tests, debugging; since 0.6.0)
 pvai peers                           # the sessions it can go to, also on other hosts (from the app)
+pvai --version                       # print the version
 ```
+
+A device that cannot do TLS 1.3, such as the PhiVoice AI app on Windows 10,
+is accepted with TLS 1.2 by itself (since 0.16.0).
+
+Since 0.16.0 one file can be up to 500 MiB and a session's inbox up to
+1 GiB; a full inbox deletes its oldest files to make room.
+
+## Problems
+
+`pvai report` prints a support report; read it before you share it, nothing
+is sent. Report problems with pvai as
+[GitHub issues](https://github.com/Phisys-Ltd/pvai/issues). Report a
+vulnerability privately, not as an issue: see [`SECURITY.md`](SECURITY.md).
 
 ## Licence
 
@@ -93,4 +116,4 @@ Apache License 2.0, see `LICENSE`. `third_party/qrcodegen` is Nayuki's QR
 Code generator under the MIT licence (its own `LICENSE` there);
 `third_party/mdns` is mjansson's mDNS/DNS-SD header, public domain (its
 own `LICENSE` there). The
-PhiVoice AI app for macOS is a separate, proprietary product of Phisys Ltd.
+PhiVoice AI app is a separate, proprietary product of Phisys Ltd.
