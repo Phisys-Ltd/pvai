@@ -202,6 +202,7 @@ int main(int argc, char **argv)
         };
         const json before = welcome();
         check(!before.empty() && !before.contains("installedVersion"), "no installedVersion while the binary is the running one");
+        check(!before.contains("installedBy"), "no installedBy of a copy by hand");
         {
             std::ofstream(next) << "#!/bin/sh\necho 999.0.0\n";
         }

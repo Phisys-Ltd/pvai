@@ -483,6 +483,42 @@ std::string stableExe()
     return stableExe(selfExe());
 }
 
+std::string installedBy(const std::string &exe, const std::string &root)
+{
+    namespace fs = std::filesystem;
+    if (exe.find("/Cellar/") != std::string::npos || exe.rfind("/opt/homebrew/", 0) == 0 || exe.rfind("/home/linuxbrew/", 0) == 0)
+        return "homebrew";
+    std::string lowered = exe;
+    for (char &c : lowered)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (lowered.find("/appdata/local/programs/pvai/") != std::string::npos) // the MSI: per user
+        return "msi";
+    std::error_code ec;
+    const auto there = [&](const char *path) { return fs::exists(root + path, ec); };
+    if (exe == "/usr/local/bin/pvai") // where the macOS package puts it, and its receipt
+        return there("/var/db/receipts/com.phisys.pvai.plist") || there("/var/db/receipts/com.phisys.pvai.bom") ? "pkg" : "";
+    if (exe != "/usr/bin/pvai")
+        return "";
+    const auto anyFile = [&](const char *dir, const std::function<bool(const std::string &)> &wanted) {
+        for (fs::directory_iterator it(root + dir, ec), end; !ec && it != end; it.increment(ec))
+            if (wanted(it->path().filename().string()))
+                return true;
+        return false;
+    };
+    // dpkg first: a Debian can have the rpm tool.
+    if (anyFile("/var/lib/dpkg/info", [](const std::string &name) {
+            return name == "pvai.list" || (name.starts_with("pvai:") && name.ends_with(".list"));
+        }))
+        return anyFile("/var/lib/apt/lists", [](const std::string &name) { return name.starts_with("apt.phisys.com_"); }) ? "apt" : "deb";
+    if (there("/usr/lib/sysimage/rpm") || there("/var/lib/rpm")) {
+        if (there("/usr/bin/zypper"))
+            return "zypper";
+        if (there("/usr/bin/dnf"))
+            return "dnf";
+    }
+    return "";
+}
+
 void resetChildSignals()
 {
     // An ignored signal stays ignored through exec: the program and its

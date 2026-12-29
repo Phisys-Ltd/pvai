@@ -531,6 +531,44 @@ int main(int, char **argv)
 #endif
     }
 
+    // ---- installedBy(): from the program's place and what the package tools left.
+    {
+        const std::string root = home.path + "/made", usr = "/usr/bin/pvai";
+        const auto make = [&](const std::string &file) {
+            fs::create_directories(fs::path(root + file).parent_path());
+            std::ofstream(root + file) << "";
+        };
+        const auto is = [&](const std::string &exe, const std::string &value) {
+            const std::string got = installedBy(exe, root);
+            check(got == value, "installedBy(" + exe + ") is \"" + value + "\": " + got);
+        };
+        for (const char *exe : {"/opt/homebrew/bin/pvai", "/usr/local/Cellar/pvai/1/bin/pvai", "/home/linuxbrew/.linuxbrew/Cellar/pvai/1/bin/pvai"})
+            is(exe, "homebrew");
+        is("C:/Users/x/AppData/Local/Programs/pvai/pvaiw.exe", "msi");
+        is(usr, "");
+        is("/usr/local/bin/pvai", "");
+        make("/var/db/receipts/com.phisys.pvai.bom");
+        is("/usr/local/bin/pvai", "pkg");
+        is("/home/x/build/pvai", "");
+        make("/usr/bin/dnf");
+        is(usr, ""); // no rpm database
+        make("/var/lib/rpm/rpmdb.sqlite");
+        is(usr, "dnf");
+        make("/usr/bin/zypper");
+        is(usr, "zypper");
+        make("/var/lib/dpkg/info/pvai-other.list");
+        is(usr, "zypper");
+        make("/var/lib/dpkg/info/pvai.list");
+        is(usr, "deb"); // dpkg before rpm; a downloaded file
+        make("/var/lib/apt/lists/apt.phisys.com_dists_stable_InRelease");
+        is(usr, "apt");
+        is("/home/x/.local/bin/pvai", "");
+#ifndef _WIN32 // no ':' in a file name there
+        fs::rename(root + "/var/lib/dpkg/info/pvai.list", root + "/var/lib/dpkg/info/pvai:arm64.list");
+        is(usr, "apt");
+#endif
+    }
+
     // ---- isServiceRuntimeDir: the installed service is started only for the runtime directory its daemon uses.
     {
         check(!isServiceRuntimeDir(runtimeDir()), "another XDG_RUNTIME_DIR: the service is not started");

@@ -2339,6 +2339,8 @@ private:
                 welcome["installedVersion"] = installedVersion_;
             if (!startFolder_.empty())
                 welcome["home"] = startFolder_;
+            if (!demo_ && !installedBy_.empty())
+                welcome["installedBy"] = installedBy_;
             return welcome;
         }
         for (json &assistant : welcome["assistants"])
@@ -6380,6 +6382,8 @@ private:
     FileSig exeSeen_ = exeStarted_; // as last looked at
     Clock::time_point exeChecked_ = Clock::now();
     std::string installedVersion_; // empty while it is the running one
+    // Looked up at the start: an update can replace the file later.
+    const std::string installedBy_ = installedBy(selfExe());
     // startFolder(), looked up once: a home on a network drive that is gone
     // would hold up the loop at every welcome.
     std::string startFolder_;

@@ -59,6 +59,12 @@ std::string selfExe();
 // file, which a Homebrew upgrade moves. Else `exe` itself.
 std::string stableExe(const std::string &exe);
 std::string stableExe(); // of selfExe()
+// How pvai was installed (PROTOCOL.md, `welcome.installedBy`), by where `exe`
+// (the resolved file, as selfExe() says it) is and what the package tools
+// left: "homebrew", "apt", "deb", "zypper", "dnf", "pkg", "msi", or empty for
+// a build or a copy by hand. `root` is put before the files looked at (for the
+// tests). Starts nothing and throws nothing.
+std::string installedBy(const std::string &exe, const std::string &root = "");
 // SIGPIPE, SIGINT, SIGQUIT and SIGTSTP back to their defaults, for a child
 // before exec (an ignored signal would survive into the program).
 void resetChildSignals();

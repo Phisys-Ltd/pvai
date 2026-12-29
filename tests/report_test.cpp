@@ -421,6 +421,7 @@ int main(int argc, char **argv)
         }
         check(guestWelcome.is_object() && guestWelcome.contains("guest") && !guestWelcome.contains("report"), "a guest's welcome has no report");
         check(!guestWelcome.contains("home"), "a guest's welcome has no home");
+        check(!guestWelcome.contains("installedBy"), "a guest's welcome has no installedBy");
         check(rejected.is_object() && rejected.value("reason", "") == "guest-denied" && rejected.value("ref", 0) == 5 && !answered,
               "a guest's report: guest-denied");
     }
