@@ -31,6 +31,12 @@ const ConfirmText kTexts[] = {
     {"it", "pvai: abbina questo computer",
      "“{name}” su questo computer vuole abbinarsi a pvai.\n\nCodice: {code}\n\nConsenti solo se PhiVoice AI mostra lo stesso codice.",
      "Non consentire", "Consenti"},
+    {"pl", "pvai: parowanie tego komputera",
+     "„{name}” na tym komputerze chce sparować się z pvai.\n\nKod: {code}\n\nZezwól tylko wtedy, gdy PhiVoice AI pokazuje ten sam kod.",
+     "Nie zezwalaj", "Zezwól"},
+    {"pt", "pvai: parear este computador",
+     "“{name}” neste computador quer ser pareado com o pvai.\n\nCódigo: {code}\n\nPermita somente se o PhiVoice AI mostrar o mesmo código.",
+     "Não permitir", "Permitir"},
 };
 
 std::string testProgram()

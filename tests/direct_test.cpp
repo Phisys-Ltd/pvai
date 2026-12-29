@@ -1415,7 +1415,7 @@ int main(int argc, char **argv)
             complete = complete && *text.header && *text.message && *text.deny && *text.allow && once("{name}") && once("{code}")
                        && filled.find_first_of("{}") == std::string::npos;
         }
-        check(languages == "en de es fr it " && complete, "the dialog's words: five languages, each complete: " + languages);
+        check(languages == "en de es fr it pl pt " && complete, "the dialog's words: seven languages, each complete: " + languages);
         auto chosen = [](const char *all, const char *messages, const char *lang) {
             for (const auto &[name, value] : {std::pair{"LC_ALL", all}, {"LC_MESSAGES", messages}, {"LANG", lang}})
                 value ? ::setenv(name, value, 1) : ::unsetenv(name);
@@ -1424,7 +1424,7 @@ int main(int argc, char **argv)
         ::setenv("PVAI_TEST_CONFIRM", "unused", 1); // the environment decides on every platform then
         const std::string saved = std::getenv("LANG") ? std::getenv("LANG") : "";
         check(chosen(nullptr, nullptr, "de_DE.UTF-8") == "de" && chosen(nullptr, "fr_FR", "de_DE") == "fr" && chosen("it.UTF-8", "fr_FR", "de_DE") == "it"
-                  && chosen("", "", "es") == "es" && chosen(nullptr, nullptr, "pt_BR") == "en" && chosen(nullptr, nullptr, "C.UTF-8") == "en"
+                  && chosen("", "", "es") == "es" && chosen(nullptr, nullptr, "pt_BR") == "pt" && chosen(nullptr, nullptr, "nl_NL") == "en" && chosen(nullptr, nullptr, "C.UTF-8") == "en"
                   && chosen(nullptr, nullptr, nullptr) == "en",
               "the dialog's language from LC_ALL, LC_MESSAGES, LANG; English for others");
         chosen(nullptr, nullptr, saved.empty() ? nullptr : saved.c_str());
