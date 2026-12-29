@@ -1,3 +1,11 @@
+pvai (0.16.1-1) trixie; urgency=medium
+
+  * macOS: the daemon starts again after a restart of the Mac. The folder for its socket and log is gone then, macOS creates it with more open permissions, and pvai refused it. A folder of the user that nobody else can write to is now set right; an installed launch agent needs no change. With 0.16.0 and older this helps: chmod 700 "$(getconf DARWIN_USER_TEMP_DIR)pvai-$(id -u)".
+  * The window that asks for a pairing on the screen also speaks Polish and Portuguese.
+  * For the app: welcome.installedBy says how pvai was installed (apt, deb, dnf, zypper, homebrew, pkg, msi), so that an app can show the command for an update.
+
+ -- Marius Schumacher <marius.schumacher@phisys.com>  Tue, 29 Dec 2026 18:27:23 +0100
+
 pvai (0.16.0-1) trixie; urgency=medium
 
   * The app can report a problem: pvai report (and the app, through the daemon) puts together a support report to read and change before it is shared; the daemon sends it nowhere. Home folders are left out of it. pvai log reads the journal when the daemon runs as a systemd unit.
