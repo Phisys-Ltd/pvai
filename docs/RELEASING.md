@@ -9,9 +9,12 @@ Pushing the tag starts two workflows:
   Linux tarballs, `SHA256SUMS`, and the GitHub release.
 - `windows-package.yml`: the MSI, added to the same release.
 
-The release appears at once and fills up when the builds are done. If the MSI
-fails, the other files are still uploaded and the `release` job ends red;
-re-run `windows-package`, then that job.
+The release appears at once, as a pre-release, and fills up when the builds are
+done. It stays a pre-release until the packages are published everywhere (last
+step below), so `releases/latest` keeps pointing at the previous version.
+
+If the MSI fails, the other files are still uploaded and the `release` job ends
+red; re-run `windows-package`, then that job.
 
 The packages are built with tests off, as the hand builds are, and only the
 Windows workflow runs the test suite. Run it before tagging.
@@ -39,7 +42,8 @@ publish as usual.
 ### rpm repository
 
 The artifacts `rpm-x86_64` and `rpm-aarch64` hold the unsigned binary rpms.
-Sign and publish them as usual.
+Sign and publish them as usual, then replace the two rpms of the release with
+the signed ones and renew `SHA256SUMS`. A repeated run keeps signed rpms.
 
 ### macOS package
 
@@ -51,6 +55,12 @@ The workflow only checks that it builds. Build, sign and notarize it with
     GITHUB_TOKEN=... scripts/github-release.sh --tag vX.Y.Z --artifacts release
 
 Run this after the workflow has finished, from a checkout of the tag.
+
+### Latest
+
+When the packages are in the stable repositories:
+
+    gh release edit vX.Y.Z --prerelease=false --latest
 
 ## Not part of the workflow
 

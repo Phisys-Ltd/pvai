@@ -69,6 +69,7 @@ jobs:
 
   # Only on a tag push: windows-package.yml fails if the release is missing when its MSI is ready.
   # Not a draft, because scripts/github-release.sh looks the release up by tag, which skips drafts.
+  # A pre-release, so that releases/latest stays on the last version until the owner publishes this one.
   open-release:
     if: github.event_name == 'push'
     needs: prepare
@@ -84,7 +85,7 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
               --title "pvai $VERSION" --notes "The packages are being built."
 
   # The same packages as phi-packaging's sbuild run: dpkg-buildpackage -b in a clean system of the
@@ -307,6 +308,37 @@ jobs:
               gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir dist
             fi
           done
+      # The owner replaces the rpms with signed ones. A repeated run must not put unsigned ones back.
+      - name: Keep signed rpms
+        run: |
+          # Only "not found" means that there is nothing to keep; any other failure stops here.
+          if ! names="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>view.err)"; then
+            grep -q 'release not found' view.err || { cat view.err >&2; exit 1; }
+            names=""
+          fi
+          for file in dist/*.rpm; do
+            name="$(basename "$file")"
+            grep -qxF "$name" <<<"$names" || continue
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir released
+            if python3 - "released/$name" <<'PY'
+          import struct, sys
+          data = open(sys.argv[1], "rb").read()
+          # The signature header follows the 96 byte lead; its index entries have 16 bytes.
+          magic, _, count, _ = struct.unpack(">4sIII", data[96:112])
+          if magic != b"\x8e\xad\xe8\x01":
+              sys.exit("no rpm signature header")
+          tags = {struct.unpack(">I", data[112 + 16 * i:116 + 16 * i])[0] for i in range(count)}
+          # DSA and RSA over the header, OpenPGP (rpm 6), PGP and GPG over header and payload.
+          sys.exit(0 if tags & {267, 268, 278, 1002, 1005} else 3)
+          PY
+            then
+              echo "keeping the signed $name"
+              cp "released/$name" "$file"
+            else
+              code=$?
+              [ "$code" -eq 3 ] || exit "$code"
+            fi
+          done
       - name: Release and SHA256SUMS
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -317,7 +349,3 @@ jobs:
             echo "The release has no MSI. Re-run windows-package, then this job." >&2
             exit 1
           fi
-      # open-release held "latest" back while the release was empty.
-      - name: Mark as latest
-        if: github.event_name == 'push'
-        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --latest
