@@ -19,7 +19,9 @@ this file; a change lands here first, then in both implementations.
   `$XDG_RUNTIME_DIR/pvai/app.sock` (`/run/user/<uid>/pvai/app.sock`; without
   `XDG_RUNTIME_DIR` the same directory logind made, else
   `$TMPDIR/pvai-<uid>/app.sock`). The directory is mode 0700 and owned by the
-  user (the daemon refuses to start in any other), the socket 0600. A peer on
+  user, the socket 0600. The daemon refuses to start in any other; since
+  0.16.1 it sets a directory of the user that nobody else can write to to
+  0700 itself. A peer on
   it is an app exactly like one on loopback TCP: `hello` needs the `token`,
   the wrapper, hook, `register`, `attach`, `pair-open`, `revoke` and `listen`
   messages are refused, the silence, hello and output limits are the same,

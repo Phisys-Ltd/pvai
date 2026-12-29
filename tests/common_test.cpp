@@ -852,5 +852,105 @@ int main(int, char **argv)
         sys::waitpid(daemon, nullptr, 0);
     }
 #endif
+
+#ifndef _WIN32
+    // ---- The runtime directory: one that only its owner could write to is closed, any other is refused.
+    // launchd creates it for the daemon's log after a reboot, with mode 0744.
+    {
+        const std::string before = std::getenv("XDG_RUNTIME_DIR");
+        const std::string base = home.path + "/rt", dir = base + "/pvai";
+        fs::create_directories(base);
+        ::setenv("XDG_RUNTIME_DIR", base.c_str(), 1);
+        const auto mode = [](const std::string &path) {
+            struct stat st{};
+            return ::lstat(path.c_str(), &st) == 0 ? static_cast<int>(st.st_mode & 07777) : -1;
+        };
+        const auto octal = [](int bits) {
+            std::ostringstream out;
+            out << std::oct << bits;
+            return out.str();
+        };
+        const auto refusal = [] {
+            try {
+                runtimeDir();
+                return std::string();
+            } catch (const std::exception &e) {
+                return std::string(e.what());
+            }
+        };
+        const auto changedAt = [](const std::string &path) {
+            struct stat st{};
+            ::lstat(path.c_str(), &st);
+#ifdef __APPLE__
+            return std::pair(st.st_ctimespec.tv_sec, st.st_ctimespec.tv_nsec);
+#else
+            return std::pair(st.st_ctim.tv_sec, st.st_ctim.tv_nsec);
+#endif
+        };
+        ::mkdir(dir.c_str(), 0700);
+        textfile::writeFile(dir + "/daemon.log", "kept\n");
+        for (const int open : {0744, 0755}) {
+            ::chmod(dir.c_str(), open);
+            const std::string why = refusal();
+            check(why.empty() && mode(dir) == 0700, "a folder with mode " + octal(open) + " is closed and accepted: " + why);
+        }
+        check(slurp(dir + "/daemon.log") == "kept\n", "the file in it stays");
+        for (const int writable : {0770, 0707, 0777}) {
+            ::chmod(dir.c_str(), writable);
+            check(refusal().find("is not a private directory") != std::string::npos && mode(dir) == writable,
+                  "a folder others can write to is refused and keeps its mode " + octal(writable));
+        }
+        for (const int closed : {0700, 0500}) {
+            ::chmod(dir.c_str(), closed);
+            const auto at = changedAt(dir);
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            check(refusal().empty() && mode(dir) == closed && changedAt(dir) == at,
+                  "a folder closed already is not written to " + octal(closed));
+        }
+        ::chmod(dir.c_str(), 0700);
+        const std::string good = base + "/good";
+        fs::rename(dir, good);
+        fs::create_directory_symlink(good, dir);
+        check(refusal().find("is not a private directory") != std::string::npos, "a symlink to a good folder is refused");
+        ::chmod(good.c_str(), 0755);
+        check(!refusal().empty() && mode(good) == 0755, "and what it points to is left alone");
+        ::setenv("XDG_RUNTIME_DIR", before.c_str(), 1);
+    }
+
+    // ---- `pvai daemon` starts in the folder as launchd leaves it after a reboot, and answers.
+    {
+        const std::string before = std::getenv("XDG_RUNTIME_DIR");
+        const std::string base = home.path + "/boot", dir = base + "/pvai", log = dir + "/daemon.log";
+        fs::create_directories(dir);
+        textfile::writeFile(log, "");
+        ::chmod(dir.c_str(), 0744);
+        ChildOptions options;
+        options.argv = {pvaiBinary, "daemon", "--port", std::to_string(freePortPair())};
+        options.exe = pvaiBinary;
+        options.ownGroup = true;
+        options.out = Stdio::append(log);
+        options.err = Stdio::sameAsOut();
+        options.env = {{"XDG_RUNTIME_DIR", base}};
+        const pid_t daemon = spawnChild(options);
+        // Not daemonSocket() before the daemon answers: that would repair the folder itself.
+        int fd = -1;
+        for (int i = 0; i < 100 && fd < 0; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            fd = connectUnix(dir + "/daemon.sock");
+        }
+        check(fd >= 0, "a daemon starts in a runtime folder with mode 744: " + slurp(log));
+        if (fd >= 0) {
+            sys::close(fd);
+            LineClient c(dir + "/daemon.sock");
+            c.send({{"type", "hello"}, {"client", "test"}, {"version", "0"}});
+            check(!c.next("welcome").empty(), "and answers");
+        }
+        struct stat st{};
+        check(::lstat(dir.c_str(), &st) == 0 && (st.st_mode & 07777) == 0700, "the folder is closed now");
+        sys::kill(daemon, SIGTERM);
+        sys::waitpid(daemon, nullptr, 0);
+        ::setenv("XDG_RUNTIME_DIR", before.c_str(), 1);
+    }
+#endif
     return finish();
 }

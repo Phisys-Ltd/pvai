@@ -57,9 +57,11 @@ void makeDir(const std::string &path, mode_t mode)
         throw std::runtime_error("cannot create " + path + ": " + std::strerror(errno));
 }
 
-// Creates the directory, or accepts one that exists: it must be a real
-// directory (no symlink) of ours that nobody else can enter. A foreign or
-// open one is refused, not repaired.
+// Creates the directory, or accepts one that exists: a real directory (no
+// symlink) of ours that nobody else can enter. One that others could enter but
+// not write to holds nothing of theirs and is set to 0700: after a reboot
+// launchd creates the folder for the daemon's log with 0744. A foreign or
+// writable one is refused.
 void makePrivateDir(const std::string &path)
 {
 #ifdef _WIN32
@@ -89,10 +91,31 @@ void makePrivateDir(const std::string &path)
 #else
     makeDir(path, 0700);
     struct stat st{};
-    if (::lstat(path.c_str(), &st) != 0)
-        throw std::runtime_error("cannot check " + path + ": " + std::strerror(errno));
-    if (!S_ISDIR(st.st_mode) || st.st_uid != ::getuid() || (st.st_mode & 077) != 0)
-        throw std::runtime_error(path + " is not a private directory of this user (owner, mode 0700 needed); remove it or set XDG_RUNTIME_DIR");
+    const auto checked = [&path](int result) {
+        if (result != 0)
+            throw std::runtime_error("cannot check " + path + ": " + std::strerror(errno));
+    };
+    const auto require = [&path, &st](mode_t forbidden) {
+        if (!S_ISDIR(st.st_mode) || st.st_uid != ::getuid() || (st.st_mode & forbidden) != 0)
+            throw std::runtime_error(path + " is not a private directory of this user (owner, mode 0700 needed); remove it or set XDG_RUNTIME_DIR");
+    };
+    checked(::lstat(path.c_str(), &st));
+    require(022);
+    if ((st.st_mode & 077) == 0)
+        return;
+    // On the open directory, so that no other one can take its place in between.
+    const int fd = ::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    checked(fd < 0 ? -1 : 0);
+    struct Closer {
+        int fd;
+        ~Closer() { ::close(fd); }
+    } closer{fd};
+    checked(::fstat(fd, &st));
+    require(022);
+    if (::fchmod(fd, 0700) != 0)
+        throw std::runtime_error("cannot restrict access to " + path + ": " + std::strerror(errno));
+    checked(::fstat(fd, &st));
+    require(077);
 #endif
 }
 

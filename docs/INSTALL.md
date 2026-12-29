@@ -332,7 +332,9 @@ binary takes effect. `pvai daemon restart` goes through the agent
 (`launchctl kickstart -k`); a daemon that already runs outside it moves in
 with `pvai daemon restart`. `pvai uninstall-service` boots the agent out and
 deletes the plist. Log: `daemon.log` in the pvai runtime directory
-(`$TMPDIR/pvai-UID`).
+(`$TMPDIR/pvai-UID`). Up to 0.16.0 the daemon does not start after a restart
+of the Mac; until you update, this helps:
+`chmod 700 "$(getconf DARWIN_USER_TEMP_DIR)pvai-$(id -u)"`.
 
 Then start Claude Code through pvai. With an alias in `~/.bashrc` or
 `~/.zshrc` nothing else changes for you:
